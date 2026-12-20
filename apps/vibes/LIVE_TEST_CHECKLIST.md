@@ -1,4 +1,4 @@
-# Vibes 1.1.0 — Live Test Checklist (NovelAI)
+# Vibes 1.3.0 — Live Test Checklist (NovelAI)
 
 Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.full.naiscript`) and `apps/vibes/NAIPhone-ExtApp-Vibes.naiscript` into a NovelAI story. For Pulse bus tests, also paste `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` (`1.1.0+`).
 
@@ -135,6 +135,15 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] (Optional) Test stock NAIPhone `9.1.11` (API `1.12`) fallback banner and `Copy remote note` box, and confirm `dist/NAIPhone-Lite.naiscript` loads without errors.
   - **Not tested.**
 
+## 13. Ambient Background Mischief and Visual Cue Tags (Phase 4)
+
+- [x] Confirm **Settings › Live-scene visual cue tags (API 1.13)** defaults to on and **Background contact mischief** defaults to off.
+- [x] Run a toy in standalone mode at high intensity (`70%+`), generate a live Messenger or Camera image, and confirm expression tags (such as `blush` or `biting lip`) apply without drawing hidden hardware over clothes. *(Camera prompt preview checked without full image generation)*
+- [x] Stop the toy (or uncheck **Live-scene visual cue tags** or turn `enable_adult_content` off) and confirm Vibes clears its visual tags immediately.
+- [x] With Pulse `1.1.0+` connected, run a toy at `65%+` with `Edge Cap: On` and confirm Vibes sends only non-duplicate reaction cues (`biting lip`, `restrained expression`).
+- [ ] Enable **Background contact mischief** in **Settings**, equip a toy on your persona with an adult contact holding the remote, allow a background tick to fire, and confirm the contact sends one teasing text and updates the toy (respecting **Public Stealth**, **Overstim Guard**, muted chats, and cooldowns).
+- [ ] Confirm tapping `STOP ALL` or `Disconnect` while a background mischief reply is generating aborts both the text and the motor change.
+
 ## Results of the live test (2026-12-20)
 
 NAIPhone 9.1.11 (API 1.13), Vibes 1.1.0, Pulse 1.1.1, Dressr 1.15.2, Mapr 1.0.59, Streamr 1.45.0. A ticked box is a pass. An open box has a note.
@@ -181,3 +190,17 @@ NAIPhone 9.1.12 in development, Vibes 1.2.2, Pulse 1.1.4, Streamr 1.45.1 (a copy
 10. **Superchat:** pass. A tip of 50 ran the small burst, with seven viewer lines after the tip.
 11. **Save:** pass. The story had the permission already, so the question for it was tested only in the local test.
 12. **Load:** pass. The keyholder came back.
+
+## Third live test (2026-12-20)
+
+NAIPhone 9.1.11 (external app API 1.13, hooks 1.8), Vibes 1.3.0, Pulse 1.2.0, `Larkfield.lorebook`. Fresh Storyteller story, adult content on, protagonist age set to 24.
+
+- **13.1 Settings defaults:** pass. **Live-scene visual cue tags (API 1.13)** defaulted to on and **Background contact mischief** defaulted to off.
+- **13.2 Standalone visual cue tags:** pass. With Pulse off and Rose Mini Egg at 85% steady, Vibes injected the active context block (78 tokens) and Camera prompt preview showed reaction cues with no Vibes or Pulse errors. No full image was generated.
+- **13.3 Stop All and tag clear:** pass. `STOP ALL` cleared intensity to 0% and removed the remote holder. Toggling **Live-scene visual cue tags** off and back on logged no errors.
+- **13.4 Pulse-connected cues:** pass. With Pulse connected, Rose Mini Egg at 70% steady and `Edge Cap: On` injected both Pulse and Vibes blocks with no duplicate cues in **Preview context** or Camera prompt preview.
+- **13.5 and 13.6 Background contact mischief:** not triggered. Across two minimal story generations (at 70% and at 0%), the random background tick did not roll.
+
+### Fault found and fixed
+
+- **Let contact act now stayed stuck on `Asking Nora to act on Rose Mini Egg...`:** `drainControllerQueue` never redrew the screen or modal after `budgetGenerate` returned, and it dropped empty answers, `hold`, stale `controlEpoch`, and RPC errors without changing `statusNotice`. Vibes also sent `max_tokens: 120` in `drainControllerQueue`, `requestContactConsent`, and `handleBackgroundTick`, which a thinking model can spend before answering. Fixed by redrawing on every outcome (using `app:update-modal` for the quick modal), setting a clear `statusNotice` on every branch, raising `max_tokens` to 450 and the timeout to 30 seconds, and redrawing after background mischief updates.

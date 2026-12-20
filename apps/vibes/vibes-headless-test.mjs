@@ -85,6 +85,7 @@ function createVibesHarness(opts = {}) {
     chatButton: null,
     lastRender: null,
     modals: {},
+    modalUpdates: [],
     banners: [],
     thread: [],
     instructions: {},
@@ -100,7 +101,12 @@ function createVibesHarness(opts = {}) {
     wardrobes: opts.wardrobes ? JSON.parse(JSON.stringify(opts.wardrobes)) : {},
     outfitAdds: [],
     outfitRemoves: [],
-    addOutfitFallback: opts.addOutfitFallback === true
+    addOutfitFallback: opts.addOutfitFallback === true,
+    visualTags: null,
+    visualTagsLog: [],
+    generationBusy: false,
+    appendedMessages: [],
+    appendAdded: 1
   };
 
   const storyStorage = new Map();
@@ -150,6 +156,7 @@ function createVibesHarness(opts = {}) {
     if (t === "app:open-modal" || t === "app:update-modal") {
       checkUi({ content: msg.content });
       hostState.modals[msg.modalId || "default"] = msg;
+      if (t === "app:update-modal") hostState.modalUpdates.push(msg);
       return;
     }
     if (t === "app:close-modal") {
@@ -163,6 +170,11 @@ function createVibesHarness(opts = {}) {
     }
     if (t === "app:set-chat-button") {
       hostState.chatButton = msg;
+      return;
+    }
+    if (t === "app:set-character-visual-tags") {
+      hostState.visualTags = msg;
+      hostState.visualTagsLog.push(msg);
       return;
     }
     if (t === "naiphone:thread:replyRewriteReady") {
@@ -216,6 +228,9 @@ function createVibesHarness(opts = {}) {
         const badParam = Object.keys(p.params || {}).find(k => ["max_tokens", "temperature", "top_p", "top_k", "min_p", "stop", "model"].indexOf(k) < 0);
         if (badParam) reply(false, null, "Unrecognized key: " + badParam);
         else if (hostState.budgetReply instanceof Error) reply(false, null, hostState.budgetReply.message);
+        else if (typeof hostState.beforeBudgetReply === "function") {
+          Promise.resolve(hostState.beforeBudgetReply(p)).then(() => reply(true, { text: hostState.budgetReply }));
+        }
         else reply(true, { text: hostState.budgetReply });
       } else if (m === "getLorebookEntries") {
         reply(true, { entries: hostState.loreEntries });
@@ -229,6 +244,11 @@ function createVibesHarness(opts = {}) {
       } else if (m === "removeOutfitItem") {
         hostState.outfitRemoves.push(p);
         reply(true, { ok: true });
+      } else if (m === "isGenerationBusy") {
+        reply(true, { busy: hostState.generationBusy === true });
+      } else if (m === "appendThreadMessages") {
+        hostState.appendedMessages.push(p);
+        reply(true, { added: hostState.appendAdded });
       } else {
         reply(true, { ok: true });
       }
@@ -398,6 +418,10 @@ function createVibesHarness(opts = {}) {
       deliver("naiphone-core", { protocol: "naiphone-ext/1.0", apiVersion: hostState.apiVersion, type: "host:ready", hostScriptId: "naiphone-core", adultContentEnabled: hostState.adultContentEnabled });
       await flush(30);
     },
+    async backgroundTick(probabilityFactor = 1, hostCtx = { adultContentEnabled: hostState.adultContentEnabled }) {
+      deliver("naiphone-core", { protocol: "naiphone-ext/1.0", type: "app:background-tick", appId: "vibes", probabilityFactor, context: hostCtx });
+      await flush(30);
+    },
     async deliver(fromId, payload) {
       deliver(fromId, { protocol: "naiphone-ext/1.0", ...payload });
       await flush(20);
@@ -451,7 +475,8 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.2.3");
+  assert.equal(h.hostState.manifest.version, "1.3.0");
+  assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
   assert.ok(txt.includes("Set your persona's age to 18 or more"));
@@ -1625,6 +1650,201 @@ await test("44. Undo of a Tease Cut at the edge: a tap, a cue in the reply, and 
   await reply("b4", "Hello.");
   await h.messagesRemoved({ threadId: TID, msgIds: ["b4"], reason: "delete" });
   assert.equal(back(cue), 1, "only once");
+});
+
+await test("45. Visual cue tags in standalone mode (tiers, zap, public audible, edgingCap, clear)", async () => {
+  const h = createVibesHarness({
+    locations: { __PROTAGONIST__: { source: "mapr", locationName: "Cafe", placeCategory: "public", isPublic: true, locationProvider: { running: true } } }
+  });
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("LoudEgg", "__PROTAGONIST__", { dev_noise: "loud" }, 0, "char_mira");
+
+  await h.action("dev_preset", { deviceId: id, value: 30 });
+  let entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry && entry.tags.includes("slight blush"), "low tier cue");
+  assert.ok(entry.tags.includes("trying to stay composed"), "public audible cue");
+
+  await h.action("dev_preset", { deviceId: id, value: 75 });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("heavy blush") && entry.tags.includes("biting lip"), "high tier cue");
+
+  await h.action("dev_preset", { deviceId: id, value: 95 });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("deep blush") && entry.tags.includes("sweat"), "peak tier cue");
+
+  await h.action("dev_edge", { deviceId: id });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("restrained expression"), "edgingCap cue");
+
+  await h.action("dev_zap", { deviceId: id });
+  entry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(entry.tags.includes("startled expression") && entry.tags.includes("gasping"), "pendingZap cue");
+
+  await h.action("stop_all");
+  assert.equal(Object.keys(h.hostState.visualTags.tagsByCharacterId).length, 0, "Stop All clears visual tags");
+
+  await h.action("dev_preset", { deviceId: id, value: 50 });
+  assert.ok(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, "re-emits when restarted");
+  await h.action("set_toggle", {}, { set_visual_tags: false });
+  assert.equal(Object.keys(h.hostState.visualTags.tagsByCharacterId).length, 0, "turning off visualTags clears tags");
+
+  await h.action("set_toggle", {}, { set_visual_tags: true });
+  assert.ok(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, "turning on visualTags re-emits tags");
+  await h.deliver("naiphone-core", { type: "host:adult-changed", adultContentEnabled: false });
+  assert.equal(Object.keys(h.hostState.visualTags.tagsByCharacterId).length, 0, "adultChanged(false) clears tags");
+});
+
+await test("46. Visual cue tags Pulse anti-duplication and Streamr mood yield", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("PulseEgg", "__PROTAGONIST__", { dev_noise: "whisper" }, 65, "char_mira");
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.action("dev_preset", { deviceId: id, value: 80 });
+  const pulseEntry = h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__;
+  assert.ok(pulseEntry && pulseEntry.tags.includes("biting lip"), "Vibes distinctive cue emitted with Pulse");
+  assert.ok(!pulseEntry.tags.includes("blush") && !pulseEntry.tags.includes("sweat"), "does not duplicate Pulse blush/sweat tags");
+
+  // Streamr mood yield: streamer wearing active toy with Streamr mood active clears Vibes visual tags, even when not controlled by "stream".
+  await h.deliver("naiphone-ext-streamr", {
+    type: "naiphone:stream:pushState",
+    streamId: 1,
+    streamerId: "__PROTAGONIST__",
+    mood: "flustered"
+  });
+  assert.equal(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, undefined, "yields visual tags when Streamr owns mood");
+
+  await h.deliver("naiphone-ext-streamr", { type: "naiphone:stream:clear" });
+  assert.ok(h.hostState.visualTags.tagsByCharacterId.__PROTAGONIST__, "restores visual tags when Streamr clears");
+});
+
+await test("47. Background contact mischief (off by default, Stealth, cooldown, epoch abort, muted, busy)", async () => {
+  const origRandom = Math.random;
+  try {
+    Math.random = () => 0;
+    const h = createVibesHarness({
+      locations: { __PROTAGONIST__: { source: "mapr", locationName: "Library", placeCategory: "public", isPublic: true, locationProvider: { running: true } } },
+      budgetReply: "Mira: Check your phone. Turning it up just a little."
+    });
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("HiddenEgg", "__PROTAGONIST__", { dev_noise: "loud" }, 0, "char_mira");
+
+    // Off by default.
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 0, "disabled by default");
+
+    // Enable background mischief and Public Stealth.
+    await h.action("set_toggle", {}, { set_bg_mischief: true });
+    await h.action("dev_stealth", { deviceId: id });
+
+    // Busy guard blocks mischief.
+    h.hostState.generationBusy = true;
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 0, "skips when generation is busy");
+    h.hostState.generationBusy = false;
+
+    // Muted thread blocks mischief.
+    await h.action("modal_toggle_mute", { threadId: TID });
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 0, "skips when controller thread is muted");
+    await h.action("modal_toggle_mute", { threadId: TID });
+
+    // Active mischief sends message and turns motor on (respecting Public Stealth cap).
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 1, "appends one contact text");
+    assert.equal(h.hostState.appendedMessages[0].contactId, "char_mira");
+    assert.equal(h.hostState.appendedMessages[0].messages[0].from, "contact");
+    assert.equal(h.dev("HiddenEgg").intensity, 35, "motor started at tease preset (35%)");
+    assert.notEqual(h.dev("HiddenEgg").audibleRisk, "audible", "Public Stealth keeps noise risk below audible");
+
+    // Cooldown prevents immediate second mischief tick.
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.appendedMessages.length, 1, "respects 2h persona cooldown");
+
+    // Advance clock past 3h, recharge after the >=120m shutoff drained battery, and test mid-generation Stop All / controlEpoch abort.
+    await h.tick(1240, 240, true, "delta");
+    await h.action("dev_charge", { deviceId: id });
+    h.hostState.beforeBudgetReply = async () => {
+      h.hostState.beforeBudgetReply = null;
+      await h.action("stop_all");
+    };
+    await h.backgroundTick(1);
+    assert.equal(h.hostState.beforeBudgetReply, null, "mid-generation hook fired");
+    assert.equal(h.hostState.appendedMessages.length, 1, "mid-generation Stop All aborts delivery");
+    assert.equal(h.dev("HiddenEgg").controllerId, null, "Stop All removes controller");
+  } finally {
+    Math.random = origRandom;
+  }
+});
+
+await test("48. <<<VIBES_DATA>>> round-trip preserves visual_tags and background_mischief settings", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.action("set_toggle", {}, { set_visual_tags: false, set_bg_mischief: true });
+  await h.action("nav", { screen: "settings" });
+  await h.action("data_save");
+  const saved = h.hostState.loreEntries.find(e => String(e.text || "").includes("<<<VIBES_DATA>>>"));
+  assert.ok(saved, "Expected <<<VIBES_DATA>>> entry saved");
+  assert.ok(saved.text.includes("visual_tags: false"));
+  assert.ok(saved.text.includes("background_mischief: true"));
+
+  const h2 = createVibesHarness({ loreEntries: [saved] });
+  await h2.boot();
+  await h2.open();
+  await h2.action("nav", { screen: "settings" });
+  await h2.action("data_load");
+  assert.equal(h2.getState().settings.visualTags, false);
+  assert.equal(h2.getState().settings.backgroundMischief, true);
+});
+
+await test("49. Let contact act now redraws on success, hold, invalid JSON, error, and updates modal", async () => {
+  const h = createVibesHarness({
+    budgetReply: JSON.stringify({ intensity: 60, pattern: "wave", edgingCap: true, action: "set" })
+  });
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("ActEgg", "__PROTAGONIST__", { dev_noise: "whisper" }, 20, "char_mira");
+
+  // 1. Valid JSON updates device, replaces "Asking ...", and redraws lastRender.
+  await h.action("dev_contact_act", { deviceId: id });
+  assert.equal(h.dev("ActEgg").intensity, 60);
+  assert.equal(h.dev("ActEgg").pattern, "wave");
+  assert.equal(h.dev("ActEgg").edgingCap, true);
+  let txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(!txt.includes("Asking "), "clears Asking notice on success");
+  assert.ok(txt.includes("Mira set ActEgg to 60% (wave)."), "shows updated result notice");
+
+  // 2. "action": "hold" updates statusNotice and redraws.
+  h.hostState.budgetReply = JSON.stringify({ action: "hold" });
+  await h.action("dev_contact_act", { deviceId: id });
+  txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("Mira kept ActEgg at 60% (wave)."), "shows hold notice");
+
+  // 3. Empty/non-JSON reply clears "Asking ..." and redraws.
+  h.hostState.budgetReply = "";
+  await h.action("dev_contact_act", { deviceId: id });
+  txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("Mira did not return a valid remote action for ActEgg."), "shows invalid JSON notice");
+
+  // 4. RPC error clears "Asking ..." and redraws.
+  h.hostState.budgetReply = new Error("timeout");
+  await h.action("dev_contact_act", { deviceId: id });
+  txt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(txt.includes("Could not reach Mira for ActEgg."), "shows error notice");
+
+  // 5. Triggering from vibes_quick updates via app:update-modal instead of reopening.
+  h.hostState.budgetReply = JSON.stringify({ action: "hold" });
+  const prevUpdates = h.hostState.modalUpdates.length;
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: ["__PROTAGONIST__", "char_mira"] });
+  await h.action("dev_contact_act", { deviceId: id }, {}, undefined, "vibes_quick");
+  assert.ok(h.hostState.modalUpdates.length > prevUpdates, "updates modal via app:update-modal");
+  assert.equal(h.hostState.modalUpdates[h.hostState.modalUpdates.length - 1].type, "app:update-modal");
+  const modalTxt = collectText(h.hostState.modalUpdates[h.hostState.modalUpdates.length - 1]).join(" ");
+  assert.ok(modalTxt.includes("Mira kept ActEgg at 60% (wave)."), "modal shows updated notice");
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

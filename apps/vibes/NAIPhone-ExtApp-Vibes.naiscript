@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797777839440
-version: 1.2.3
+updatedAt: 1797785000000
+version: 1.3.0
 author: Kai
-description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
+description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.2.3 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.3.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.2.3";
+const APP_VERSION = "1.3.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -227,6 +227,7 @@ class NAIPhoneExternalAppClient {
   private adultChangedHandler: ((enabled: boolean) => Promise<void>) | null = null;
   private hostReadyHandler: ((hostCtx: any) => Promise<void>) | null = null;
   private hookHandler: ((type: string, data: any, fromId: string) => Promise<void>) | null = null;
+  private bgTickHandler: ((probabilityFactor: number, hostCtx: any) => Promise<void>) | null = null;
   private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
 
   constructor(manifest: ExtAppManifestInput) {
@@ -240,6 +241,7 @@ class NAIPhoneExternalAppClient {
   onCommand(fn: (command: string, params: any, hostCtx: any) => Promise<void>): void { this.commandHandler = fn; }
   onAdultChanged(fn: (enabled: boolean) => Promise<void>): void { this.adultChangedHandler = fn; }
   onHookMessage(fn: (type: string, data: any, fromId: string) => Promise<void>): void { this.hookHandler = fn; }
+  onBackgroundTick(fn: (probabilityFactor: number, hostCtx: any) => Promise<void>): void { this.bgTickHandler = fn; }
   onAnyAction(fn: (ctx: ExtActionContext) => Promise<void>): void { this.fallbackActionHandler = fn; }
 
   private async sendToHost(payload: Record<string, any>): Promise<void> {
@@ -442,6 +444,18 @@ class NAIPhoneExternalAppClient {
     });
   }
 
+  async setCharacterVisualTags(opts: {
+    adultOnly?: boolean;
+    tagsByCharacterId: Record<string, { tags: string; updatedAt: number }>;
+  }): Promise<void> {
+    await this.sendToHost({
+      type: "app:set-character-visual-tags",
+      appId: this.manifest.appId,
+      adultOnly: opts.adultOnly !== false,
+      tagsByCharacterId: opts.tagsByCharacterId
+    });
+  }
+
   async rpc<T = any>(method: string, params: Record<string, any> = {}, timeoutMs = 15000): Promise<T> {
     const requestId = `${this.manifest.appId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     return new Promise<T>((resolve, reject) => {
@@ -561,6 +575,10 @@ class NAIPhoneExternalAppClient {
       await this.commandHandler(String(data.command || ""), data.params || {}, data.context || {});
       return;
     }
+    if (t === "app:background-tick" && this.bgTickHandler) {
+      await this.bgTickHandler(Number(data.probabilityFactor) || 1, data.context || {});
+      return;
+    }
     if (t === "app:event" && this.fallbackActionHandler) {
       await this.fallbackActionHandler({
         actionId: String(data.actionId || ""),
@@ -581,8 +599,9 @@ const extClient = new NAIPhoneExternalAppClient({
   version: APP_VERSION,
   adultOnly: true,
   hasSettings: true,
-  settingsSummary: "remote toys, consent check, battery, and chat shortcut",
-  hasBackgroundActivity: false,
+  settingsSummary: "remote toys, consent check, battery, visual cues, mischief, and chat shortcut",
+  hasBackgroundActivity: true,
+  backgroundWeight: 18,
   skipCachedLaunchRender: true,
   handlesReplyRewrite: true,
   homePartId: "chat-sim-home-app-icon-ext-vibes",
@@ -605,6 +624,8 @@ type VibesSettings = {
   chatStatusBarButton: "off" | "modal" | "app";
   storyContext: boolean;
   chatContext: boolean;
+  visualTags: boolean;
+  backgroundMischief: boolean;
   integrations: { pulse: boolean; dressr: boolean; mapr: boolean; streamr: boolean };
 };
 
@@ -696,6 +717,7 @@ type VibesSession = {
   commandStopAtTs: number | null;
   restoreIntensity: number | null;
   restorePattern: string | null;
+  lastMischiefAtTs?: number | null;
 };
 
 type PendingPulseEvent = {
@@ -725,6 +747,7 @@ type VibesPersonaState = {
   sessions: Record<string, VibesSession>;
   tipTiers: { id: string; label: string; minCredits: number; intensity: number; pattern: string; durationMinutes: number }[];
   goalBurst: { intensity: number; pattern: string; durationMinutes: number };
+  lastMischiefTs?: number | null;
 };
 
 type VibesUndoDelta = {
@@ -789,6 +812,8 @@ function defaultSettings(): VibesSettings {
     chatStatusBarButton: "off",
     storyContext: true,
     chatContext: true,
+    visualTags: true,
+    backgroundMischief: false,
     integrations: { pulse: true, dressr: true, mapr: true, streamr: true }
   };
 }
@@ -806,7 +831,8 @@ function defaultPersonaState(): VibesPersonaState {
       { id: "big", label: "Big tip", minCredits: 250, intensity: 80, pattern: "burst", durationMinutes: 3 },
       { id: "whale", label: "Whale tip", minCredits: 500, intensity: 95, pattern: "burst", durationMinutes: 4 }
     ],
-    goalBurst: { intensity: 100, pattern: "burst", durationMinutes: 5 }
+    goalBurst: { intensity: 100, pattern: "burst", durationMinutes: 5 },
+    lastMischiefTs: null
   };
 }
 
@@ -824,7 +850,8 @@ function defaultSession(): VibesSession {
     tipBurstEndsAtTs: null,
     commandStopAtTs: null,
     restoreIntensity: null,
-    restorePattern: null
+    restorePattern: null,
+    lastMischiefAtTs: null
   };
 }
 
@@ -939,7 +966,8 @@ let rangeUnverifiedByDevice: Record<string, boolean> = {};
 let loreTagsByChar: Record<string, VibesProfileOverrides & { pulseRiskThrill?: boolean | null }> = {};
 let activeStreamCache: { streamId: number; streamerId: string; guestIds: string[]; hasMood: boolean } | null = null;
 let deviceAlertBadge: Record<string, string> = {};
-let controllerQueueByDevice: Record<string, { running: boolean; pending: { text: string; threadId?: string; manual?: boolean; beforeTier1?: any } | null }> = {};
+let controllerQueueByDevice: Record<string, { running: boolean; pending: { text: string; threadId?: string; manual?: boolean; fromModal?: boolean; beforeTier1?: any } | null }> = {};
+let lastVisualTagsSig = "";
 let programEditorOpen = false;
 let selectedProgramDeviceId = "";
 let customProgramForm: { name: string; steps: string; repeat: boolean } = { name: "", steps: "25 steady 5m, 60 pulse 5m edge_cap", repeat: false };
@@ -1009,6 +1037,8 @@ async function loadState(): Promise<void> {
         settings: {
           ...base.settings,
           ...(parsed.settings || {}),
+          visualTags: !(parsed.settings && parsed.settings.visualTags === false),
+          backgroundMischief: !!(parsed.settings && parsed.settings.backgroundMischief === true),
           integrations: { ...base.settings.integrations, ...((parsed.settings && parsed.settings.integrations) || {}) }
         },
         profiles: parsed.profiles && typeof parsed.profiles === "object" ? parsed.profiles : {},
@@ -1240,6 +1270,8 @@ const CONSENT_INSTRUCTION_KEY = "vibes_consent_check";
 const CONSENT_INSTRUCTION = "Decide in character whether ${CHAR_NAME} accepts or refuses wearing a ${DEVICE_NAME} (${ARCHETYPE}, zone: ${ZONE}). Attitude: ${ATTITUDE}. Public play: ${PUBLIC_PLAY}. Limits: ${LIMITS}. Reply strictly with JSON: {\"accepted\": true|false, \"reply\": \"one short in-character sentence\"}";
 const CONTROLLER_TURN_KEY = "vibes_controller_turn";
 const CONTROLLER_TURN_INSTRUCTION = "You are ${CONTROLLER_NAME}, controlling ${WEARER_NAME}'s remote vibrator (${DEVICE_NAME}, max ${POWER_MAX}%, current ${INTENSITY}% ${PATTERN}, edge cap ${EDGING_CAP}). Style: ${STYLE}. Note: ${NOTE}. Privacy: ${PRIVACY}. Pulse telemetry: ${TELEMETRY}. Recent exchange: ${EXCHANGE}. Choose your next remote action. Reply strictly with JSON: {\"intensity\": 0-${POWER_MAX}, \"pattern\": \"steady|pulse|wave|random|escalate|burst\", \"edgingCap\": true|false, \"action\": \"set|zap|tease_cut|hold\", \"reason\": \"short phrase\"}";
+const MISCHIEF_INSTRUCTION_KEY = "vibes_background_mischief";
+const MISCHIEF_INSTRUCTION = "You are ${CONTROLLER_NAME}, texting ${WEARER_NAME} casually while you hold the remote for their ${DEVICE_NAME} (${ACTION_DESC}). Style: ${STYLE}. Note: ${NOTE}. Physical sensation never overrides consent or free will. Recent texts:\n${RECENT}\nWrite one short teasing text message (1-2 sentences, no quotes, no stage directions).";
 
 async function getConsentPrompt(vars: Record<string, string>): Promise<string> {
   try {
@@ -1257,6 +1289,14 @@ async function getControllerTurnPrompt(vars: Record<string, string>): Promise<st
   return CONTROLLER_TURN_INSTRUCTION.replace(/\$\{([A-Z_]+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m));
 }
 
+async function getMischiefPrompt(vars: Record<string, string>): Promise<string> {
+  try {
+    const res = await extClient.rpc("getLlmInstruction", { key: MISCHIEF_INSTRUCTION_KEY, vars }, 6000);
+    if (res && typeof res.text === "string" && res.text.trim()) return res.text;
+  } catch {}
+  return MISCHIEF_INSTRUCTION.replace(/\$\{([A-Z_]+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m));
+}
+
 async function registerVibesPrompts(): Promise<void> {
   try {
     await extClient.rpc("registerLlmInstructions", {
@@ -1271,6 +1311,11 @@ async function registerVibesPrompts(): Promise<void> {
           description: "Vibes: contact AI picks next remote vibrator action",
           filter: ["vibes"],
           default: CONTROLLER_TURN_INSTRUCTION
+        },
+        [MISCHIEF_INSTRUCTION_KEY]: {
+          description: "Vibes: background mischief text when a contact turns on a toy",
+          filter: ["vibes"],
+          default: MISCHIEF_INSTRUCTION
         }
       }
     }, 4000);
@@ -1864,10 +1909,10 @@ async function checkContactConsent(device: VibesDevice): Promise<{ accepted: boo
     });
     const raw = await extClient.rpc("budgetGenerate", {
       messages: [{ role: "user", content: prompt }],
-      params: { max_tokens: 120, temperature: 0.6 },
+      params: { max_tokens: 450, temperature: 0.6 },
       waitForIdle: false,
       logSource: "vibes_consent_check"
-    }, 12000);
+    }, 30000);
     const text = typeof raw === "string" ? raw : String((raw && (raw.cleanedText || raw.text || raw.content)) || "");
     const m = text.match(/\{[\s\S]*\}/);
     if (m) {
@@ -2137,6 +2182,8 @@ function convertClockTimestamps(oldNowTs: number, newNowTs: number): void {
   };
   for (const pid of Object.keys(state.personas)) {
     const p = state.personas[pid];
+    if (typeof p.lastMischiefTs === "number" && p.lastMischiefTs > oldNowTs) p.lastMischiefTs = null;
+    else if (typeof p.lastMischiefTs === "number") p.lastMischiefTs = null;
     for (const devId of Object.keys(p.devices)) {
       const d = p.devices[devId];
       d.warmingGelUntilTs = conv(d.warmingGelUntilTs);
@@ -2147,6 +2194,7 @@ function convertClockTimestamps(oldNowTs: number, newNowTs: number): void {
       s.stepEndsAtTs = conv(s.stepEndsAtTs);
       s.tipBurstEndsAtTs = conv(s.tipBurstEndsAtTs);
       s.commandStopAtTs = conv(s.commandStopAtTs);
+      s.lastMischiefAtTs = null;
       if (s.autoEdge) s.autoEdge.pausedUntilTs = conv(s.autoEdge.pausedUntilTs);
     }
   }
@@ -2168,10 +2216,12 @@ function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): void {
   if (effectiveDelta < 0) {
     // Backward clock jump: zero negative drain/recharge, reset timestamps > 120 min ahead.
     const maxAhead = nowTs + 120;
+    if (typeof p.lastMischiefTs === "number" && p.lastMischiefTs > nowTs) p.lastMischiefTs = null;
     for (const devId of Object.keys(p.devices)) {
       const d = p.devices[devId];
       if (typeof d.warmingGelUntilTs === "number" && d.warmingGelUntilTs > maxAhead) d.warmingGelUntilTs = null;
       const s = ensureSession(p, devId);
+      if (typeof s.lastMischiefAtTs === "number" && s.lastMischiefAtTs > nowTs) s.lastMischiefAtTs = null;
       if (typeof s.stepEndsAtTs === "number" && s.stepEndsAtTs > maxAhead) s.stepEndsAtTs = null;
       if (typeof s.tipBurstEndsAtTs === "number" && s.tipBurstEndsAtTs > maxAhead) {
         s.tipBurstEndsAtTs = null;
@@ -2948,6 +2998,7 @@ async function handleStreamBroadcast(type: string, data: any): Promise<void> {
   // The tips count as seen without a toy too, or an old tip would start a toy that gets the stream later.
   if (!targets.length) {
     await saveState();
+    await syncVisualTags();
     return;
   }
   const goal = data.goal;
@@ -2958,6 +3009,7 @@ async function handleStreamBroadcast(type: string, data: any): Promise<void> {
   await saveState();
   await pushContext();
   await syncChatButton();
+  await renderApp();
 }
 
 // --- Tier 2 Contact Controller AI (1-deep queue + controlEpoch guard) ---
@@ -2971,17 +3023,18 @@ function enqueueControllerTurn(
   p: VibesPersonaState,
   d: VibesDevice,
   exchangeText: string,
-  opts: { manual?: boolean; beforeTier1?: { intensity: number; pattern: VibesPattern; edgingCap: boolean } } = {}
-): void {
+  opts: { manual?: boolean; fromModal?: boolean; beforeTier1?: { intensity: number; pattern: VibesPattern; edgingCap: boolean } } = {}
+): boolean {
   const mode = getEffectiveControllerAiMode(d);
-  if (mode === "off") return;
-  if (!opts.manual && mode !== "auto") return;
-  if (!d.equipped || !d.paired || !d.controllerId || d.controllerId === "stream" || d.controllerId === activePersonaId || d.controllerId === d.wearerId) return;
-  if (!isDeviceEligible(d)) return;
+  if (mode === "off") return false;
+  if (!opts.manual && mode !== "auto") return false;
+  if (!d.equipped || !d.paired || !d.controllerId || d.controllerId === "stream" || d.controllerId === activePersonaId || d.controllerId === d.wearerId) return false;
+  if (!isDeviceEligible(d)) return false;
   if (!controllerQueueByDevice[d.deviceId]) controllerQueueByDevice[d.deviceId] = { running: false, pending: null };
   const q = controllerQueueByDevice[d.deviceId];
-  q.pending = { text: exchangeText, manual: opts.manual, beforeTier1: opts.beforeTier1 };
+  q.pending = { text: exchangeText, manual: opts.manual, fromModal: opts.fromModal, beforeTier1: opts.beforeTier1 };
   if (!q.running) void drainControllerQueue(p, d.deviceId);
+  return true;
 }
 
 async function drainControllerQueue(p: VibesPersonaState, deviceId: string): Promise<void> {
@@ -3004,6 +3057,10 @@ async function drainControllerQueue(p: VibesPersonaState, deviceId: string): Pro
         : "Pulse offline";
       const loc = locationCache[d.wearerId];
       const privacy = (snap && snap.privacy) || (loc && loc.isPublic ? "public" : "private");
+      const redraw = async () => {
+        if (job.fromModal) await renderQuickModal(true);
+        else await renderApp();
+      };
       const prompt = await getControllerTurnPrompt({
         CONTROLLER_NAME: ctrlName,
         WEARER_NAME: wearerName,
@@ -3021,18 +3078,30 @@ async function drainControllerQueue(p: VibesPersonaState, deviceId: string): Pro
       try {
         const raw = await extClient.rpc("budgetGenerate", {
           messages: [{ role: "user", content: prompt }],
-          params: { max_tokens: 120, temperature: 0.7 },
+          params: { max_tokens: 450, temperature: 0.7 },
           waitForIdle: false,
           logSource: CONTROLLER_TURN_KEY
-        }, 20000);
+        }, 30000);
         // Race guard: discard stale reply if any manual action, stop, disconnect, or newer passage occurred.
-        if (d.controlEpoch !== capturedEpoch) continue;
+        if (d.controlEpoch !== capturedEpoch) {
+          if (job.manual) statusNotice = `Cancelled — ${d.name} changed while waiting for ${ctrlName}.`;
+          await redraw();
+          continue;
+        }
         const text = typeof raw === "string" ? raw : String((raw && (raw.cleanedText || raw.text || raw.content)) || "");
         const m = text.match(/\{[\s\S]*\}/);
-        if (!m) continue;
+        if (!m) {
+          if (job.manual) statusNotice = `${ctrlName} did not return a valid remote action for ${d.name}.`;
+          await redraw();
+          continue;
+        }
         const parsed = JSON.parse(m[0]);
         const action = String(parsed.action || "set").toLowerCase();
-        if (action === "hold") continue;
+        if (action === "hold") {
+          if (job.manual) statusNotice = `${ctrlName} kept ${d.name} at ${d.intensity}% (${d.pattern}).`;
+          await redraw();
+          continue;
+        }
         if (!job.manual && job.beforeTier1) {
           d.intensity = job.beforeTier1.intensity;
           d.pattern = job.beforeTier1.pattern;
@@ -3042,11 +3111,15 @@ async function drainControllerQueue(p: VibesPersonaState, deviceId: string): Pro
           if (canQuickZap(d)) {
             triggerQuickZap(p, d);
             void notifyBannerText(`${ctrlName} zapped ${d.name}.`, d.wearerId);
+          } else if (job.manual) {
+            statusNotice = `${ctrlName} tried to zap ${d.name}, but it could not fire.`;
           }
         } else if (action === "tease_cut") {
           if (d.intensity > 0) {
             await triggerTeaseCut(p, d, false);
             void notifyBannerText(`${ctrlName} tease-cut ${d.name}.`, d.wearerId);
+          } else if (job.manual) {
+            statusNotice = `${ctrlName} left ${d.name} off.`;
           }
         } else {
           if (typeof parsed.edgingCap === "boolean") d.edgingCap = parsed.edgingCap;
@@ -3060,7 +3133,11 @@ async function drainControllerQueue(p: VibesPersonaState, deviceId: string): Pro
         await saveState();
         await pushContext();
         await syncChatButton();
-      } catch {}
+        await redraw();
+      } catch {
+        if (job.manual) statusNotice = `Could not reach ${ctrlName} for ${d.name}.`;
+        await redraw();
+      }
     }
   } finally {
     q.running = false;
@@ -3219,7 +3296,9 @@ function exportVibesLorebookData(): string {
     `overstim_hold_mode: ${s.overstimHoldMode}`,
     `controller_ai_mode: ${s.controllerAiMode}`,
     `allow_external_commands: ${s.allowExternalCommands}`,
-    `panty_auto_unequip: ${s.pantyAutoUnequip}`
+    `panty_auto_unequip: ${s.pantyAutoUnequip}`,
+    `visual_tags: ${s.visualTags}`,
+    `background_mischief: ${s.backgroundMischief}`
   ];
   for (const cid of Object.keys(state.profiles)) {
     const ov = state.profiles[cid] && state.profiles[cid].overrides;
@@ -3329,6 +3408,8 @@ function importVibesLorebookData(entries: any[]): number {
         if (curMap.controller_ai_mode === "off" || curMap.controller_ai_mode === "manual" || curMap.controller_ai_mode === "auto") state.settings.controllerAiMode = curMap.controller_ai_mode;
         if (curMap.allow_external_commands !== undefined) state.settings.allowExternalCommands = curMap.allow_external_commands === "true";
         if (curMap.panty_auto_unequip !== undefined) state.settings.pantyAutoUnequip = curMap.panty_auto_unequip === "true";
+        if (curMap.visual_tags !== undefined) state.settings.visualTags = curMap.visual_tags === "true";
+        if (curMap.background_mischief !== undefined) state.settings.backgroundMischief = curMap.background_mischief === "true";
         loaded++;
       } else if (sec === "PROFILE") {
         const cid = resolveChar(curMap.lorebook_id || "", secArg);
@@ -3673,8 +3754,270 @@ function buildContextPayload(): {
   return { enabled, sections, threadSections, body: flatBody };
 }
 
+// ============================================================================
+// PART 4B: Phase 4 — Live-Scene Visual Cue Tags & Background Contact Mischief
+// ============================================================================
+
+function buildVisualTagsForWearer(p: VibesPersonaState, wearerId: string): string {
+  if (!adultContentEnabled || !isEntityAdult(activePersonaId) || !state.settings.visualTags) return "";
+  if (!wearerId || !isEntityAdult(wearerId)) return "";
+  // Yield live facial mood tags to Streamr while that wearer is streaming with mood.
+  if (activeStreamCache && activeStreamCache.hasMood && wearerId === activeStreamCache.streamerId) return "";
+  const active = Object.keys(p.devices)
+    .map(k => p.devices[k])
+    .filter(d => d.wearerId === wearerId && d.equipped && d.paired && !d.outOfRange && d.intensity > 0 && isDeviceEligible(d));
+  if (!active.length) return "";
+  active.sort((a, b) => (b.intensity !== a.intensity ? b.intensity - a.intensity : b.lastControlledAt - a.lastControlledAt));
+  const d = active[0];
+  const s = ensureSession(p, d.deviceId);
+  const usingPulse = pulseConnected && state.settings.integrations.pulse;
+  const tags: string[] = [];
+  const addTag = (t: string) => {
+    const clean = String(t || "").trim().toLowerCase();
+    if (clean && tags.indexOf(clean) === -1) tags.push(clean);
+  };
+  if (usingPulse) {
+    // Pulse owns blush/flush/sweat tags; emit only Vibes-distinctive reaction cues.
+    if (isPublicAudibleForZap(d)) {
+      addTag("trying to stay composed");
+      addTag("nervous glance");
+    }
+    if (d.edgingCap && d.intensity >= 65) {
+      addTag("biting lip");
+      addTag("restrained expression");
+    } else if (d.intensity >= 50) {
+      addTag("distracted expression");
+      addTag("biting lip");
+    }
+  } else {
+    if (d.intensity >= 90) {
+      addTag("deep blush");
+      addTag("flushed face");
+      addTag("parted lips");
+      addTag("trembling");
+      addTag("sweat");
+    } else if (d.intensity >= 70) {
+      addTag("heavy blush");
+      addTag("flushed cheeks");
+      addTag("biting lip");
+      addTag("trembling");
+    } else if (d.intensity >= 40) {
+      addTag("blush");
+      addTag("biting lip");
+      addTag("distracted expression");
+    } else {
+      addTag("slight blush");
+      addTag("subtle tension");
+    }
+    if (s.pendingZap) {
+      addTag("startled expression");
+      addTag("gasping");
+    }
+    if (isPublicAudibleForZap(d)) {
+      addTag("trying to stay composed");
+      addTag("nervous glance");
+    }
+    if (d.edgingCap && d.intensity >= 65) {
+      addTag("restrained expression");
+      addTag("clenched jaw");
+    }
+  }
+  let out = "";
+  for (let i = 0; i < tags.length; i++) {
+    const next = out ? `${out}, ${tags[i]}` : tags[i];
+    if (next.length > 180) break;
+    out = next;
+  }
+  return out;
+}
+
+async function syncVisualTags(forceEmpty = false): Promise<void> {
+  if (!isModernHost()) return;
+  const tagsByCharacterId: Record<string, { tags: string; updatedAt: number }> = {};
+  if (!forceEmpty && adultContentEnabled && isEntityAdult(activePersonaId) && state.settings.visualTags) {
+    const p = ensurePersona(activePersonaId);
+    const seenWearers: Record<string, boolean> = {};
+    let count = 0;
+    for (const k of Object.keys(p.devices)) {
+      if (count >= 200) break;
+      const wid = p.devices[k].wearerId;
+      if (!wid || seenWearers[wid]) continue;
+      seenWearers[wid] = true;
+      const tags = buildVisualTagsForWearer(p, wid);
+      if (tags) {
+        tagsByCharacterId[wid] = { tags, updatedAt: Date.now() };
+        count++;
+      }
+    }
+  }
+  const sig = JSON.stringify(Object.keys(tagsByCharacterId).sort().map(k => [k, tagsByCharacterId[k].tags]));
+  if (sig === lastVisualTagsSig) return;
+  lastVisualTagsSig = sig;
+  await extClient.setCharacterVisualTags({ adultOnly: true, tagsByCharacterId });
+}
+
+function cleanMischiefText(raw: string, name: string): string {
+  let t = String(raw || "").replace(/<think>[\s\S]*?<\/think>/gi, "").replace(/<think>[\s\S]*$/i, "").trim();
+  t = t.split(/\n\s*\n/)[0].replace(/\s*\n\s*/g, " ").trim();
+  const first = String(name || "").trim().split(/\s+/)[0] || "";
+  for (const n of [name, first]) {
+    if (n && t.toLowerCase().indexOf(`${n.toLowerCase()}:`) === 0) t = t.slice(n.length + 1).trim();
+  }
+  t = t.replace(/^["“”']+|["“”']+$/g, "").trim();
+  return t.length > 260 ? `${t.slice(0, 257)}...` : t;
+}
+
+function planMischiefAction(p: VibesPersonaState, d: VibesDevice, style: string): { kind: "set" | "zap"; intensity: number; pattern: VibesPattern; desc: string } {
+  const presets: Record<string, { intensity: number; pattern: VibesPattern }> = {
+    gentle: { intensity: 25, pattern: "wave" },
+    tease: { intensity: 35, pattern: "pulse" },
+    playful: { intensity: 45, pattern: "wave" },
+    strict: { intensity: 55, pattern: "steady" },
+    cruel: { intensity: 65, pattern: "random" }
+  };
+  if (d.intensity <= 0) {
+    const pick = presets[style] || presets.tease;
+    const capped = applyPublicStealthCap(p, d, pick.intensity);
+    const finalInt = Math.max(10, capped);
+    return { kind: "set", intensity: finalInt, pattern: pick.pattern, desc: `turning it on to ${finalInt}% ${pick.pattern}` };
+  }
+  if (d.intensity < d.powerMax) {
+    const next = applyPublicStealthCap(p, d, d.intensity + 15);
+    if (next > d.intensity) {
+      return { kind: "set", intensity: next, pattern: d.pattern, desc: `bumping it up to ${next}% ${d.pattern}` };
+    }
+  }
+  if (canQuickZap(d)) {
+    return { kind: "zap", intensity: d.intensity, pattern: d.pattern, desc: "sending a quick playful zap" };
+  }
+  return { kind: "set", intensity: d.intensity, pattern: d.pattern, desc: `keeping it at ${d.intensity}% ${d.pattern}` };
+}
+
+async function handleBackgroundTick(probabilityFactor: number, hostCtx: any): Promise<void> {
+  if (hostCtx && typeof hostCtx.adultContentEnabled === "boolean") {
+    adultContentEnabled = hostCtx.adultContentEnabled === true;
+  }
+  await loadState();
+  if (!adultContentEnabled || !state.settings.backgroundMischief) return;
+  await refreshHostContext(hostCtx);
+  if (!adultContentEnabled || !isEntityAdult(activePersonaId)) return;
+
+  const p = ensurePersona(activePersonaId);
+  const nowTs = currentNowTs();
+  if (typeof p.lastMischiefTs === "number" && p.lastMischiefTs <= nowTs && (nowTs - p.lastMischiefTs) < 120) return;
+
+  const chance = clamp(Math.round(25 * Math.max(0.5, probabilityFactor || 1)), 15, 85);
+  if (Math.floor(Math.random() * 100) + 1 > chance) return;
+
+  let chosen: VibesDevice | null = null;
+  for (const k of Object.keys(p.devices)) {
+    const d = p.devices[k];
+    if (!d.equipped || !d.paired || d.outOfRange || !isDeviceEligible(d)) continue;
+    if (d.wearerId !== activePersonaId) continue;
+    if (!d.controllerId || d.controllerId === "stream" || d.controllerId === activePersonaId || d.controllerId === d.wearerId) continue;
+    if (!isEntityAdult(d.controllerId)) continue;
+    const tid = getThreadId(activePersonaId, d.controllerId, false);
+    if (p.mutedThreads.indexOf(tid) >= 0) continue;
+    if (state.settings.batterySim && d.battery <= 15) continue;
+    const s = ensureSession(p, d.deviceId);
+    if (s.autoEdge && s.autoEdge.enabled && (s.autoEdge.pausedUntilTs !== null || s.autoEdge.pausedTurnsLeft > 0)) continue;
+    if (pulseConnected && state.settings.integrations.pulse && state.settings.overstimGuard && !d.pushThroughRefractory && pulseSnapshots[d.wearerId] && pulseSnapshots[d.wearerId].inRefractory) continue;
+    if (activeStreamCache && activeStreamCache.streamerId === d.controllerId) continue;
+    if (typeof s.lastMischiefAtTs === "number" && s.lastMischiefAtTs <= nowTs && (nowTs - s.lastMischiefAtTs) < 180) continue;
+    chosen = d;
+    break;
+  }
+  if (!chosen) return;
+
+  try {
+    const busy = await extClient.rpc<any>("isGenerationBusy", {}, 4000);
+    if (busy && busy.busy === true) return;
+  } catch {}
+
+  const origPersonaId = activePersonaId;
+  const origControllerId = chosen.controllerId!;
+  const capturedEpoch = chosen.controlEpoch;
+  const ctrlName = getContactName(origControllerId);
+  const ctrlProf = getEffectiveProfile(origControllerId);
+  const plan = planMischiefAction(p, chosen, ctrlProf.style || "tease");
+
+  let recent = "";
+  try {
+    const rRes = await extClient.rpc<any>("getRecentThreadMessages", { contactId: origControllerId, limit: 6 }, 6000);
+    const msgs = Array.isArray(rRes && rRes.messages) ? rRes.messages : [];
+    recent = msgs.map((m: any) => `${String((m && m.senderName) || "")}: ${String((m && m.text) || "").slice(0, 180)}`).join("\n");
+  } catch {}
+
+  const prompt = await getMischiefPrompt({
+    CONTROLLER_NAME: ctrlName,
+    WEARER_NAME: activePersonaName,
+    DEVICE_NAME: chosen.name,
+    ACTION_DESC: plan.desc,
+    STYLE: ctrlProf.style || "tease",
+    NOTE: ctrlProf.note || "none",
+    RECENT: recent || "(none)"
+  });
+
+  let text = "";
+  try {
+    const gRes = await extClient.rpc<any>("budgetGenerate", {
+      messages: [{ role: "user", content: prompt }],
+      params: { max_tokens: 450, temperature: 0.75 },
+      waitForIdle: true,
+      logSource: MISCHIEF_INSTRUCTION_KEY
+    }, 30000);
+    const raw = typeof gRes === "string" ? gRes : String((gRes && (gRes.cleanedText || gRes.text || gRes.content)) || "");
+    text = cleanMischiefText(raw, ctrlName);
+  } catch {}
+  if (!text) return;
+
+  // Re-check all gates & controlEpoch before delivering in case state changed during generation.
+  const latestP = state.personas[origPersonaId];
+  const latestD = latestP && latestP.devices[chosen.deviceId];
+  if (
+    !adultContentEnabled
+    || activePersonaId !== origPersonaId
+    || !isEntityAdult(origPersonaId)
+    || !state.settings.backgroundMischief
+    || !latestD
+    || !latestD.equipped
+    || !latestD.paired
+    || latestD.outOfRange
+    || latestD.controllerId !== origControllerId
+    || latestD.controlEpoch !== capturedEpoch
+  ) {
+    return;
+  }
+
+  let added = 0;
+  try {
+    const aRes = await extClient.rpc<any>("appendThreadMessages", {
+      contactId: origControllerId,
+      messages: [{ from: "contact", text }]
+    }, 10000);
+    added = Number(aRes && aRes.added) || 0;
+  } catch {}
+  if (added <= 0) return;
+
+  if (plan.kind === "zap") {
+    triggerQuickZap(latestP, latestD);
+  } else {
+    latestD.pattern = plan.pattern;
+    setDeviceIntensity(latestP, latestD, plan.intensity, false, { keepProgram: true });
+  }
+  const latestS = ensureSession(latestP, latestD.deviceId);
+  latestP.lastMischiefTs = nowTs;
+  latestS.lastMischiefAtTs = nowTs;
+  void notifyBannerText(`${ctrlName}: ${plan.desc}.`, origControllerId);
+  await saveState();
+  await pushContext();
+  await syncChatButton();
+  await renderApp();
+}
+
 async function pushContext(): Promise<void> {
   await extClient.setContext(buildContextMessage());
+  await syncVisualTags();
 }
 
 function buildContextMessage() {
@@ -4155,6 +4498,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
   await saveState();
   await pushContext();
   await syncChatButton();
+  await renderApp();
 }
 
 // Takes back what these messages changed. Returns their entries.
@@ -5116,6 +5460,8 @@ function buildSettingsScreen(): ExtUiNode[] {
     { kind: "checkboxInput", fieldKey: "set_panty_auto", label: "Auto-unequip panty when underwear removed", initialValue: s.pantyAutoUnequip, changeActionId: "set_toggle", style: checkboxStyle() },
     { kind: "checkboxInput", fieldKey: "set_story_ctx", label: "Story context output", initialValue: s.storyContext, changeActionId: "set_toggle", style: checkboxStyle() },
     { kind: "checkboxInput", fieldKey: "set_chat_ctx", label: "Chat context output (API 1.13)", initialValue: s.chatContext, changeActionId: "set_toggle", style: checkboxStyle() },
+    { kind: "checkboxInput", fieldKey: "set_visual_tags", label: "Live-scene visual cue tags (API 1.13)", initialValue: s.visualTags, changeActionId: "set_toggle", style: checkboxStyle() },
+    { kind: "checkboxInput", fieldKey: "set_bg_mischief", label: "Background contact mischief (contact can text and turn toy on)", initialValue: s.backgroundMischief, changeActionId: "set_toggle", style: checkboxStyle() },
     txt("Messenger status bar button", { color: C.muted, fontSize: "11px" }),
     {
       kind: "row",
@@ -5196,7 +5542,7 @@ async function renderApp(opts: { resetDrafts?: boolean; initialDrafts?: Record<s
   });
 }
 
-async function renderQuickModal(): Promise<void> {
+async function renderQuickModal(updateOnly = false): Promise<void> {
   if (!lastModalParams) return;
   const { contactId, threadId, isGroup, memberIds } = lastModalParams;
   if (!adultContentEnabled || !allMembersAdult(memberIds)) {
@@ -5263,27 +5609,36 @@ async function renderQuickModal(): Promise<void> {
       btn("Open full Vibes app ›", "modal_open_app", { screen: "remote" })
     ]
   });
-  await extClient.openModal({
-    modalId: "vibes_quick",
-    title: "📳 Vibes Remote",
-    size: "small",
-    content: [
-      {
-        kind: "column",
-        style: {
-          background: C.bg,
-          color: C.text,
-          padding: "8px",
-          borderRadius: "8px",
-          display: "flex",
-          flexDirection: "column",
-          gap: "6px"
-        },
-        content
-      }
-    ],
-    replaceExisting: true
-  });
+  const modalContent: ExtUiNode[] = [
+    {
+      kind: "column",
+      style: {
+        background: C.bg,
+        color: C.text,
+        padding: "8px",
+        borderRadius: "8px",
+        display: "flex",
+        flexDirection: "column",
+        gap: "6px"
+      },
+      content
+    }
+  ];
+  if (updateOnly) {
+    await extClient.updateModal({
+      modalId: "vibes_quick",
+      title: "📳 Vibes Remote",
+      content: modalContent
+    });
+  } else {
+    await extClient.openModal({
+      modalId: "vibes_quick",
+      title: "📳 Vibes Remote",
+      size: "small",
+      content: modalContent,
+      replaceExisting: true
+    });
+  }
 }
 
 // ============================================================================
@@ -5449,8 +5804,13 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "dev_contact_act") {
     const d = p.devices[String(pl.deviceId || "")];
     if (d) {
-      enqueueControllerTurn(p, d, "Manual trigger from Vibes UI.", { manual: true });
-      statusNotice = `Asking ${getContactName(d.controllerId || "")} to act on ${d.name}...`;
+      const queued = enqueueControllerTurn(p, d, "Manual trigger from Vibes UI.", {
+        manual: true,
+        fromModal: ctx.modalId === "vibes_quick"
+      });
+      statusNotice = queued
+        ? `Asking ${getContactName(d.controllerId || "")} to act on ${d.name}...`
+        : `Could not ask controller to act on ${d.name} right now.`;
     }
     if (ctx.modalId === "vibes_quick") await renderQuickModal();
     else await renderApp();
@@ -6029,6 +6389,8 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     if (typeof drafts.set_panty_auto === "boolean") state.settings.pantyAutoUnequip = drafts.set_panty_auto;
     if (typeof drafts.set_story_ctx === "boolean") state.settings.storyContext = drafts.set_story_ctx;
     if (typeof drafts.set_chat_ctx === "boolean") state.settings.chatContext = drafts.set_chat_ctx;
+    if (typeof drafts.set_visual_tags === "boolean") state.settings.visualTags = drafts.set_visual_tags;
+    if (typeof drafts.set_bg_mischief === "boolean") state.settings.backgroundMischief = drafts.set_bg_mischief;
     await saveState();
     await pushContext();
     await renderApp();
@@ -6137,6 +6499,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
 }
 
 extClient.onHostConnected(async (data) => {
+  lastVisualTagsSig = "";
   await refreshHostContext(data);
   await reconcileStoryUndo();
   await registerVibesPrompts();
@@ -6198,8 +6561,15 @@ extClient.onAdultChanged(async (enabled) => {
     await saveState();
     await extClient.setContext({ slot: CONTEXT_SLOT, enabled: false, body: "", sections: [], threadSections: [], sharedBody: "", adultOnly: true });
     await extClient.setChatButton({ enabled: false, adultOnly: true });
+    await syncVisualTags(true);
+  } else {
+    await syncVisualTags();
   }
   await renderApp();
+});
+
+extClient.onBackgroundTick(async (probFactor, hostCtx) => {
+  await handleBackgroundTick(probFactor, hostCtx);
 });
 
 extClient.onHookMessage(async (type, data, fromId) => {
