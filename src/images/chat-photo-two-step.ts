@@ -84,7 +84,8 @@ async function writePhotoTags(ask: string, senderId: string, msgText: string, co
             `${sender} texts a photo to ${persona} right now. Write the image prompt for this photo.`,
             `The photo: ${ask}`,
             text ? `What ${sender} wrote with it: ${text}` : "",
-            place ? `Where ${sender} is: ${place}` : "",
+            // 9.1.12: the app's place can be out of date, or the chat can move them. The PHOTO line wins.
+            place ? `Where ${sender} is, by the phone's records: ${place}. If the photo line or the recent messages name another place, use that place.` : "",
             recent.length ? `Recent messages:\n${recent.join("\n")}` : "",
             lore.length ? `What the lorebook says about the people who can be in it:\n${lore.join("\n\n")}` : "",
             "",
