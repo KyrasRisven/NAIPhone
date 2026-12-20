@@ -161,7 +161,10 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_nb}` : _nb;
             }
             if (_w.soloPhotos === true && !replyAsPersona && o.ctx.images) {   // 9.1.12: only when a photo is possible
-                const _sp = `[ Any photo ${_w.displayName} sends shows only ${_w.displayName}: a selfie or a photo of just them. Nobody else in the frame. ]`;
+                // 9.1.12: with two-step photos, an OLD PHOTO from their camera roll can show other people.
+                const _sp = o.ctx.photoStep
+                    ? `[ Any photo ${_w.displayName} takes now shows only ${_w.displayName}: a selfie or a photo of just them. Nobody else in the frame. An OLD PHOTO can show other people. ]`
+                    : `[ Any photo ${_w.displayName} sends shows only ${_w.displayName}: a selfie or a photo of just them. Nobody else in the frame. ]`;
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_sp}` : _sp;
             }
             // 9.1.12: not in person. "HOW ... TEXTS" said that it beats everything, with real texts to

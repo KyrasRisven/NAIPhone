@@ -18,6 +18,9 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - The tags go into the reply text before the ban tags, the force tags and the bracket repair. So the rest of the photo path needs no change.
 - `prepareChatPhotoPrompt` has `fromTwoStep`, which skips `chat_photo_story_pass`.
 - If the second call gives no ⦗ block, the message keeps its text and has no photo. A reply that held only the photo is not saved.
+- `OLD PHOTO:` (or `PHOTO (old):`) asks for an old photo. `writePhotoTags` then sends no place and no "just them" rule, and it adds `photo:old` at the end of the ⦗⦘ block. The tag stays in the message text, so View, Retake, Adjust Photo and swipes keep it.
+- `upsertImgRequest` takes `photo:old` out of the prompt (`hasOldPhotoTag`, `stripOldPhotoTag`). Then it skips the place, the outfit, the conditions, the live tags of apps, the hex look and the "just them" filter. The saved `noLocation` and `noLiveVisualTags` do not include it, so a photo without the tag is live again.
+- `writePhotoTags` also finds a person by a first name with a capital letter ("Priya" for Priya Nair).
 
 ### One set of rules in the chat prompt
 - In person and in the Location Chat, `messenger_in_person_context`, `_persona` and `_constraint` take the place of the texting ones. A one-to-one chat also uses `messenger_in_person_mode` and `messenger_in_person_reply`. Before, a later block had to override the texting rules.

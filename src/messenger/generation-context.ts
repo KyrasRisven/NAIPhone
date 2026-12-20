@@ -466,14 +466,14 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _groupImageClause = !_emitImagesNow
             ? ""
             : _photoStep
-                ? (_mustIncludeImage ? " It must end with a PHOTO line." : " It may end with a PHOTO line if the character's last message mentions a photo or the context implies one.")
+                ? (_mustIncludeImage ? " It must end with a PHOTO or OLD PHOTO line." : " It may end with a PHOTO or OLD PHOTO line if the character's last message mentions a photo or the context implies one.")
                 : (_mustIncludeImage
                     ? " It must include an image prompt."
                     : " It may contain an image prompt if mentioned in the character's last message or implied by context.");
         const _groupImageFormat = !_emitImagesNow
             ? ""
             : _photoStep
-                ? (_mustIncludeImage ? "\nPHOTO: what the photo shows" : "\nPHOTO: optional, what the photo shows")
+                ? (_mustIncludeImage ? "\nPHOTO: what the photo shows (or OLD PHOTO: for an older one)" : "\nPHOTO: optional, what the photo shows (or OLD PHOTO: for an older one)")
                 : (_mustIncludeImage ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘");
         const _groupCotMiddle = effectiveEnableCoT ? "their thought block followed by " : "";
         const _groupCotFormat = effectiveEnableCoT ? "\n⟅THOUGHT: ...⟆\n" : " ";
@@ -1071,7 +1071,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const _imageClause = !_emitImagesNow
         ? ""
         : _photoStep
-            ? (_mustIncludeImage ? " It must end with a PHOTO line." : " It may end with a PHOTO line if the character's last message mentions a photo or the context implies one.")
+            ? (_mustIncludeImage ? " It must end with a PHOTO or OLD PHOTO line." : " It may end with a PHOTO or OLD PHOTO line if the character's last message mentions a photo or the context implies one.")
             : (_mustIncludeImage
                 ? " It must include an image prompt."
                 : " It may contain an image prompt if mentioned in the character's last message or implied by context.");

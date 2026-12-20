@@ -1094,8 +1094,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 if (_pl.ask) {
                     finalText = _pl.text;
                     if (!(await chatImagesBlocked())) {
-                        api.v1.log(`[Photo] two steps: ${_pl.ask}`);
-                        const _tags = await writePhotoTags(_pl.ask, finalSenderId, finalText, contactId, threadId, _replaceMsgId || undefined);
+                        api.v1.log(`[Photo] two steps${_pl.old ? ", old photo" : ""}: ${_pl.ask}`);
+                        const _tags = await writePhotoTags(_pl.ask, finalSenderId, finalText, contactId, threadId, _replaceMsgId || undefined, _pl.old);
                         if (_tags) {
                             finalText = finalText ? `${finalText}\n${_tags}` : _tags;
                             _photoFromStepVar = true;

@@ -805,6 +805,7 @@ These cases need Tampermonkey and the bridge. A picture can cost Anlas, so ask t
 | A-IMG-08 | P2 | Turn on `chat_photo_story_pass` in the script settings. Write a clear story scene, then ask Nina for a photo in the chat. | The photo uses details from the story scene. | 2 text, 1 picture |
 | A-IMG-09 | P2 | Open **Adjust Photo** on a texted photo. Remove a tag, add a negative tag, and click **Reshoot**. | The removed tag stays gone, style tags do not repeat, and the sender stays right (Bug 18). | 1 text, 1 picture |
 | A-IMG-10 | P2 | Turn on `chat_photo_two_step` in the script settings. Open Context Preview in Nina's chat, then ask Nina for a photo. | The preview shows the short PHOTOS note, not the image rules. The message has no PHOTO line, and the photo fits the chat. | 2 text, 1 picture |
+| A-IMG-11 | P2 | With `chat_photo_two_step` on, set Nina to "Photos: just them". Ask her for an old photo of her and Priya from last summer. | The message has no OLD PHOTO line. The photo shows both of them, and it does not use the place or clothes of today. | 2 text, 1 picture |
 
 ### A-LIMIT: limits and failures
 
