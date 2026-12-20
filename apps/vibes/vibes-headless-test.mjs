@@ -1197,11 +1197,11 @@ await test("31. Theme safety, Settings public-only integrations, Overstim disabl
   assert.equal(h.hostState.lastRender.bodyStyle.background, "#111018");
   await h.action("nav", { screen: "settings" });
   const setBtns = buttons(h.hostState.lastRender.root);
-  for (const name of ["pulse: on", "dressr: on", "mapr: on", "streamr: on"]) {
+  for (const name of ["Pulse: On", "Dressr: On", "Mapr: On", "Streamr: On"]) {
     assert.ok(setBtns.some(b => b.text === name), `Settings must include ${name}`);
   }
-  const toggles = setBtns.map(b => String(b.text || "")).filter(t => /^[a-z]+: (on|off)$/.test(t));
-  assert.deepEqual(toggles.sort(), ["dressr: on", "mapr: on", "pulse: on", "streamr: on"], "Settings must list only these apps");
+  const toggles = setBtns.map(b => String(b.text || "")).filter(t => /^[A-Za-z]+: (On|Off)$/.test(t));
+  assert.deepEqual(toggles.sort(), ["Dressr: On", "Mapr: On", "Pulse: On", "Streamr: On"], "Settings must list only these apps");
   await h.action("set_toggle", {}, { set_overstim: false });
   const holdBtns = buttons(h.hostState.lastRender.root).filter(b => b.actionId === "set_hold_mode");
   assert.ok(holdBtns.length === 2 && holdBtns.every(b => b.disabled === true), "Overstim hold buttons must disable when guard is off");
@@ -1965,6 +1965,121 @@ await test("51. A voice call: what the contact hears, from the remote or without
   // A host before API 1.14 sends no channel.
   await w.passage({ source: "texting", text: "Alex: Hi.", threadId: TID, contactId: "char_mira", memberIds: [ME, "char_mira"], inPerson: false });
   assert.ok(!body(w, TID).includes("On the call"));
+});
+
+await test("52. Quick Remote Modal updates in place via app:update-modal and exposes player tab", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("InPlaceEgg", "char_mira", { dev_noise: "whisper" }, 0, ME);
+
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: TID, isGroup: false, memberIds: [ME, "char_mira"] });
+  const initModal = h.hostState.modals.vibes_quick;
+  assert.equal(initModal.type, "app:open-modal", "initial open uses app:open-modal");
+  const tabLabels = buttons({ content: initModal.content }).filter(b => b.actionId === "modal_wearer").map(b => b.text);
+  assert.ok(tabLabels.includes("Mira") && tabLabels.includes("Alex (You)"), "player persona tab should be available");
+
+  const prevUpdates = h.hostState.modalUpdates.length;
+  await h.action("dev_preset", { deviceId: id, value: 65 }, {}, undefined, "vibes_quick");
+  await h.action("dev_pattern", { deviceId: id, pattern: "pulse" }, {}, undefined, "vibes_quick");
+  await h.action("dev_edge", { deviceId: id }, {}, undefined, "vibes_quick");
+  await h.action("modal_wearer", { wearerId: ME }, {}, undefined, "vibes_quick");
+  await h.action("modal_wearer", { wearerId: "char_mira" }, {}, undefined, "vibes_quick");
+  await h.action("modal_toggle_mute", { threadId: TID }, {}, undefined, "vibes_quick");
+  assert.equal(h.hostState.modalUpdates.length - prevUpdates, 6, "all in-modal actions must use app:update-modal");
+
+  // Pending RP accumulates multiple changes instead of overwriting the prior change.
+  const mTxt = collectText({ content: h.hostState.modals.vibes_quick.content }).join(" ");
+  assert.ok(mTxt.includes("65%") && mTxt.includes("pulse pattern") && mTxt.includes("edge cap on"), "combined RP preview should include preset, pattern, and edge cap");
+
+  // modal_disconnect records RP when disconnecting.
+  await h.action("modal_disconnect", { deviceId: id }, {}, undefined, "vibes_quick");
+  const mTxt2 = collectText({ content: h.hostState.modals.vibes_quick.content }).join(" ");
+  assert.ok(mTxt2.includes("disconnects the remote"), "modal_disconnect should record RP");
+});
+
+await test("53. Pinned header, active-motor STOP ALL strip, alert badge clearing, and notice colors", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  const id = await h.addToy("AlertEgg", "char_mira", {}, 80, ME);
+
+  // Overstimulated sets alert badge and stops motor.
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:event", kind: "overstimulated", characterId: "char_mira" });
+  await h.action("nav", { screen: "remote" });
+  assert.ok(collectText(h.hostState.lastRender.root).join(" ").includes("Overstimulated — stopped"));
+
+  // Manual restart clears the stale overstimulated badge.
+  await h.action("dev_preset", { deviceId: id, value: 40 });
+  assert.ok(!collectText(h.hostState.lastRender.root).join(" ").includes("Overstimulated — stopped"), "restarting clears overstimulated badge");
+
+  // Non-Remote tab shows pinned active-motor STOP ALL strip.
+  await h.action("nav", { screen: "settings" });
+  const root = h.hostState.lastRender.root;
+  assert.equal(h.hostState.lastRender.bodyStyle.overflowY, "hidden", "outer body does not scroll");
+  const pinnedHeader = root.content[0];
+  const scrollBody = root.content[1];
+  assert.equal(pinnedHeader.style.flexShrink, "0");
+  assert.equal(scrollBody.style.overflowY, "auto");
+  assert.ok(buttons(pinnedHeader).some(b => b.text === "STOP ALL"), "STOP ALL strip is pinned on non-Remote tabs");
+
+  // Saving an invalid custom program sets error color on the pinned notice banner.
+  await h.action("nav", { screen: "programs" });
+  await h.action("prog_toggle_editor");
+  await h.action("prog_save_custom", {}, { prog_name: "BadProg", prog_steps: "50 bogustypo 5m" });
+  const pinnedTxt = collectText(h.hostState.lastRender.root.content[0]).join(" ");
+  assert.ok(pinnedTxt.includes("Unknown pattern"), "invalid pattern shows error notice in pinned header");
+  const bannerBox = h.hostState.lastRender.root.content[0].content.find(n => n.content && n.content[0] && n.content[0].kind === "box");
+  assert.equal(bannerBox.content[0].content[0].style.color, "#f87171", "error notice uses dangerText color");
+});
+
+await test("54. Custom program validation, edit flow, and Auto-Edge empty hint", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.action("nav", { screen: "programs" });
+
+  // Pulse connected with no equipped toy shows helpful Auto-Edge empty hint.
+  const progTxt = collectText(h.hostState.lastRender.root).join(" ");
+  assert.ok(progTxt.includes("Equip a toy in Devices to configure Auto-Edge."), "shows Auto-Edge empty hint");
+
+  // Valid custom program saves, then edits in place.
+  await h.action("prog_toggle_editor");
+  await h.action("prog_save_custom", {}, { prog_name: "Warm Wave", prog_steps: "25 steady 5m, 60 wave 5m edge_cap", prog_repeat: true });
+  const p = h.getState().personas[ME];
+  const customId = Object.keys(p.programs).find(k => !p.programs[k].builtIn);
+  assert.ok(customId && p.programs[customId].name === "Warm Wave");
+  await h.action("prog_edit", { programId: customId });
+  assert.equal(field(h.hostState.lastRender.root, "prog_name").initialValue, "Warm Wave");
+  await h.action("prog_save_custom", {}, { prog_name: "Warm Wave 2", prog_steps: "30 pulse 4m stealth_cap", prog_repeat: false });
+  assert.equal(h.getState().personas[ME].programs[customId].name, "Warm Wave 2");
+  assert.equal(h.getState().personas[ME].programs[customId].steps[0].stealthCap, true);
+});
+
+await test("55. Profiles owned-toy toggle and Device Save & Equip flow", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+
+  // Profiles toggles and saves owns.
+  await h.action("nav", { screen: "profile" });
+  await h.action("prof_pick", { contactId: "char_mira" });
+  await h.action("prof_toggle_own", { archetype: "egg" });
+  await h.action("prof_toggle_own", { archetype: "plug" });
+  assert.ok(buttons(h.hostState.lastRender.root).some(b => b.text === "Save profile (unsaved changes)"), "dirty indicator shows on Save profile");
+  await h.action("prof_save", {}, { prof_limits: "" });
+  assert.deepEqual(h.getState().profiles.char_mira.overrides.owns, ["egg", "plug"]);
+
+  // Device Save & Equip creates and equips a new toy in one step, navigating to Remote.
+  await h.action("dev_new");
+  await h.action("dev_pick_wearer", { wearerId: "char_mira" });
+  await h.action("dev_save", { equipAfter: true }, { dev_name: "Instant Egg", dev_power_max: 80 });
+  const saved = h.dev("Instant Egg");
+  assert.ok(saved && saved.equipped === true, "Save & Equip equips new toy");
+  assert.ok(collectText(h.hostState.lastRender.root).join(" ").includes("Active Toys"), "Save & Equip opens Remote tab");
+  assert.ok(collectText(h.hostState.lastRender.root).join(" ").includes("Cap 80%"), "Remote card shows powerMax cap when below 100");
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);
