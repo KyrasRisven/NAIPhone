@@ -1,4 +1,4 @@
-// Headless test suite for Vibes 1.2.2 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
+// Headless test suite for Vibes 1.2.3 (apps/vibes/NAIPhone-ExtApp-Vibes.naiscript)
 // Run with: node apps/vibes/vibes-headless-test.mjs
 
 import fs from "fs";
@@ -451,7 +451,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.2.2");
+  assert.equal(h.hostState.manifest.version, "1.2.3");
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
   assert.ok(txt.includes("Set your persona's age to 18 or more"));
@@ -1584,6 +1584,47 @@ await test("43. Save asks for the permission, and the keyholder comes back", asy
   await h2.action("data_load");
   const d = h2.dev("Plug");
   assert.deepEqual([d.lockedById, d.chastityLockModifier, d.controllerAiOverride], ["char_nora", true, "manual"]);
+});
+
+await test("44. Undo of a Tease Cut at the edge: a tap, a cue in the reply, and Redo", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const id = await h.addToy("Egg", "char_mira", {}, 65, "char_mira");
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:result", snapshots: { char_mira: { arousal: 92, arousalBand: "edge", composure: 20, profileSummary: {} } }, mutedThreadIds: [] });
+  const cuts = () => h.hostState.broadcasts.filter(b => b.type === "naiphone:intimacy:clearStimulus" && b.reason === "tease_cut");
+  const back = e => h.hostState.broadcasts.filter(b => b.type === "naiphone:intimacy:applyEvent" && b.event === "revert" && b.eventId === e).length;
+  const reply = (msgId, text) => h.passage(chat([{ msgId, senderId: "char_mira", text }]));
+  const redo = async msgId => {
+    await h.replyRewrite({ requestId: "q" + msgId, phase: "start", contactId: "char_mira", threadId: TID, msgIds: [msgId], reason: "redo" });
+    await h.messagesRemoved({ threadId: TID, msgIds: [msgId], reason: "redo" });
+  };
+
+  // A tap: the cut waits for the new reply on Redo, and goes away with the last reply.
+  await h.action("dev_cut", { deviceId: id });
+  const tap = cuts().pop().eventId;
+  assert.ok(tap);
+  await reply("b1", "Hello.");
+  await redo("b1");
+  assert.equal(back(tap), 0, "the new reply reacts to the same cut");
+  await reply("b2", "Hello again.");
+  await h.messagesRemoved({ threadId: TID, msgIds: ["b2"], reason: "delete" });
+  assert.equal(back(tap), 1);
+
+  // A cue in the reply: the cut goes away with that reply, also on Redo.
+  await h.action("dev_preset", { deviceId: id, value: 65 });
+  await reply("b3", "So close. I turn it off to tease you.");
+  assert.equal(h.dev("Egg").intensity, 0);
+  const cue = cuts().pop().eventId;
+  assert.ok(cue && cue !== tap);
+  await h.replyRewrite({ requestId: "qx", phase: "start", contactId: "char_mira", threadId: TID, msgIds: ["b3"], reason: "redo" });
+  assert.equal(back(cue), 0, "the Redo can still fail");
+  await h.messagesRemoved({ threadId: TID, msgIds: ["b3"], reason: "redo" });
+  assert.equal(back(cue), 1);
+  await reply("b4", "Hello.");
+  await h.messagesRemoved({ threadId: TID, msgIds: ["b4"], reason: "delete" });
+  assert.equal(back(cue), 1, "only once");
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

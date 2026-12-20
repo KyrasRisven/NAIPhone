@@ -320,7 +320,7 @@ Rules for `setStimulus`:
 
 - **Discrete events (`applyEvent`):** Vibes sends `naiphone:intimacy:applyEvent` with a unique `eventId` stored in `pendingPulseEvents` (for undo attachment, section 9.5):
   - **Quick Zap:** `event: "excitation_delta"`, `delta` (`8` to `18`), `composureDelta` (`-8` to `-22`), `reason: "remote zap"`.
-  - **Tease Cut near brink (`70` to `84`):** after the live `naiphone:intimacy:query` check (section 5.2), `event: "tease_cut"`, `reason: "remote cut"`. (At `85` to `99`, `clearStimulus` with `reason: "tease_cut"` already triggers `tease_cut` inside Pulse.)
+  - **Tease Cut near brink (`70` to `84`):** after the live `naiphone:intimacy:query` check (section 5.2), `event: "tease_cut"`, `reason: "remote cut"`. (At `85` to `99`, `clearStimulus` with `reason: "tease_cut"` already triggers `tease_cut` inside Pulse. Since 1.2.3 this message has an `eventId` for the undo.)
   - **Undo:** `event: "revert"`, `eventId` and `characterId` for each event in the undone entry's `pulseEvents`. Pulse ignores an event without a `characterId`.
 - **Optional modifiers (`setModifier` / `clearModifier`):**
   - When `device.chastityLockModifier === true` and the device is locked (`lockedById` set), Vibes sends `setModifier` with `modifierId: "vibes_lock:" + deviceId`, `traitsAdd: ["orgasm_lock"]`, and `note: "vibrating chastity lock"`.

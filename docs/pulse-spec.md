@@ -585,7 +585,7 @@ Other external apps (such as a remote vibrator controller, a Streamr tip-vibe, a
 
 - `excitation_delta` and `arousal_delta`: shift the Accelerator or arousal (with optional `composureDelta`).
 - `brake_delta` and `brake_release`: add or drop a `focus` or `risk` brake with an optional `reason` chip. Dropping a heavy brake while `excitation >= 55` triggers a brake-release surge (section 4.1).
-- `tease_cut`: deliberate sudden stop near the brink. Spikes `sensitivity` and unresolved `tension` instead of simply cooling off.
+- `tease_cut`: deliberate sudden stop near the brink. Spikes `sensitivity` and unresolved `tension` instead of simply cooling off. Since 1.1.5 a `revert` takes it back.
 - `climax` and `solo_climax`: log a release, start refractory and afterglow, and forward once to Needr if `source` does not already notify Needr.
 - `revert`: undo a prior event by `eventId` (Pulse keeps the last 40 inbound events in memory for undo).
 
@@ -597,8 +597,8 @@ Other external apps (such as a remote vibrator controller, a Streamr tip-vibe, a
 - When privacy is `semi_private` or `public`, `audibleRisk` adds to **Risk brake** (`silent: +0`, `quiet: +15`, `audible: +35`) to create coiled-spring public tension.
 - Active stimuli during `refractoryUntilTs` follow the unified overstimulation rule in section 4.2 (`none` never; `sensitive` at `intensity > 10`; `short`/`normal`/`long` at `intensity >= 60`).
 - When `edgingCap` is `true`, that stimulus caps `arousal` at `94` (`edge`) and blocks stimulus-driven auto-climax (overriding `let_peak` for that stimulus).
-- Calling `clearStimulus` with `reason === "tease_cut"` while `arousalBand === "edge"` (85 to 99) counts as a `tease_cut`. Any other reason (such as `manual_stop`, `disconnect`, `battery_dead`, `out_of_range`, `persona_switch`, `time_skip`, `adult_off`, `stream_ended`, `overstimulated`, `climax`, `unequip`, `undo`, or `unregister`) clears the stimulus cleanly without raising sensitivity or tension.
-- Pulse merges each active stimulus `label` directly into its dynamic `reply_note` block, so external apps do not emit competing context blocks.
+- Calling `clearStimulus` with `reason === "tease_cut"` while `arousalBand === "edge"` (85 to 99) counts as a `tease_cut`. Since 1.1.5 an optional `eventId` in this message lets `applyEvent` with `event: "revert"` take it back. Any other reason (such as `manual_stop`, `disconnect`, `battery_dead`, `out_of_range`, `persona_switch`, `time_skip`, `adult_off`, `stream_ended`, `overstimulated`, `climax`, `unequip`, `undo`, or `unregister`) clears the stimulus cleanly without raising sensitivity or tension.
+- Pulse merges each active stimulus `label` (up to 110 characters, cut at the end of a word) directly into its dynamic `reply_note` block, so external apps do not emit competing context blocks.
 
 **Layered external modifiers (`setModifier` / `clearModifier`).** Lets body-modification, chastity, hypnosis, or status-effect apps layer traits, zones, trigger words, or scale multipliers onto a character without overwriting the player's saved profile:
 

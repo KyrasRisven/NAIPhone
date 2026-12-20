@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797775070008
-version: 1.2.2
+updatedAt: 1797777839440
+version: 1.2.3
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.2.2 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.2.3 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.2.2";
+const APP_VERSION = "1.2.3";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -703,6 +703,7 @@ type PendingPulseEvent = {
   wearerId: string;
   deviceId: string;
   atTs: number;
+  fromCue?: boolean;  // 1.2.3: the text of a message caused it, not a tap
 };
 
 type VibesPersonaState = {
@@ -2007,6 +2008,14 @@ function pushPendingPulseEvent(p: VibesPersonaState, wearerId: string, deviceId:
   }
 }
 
+// 1.2.3: the Pulse events that the text of the current message caused. They belong to the entry of that message.
+let cuePulseEvents: PendingPulseEvent[] = [];
+function takeCuePulseEvents(): PendingPulseEvent[] {
+  const out = cuePulseEvents;
+  cuePulseEvents = [];
+  return out;
+}
+
 // participantIds null: story text. The host gives no list of characters for it, so each event counts.
 function consumePendingPulseEvents(p: VibesPersonaState, participantIds: string[] | null, nowTs: number): PendingPulseEvent[] {
   const claimed: PendingPulseEvent[] = [];
@@ -2089,7 +2098,9 @@ async function triggerTeaseCut(p: VibesPersonaState, d: VibesDevice, isManual: b
   d.lastControlledAt = Date.now();
   d.updatedAt = Date.now();
   if (usingPulse) {
-    await clearPulseStimulus(d, activePersonaId, "tease_cut");
+    const clearId = uid("vcut");
+    await clearPulseStimulus(d, activePersonaId, "tease_cut", clearId);
+    pushPendingPulseEvent(p, d.wearerId, d.deviceId, clearId);
     if (freshArousal !== null && freshArousal >= 70 && freshArousal <= 84) {
       const eventId = uid("vcut");
       await extClient.broadcastHook({
@@ -2354,7 +2365,8 @@ async function pushPulseStimulus(p: VibesPersonaState, d: VibesDevice): Promise<
   void syncDeviceModifiers(p, d, currentNowTs());
 }
 
-async function clearPulseStimulus(d: VibesDevice, personaId: string, reason: string): Promise<void> {
+// 1.2.3: eventId is for a tease_cut. Pulse raises tension for one at the edge, and the undo names it.
+async function clearPulseStimulus(d: VibesDevice, personaId: string, reason: string, eventId = ""): Promise<void> {
   d.stimulusExpiresAtTs = null;
   if (!pulseConnected || !state.settings.integrations.pulse) return;
   await extClient.broadcastHook({
@@ -2363,7 +2375,8 @@ async function clearPulseStimulus(d: VibesDevice, personaId: string, reason: str
     source: APP_ID,
     characterId: d.wearerId,
     personaId,
-    reason
+    reason,
+    ...(eventId ? { eventId } : {})
   });
 }
 
@@ -3896,7 +3909,9 @@ function scanControlCues(lower: string, p: VibesPersonaState, deltas: VibesUndoD
         d.audibleRisk = "silent";
         d.controlEpoch++;
         deltas.push({ target: "intensity", deviceId: d.deviceId, deviceEpoch: epoch, before: prevInt, after: 0, abs: true });
-        void clearPulseStimulus(d, activePersonaId, hasEdgingCue ? "tease_cut" : "manual_stop");
+        const cutId = hasEdgingCue && pulseConnected && state.settings.integrations.pulse ? uid("vcut") : "";
+        void clearPulseStimulus(d, activePersonaId, hasEdgingCue ? "tease_cut" : "manual_stop", cutId);
+        if (cutId) cuePulseEvents.push({ eventId: cutId, wearerId: d.wearerId, deviceId: d.deviceId, atTs: currentNowTs(), fromCue: true });
       }
     } else if (/\b(hits? max|full power|cranks? (it )?to max)\b/.test(lower)) {
       const next = applyPublicStealthCap(p, d, d.powerMax);
@@ -4097,6 +4112,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
     }
   }
 
+  takeCuePulseEvents();  // a message without an id has no entry, so its events must not reach the next one
   // 1.2.2: the zap belongs to the reply after it, also when the reply changes no toy.
   const addChatEntry = (msgIds: string[], deltas: VibesUndoDelta[], events: PendingPulseEvent[]) => {
     if ((!deltas.length && !events.length) || !msgIds.length) return;
@@ -4115,17 +4131,17 @@ async function handleNarrativePassage(data: any): Promise<void> {
       const deltas: VibesUndoDelta[] = [];
       scanLineCues(lines[i].text, p, deltas, lines[i].senderId || activePersonaId);
       if (i === replyIdx) applyPassageStep(p, deltas);
-      addChatEntry(lines[i].msgId ? [lines[i].msgId] : [], deltas, i === replyIdx ? claimedEvents : []);
+      addChatEntry(lines[i].msgId ? [lines[i].msgId] : [], deltas, (i === replyIdx ? claimedEvents : []).concat(takeCuePulseEvents()));
     }
   } else {
     const deltas: VibesUndoDelta[] = [];
     applyPassageStep(p, deltas);
     if (source === "story") {
       scanStoryCues(text, String(data.priorText || ""), p, deltas);
-      state.appliedStory.push({ seq: ++state.undoSeq, personaId: activePersonaId, hash: passageHash, atTs: nowTs, pulseEvents: claimedEvents, deltas });
+      state.appliedStory.push({ seq: ++state.undoSeq, personaId: activePersonaId, hash: passageHash, atTs: nowTs, pulseEvents: claimedEvents.concat(takeCuePulseEvents()), deltas });
     } else {
       scanLineCues(text, p, deltas, activePersonaId);
-      if (tid && Array.isArray(data.msgIds)) addChatEntry(data.msgIds.map((x: any) => String(x)), deltas, claimedEvents);
+      if (tid && Array.isArray(data.msgIds)) addChatEntry(data.msgIds.map((x: any) => String(x)), deltas, claimedEvents.concat(takeCuePulseEvents()));
     }
   }
 
@@ -4142,7 +4158,8 @@ async function handleNarrativePassage(data: any): Promise<void> {
 }
 
 // Takes back what these messages changed. Returns their entries.
-function removeChatEntries(tid: string, msgIds: string[], reason: string): VibesAppliedChat[] {
+// preview: on a copy of the state, before a Redo that can still fail. Pulse keeps its events then.
+function removeChatEntries(tid: string, msgIds: string[], reason: string, preview = false): VibesAppliedChat[] {
   const kept: VibesAppliedChat[] = [];
   const toUndo: VibesAppliedChat[] = [];
   for (const entry of state.appliedChat) {
@@ -4154,8 +4171,10 @@ function removeChatEntries(tid: string, msgIds: string[], reason: string): Vibes
     // 1.2.2: the new reply reacts to the same zap, so the zap waits for that reply and Pulse keeps it.
     for (const entry of toUndo) {
       const p = state.personas[entry.personaId];
-      if (p) p.pendingPulseEvents.push(...(entry.pulseEvents || []).map(e => ({ ...e, atTs: currentNowTs() })));
-      entry.pulseEvents = [];
+      const events = entry.pulseEvents || [];
+      if (p) p.pendingPulseEvents.push(...events.filter(e => !e.fromCue).map(e => ({ ...e, atTs: currentNowTs() })));
+      // An event from the text of the old reply goes away with that reply.
+      entry.pulseEvents = preview ? [] : events.filter(e => e.fromCue);
     }
   }
   for (let i = toUndo.length - 1; i >= 0; i--) rollbackEntry(toUndo[i]);
@@ -4209,7 +4228,7 @@ async function handleReplyRewrite(data: any): Promise<void> {
     let message: ReturnType<typeof buildContextMessage>;
     state = safeClone(real);
     try {
-      const undone = removeChatEntries(String(data.threadId || ""), (Array.isArray(data.msgIds) ? data.msgIds : []).map((x: any) => String(x)), "redo");
+      const undone = removeChatEntries(String(data.threadId || ""), (Array.isArray(data.msgIds) ? data.msgIds : []).map((x: any) => String(x)), "redo", true);
       // The new reply reacts to the same zap.
       for (const e of undone) {
         for (const x of e.deltas) {

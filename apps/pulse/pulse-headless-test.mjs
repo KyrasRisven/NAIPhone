@@ -1,4 +1,4 @@
-// Headless test suite for Pulse 1.1.4 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
+// Headless test suite for Pulse 1.1.5 (apps/pulse/NAIPhone-ExtApp-Pulse.naiscript)
 // Run with: node apps/pulse/pulse-headless-test.mjs
 //
 // Executes the real .naiscript (transpiled with Sucrase) inside a Node vm sandbox
@@ -514,7 +514,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.1.4");
+    assert.equal(h.host.manifest.version, "1.1.5");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, false);
@@ -2477,6 +2477,47 @@ test("43. A new group chat gets the text of a running toy at once", async () => 
     h.host.contacts.push({ lorebookId: "grp_new", displayName: "New", isGroup: true, memberIds: [ME, "char_mira", "char_nyx"] });
     await h.sendHook({ type: "naiphone:contacts:changed", updatedAt: 1 });
     assert.match(bodyOf(h, "grp_new"), /Mira[\s\S]*Stimulus: remote egg/);
+  } finally { h.dispose(); }
+});
+
+// ---- 1.1.5 ----
+test("44. The description of a toy keeps 110 characters and ends with a whole word", async () => {
+  const h = await started();
+  try {
+    const label = "remote wearable dual escalate full-power, controlled by Alexandria Montgomery, audible buzz, edge cap";
+    assert.ok(label.length > 60 && label.length <= 110);
+    await h.sendHook(vibe("char_mira", { label }));
+    assert.equal(phyOf(h).stimuli[0].label, label);
+    assert.ok(bodyOf(h, DM).includes(`Stimulus: ${label} (`));
+    const long = "word ".repeat(21) + "unbelievable, end";
+    await h.sendHook(vibe("char_mira", { label: long }));
+    assert.equal(phyOf(h).stimuli[0].label, "word ".repeat(21).trim());
+    await h.sendHook(vibe("char_mira", { label: "x".repeat(200) }));
+    assert.equal(phyOf(h).stimuli[0].label.length, 110, "one long word");
+  } finally { h.dispose(); }
+});
+
+test("45. A revert takes back a Tease Cut near the edge and at the edge", async () => {
+  const h = await started();
+  try {
+    const read = () => ({ sens: phyOf(h).sensitivity, tension: h.getState().pairs[`char_mira|${ME}`]?.tension || 0 });
+    const send = (event, extra = {}) => h.sendHook({ type: "naiphone:intimacy:applyEvent", source: "vibes", personaId: ME, characterId: "char_mira", event, ...extra });
+    await h.sendHook(vibe("char_mira", { edgingCap: true }));
+    const start = read();
+    await send("tease_cut", { eventId: "near" });
+    assert.deepEqual(read(), { sens: start.sens + 12, tension: start.tension + 8 });
+    await send("revert", { eventId: "near" });
+    assert.deepEqual(read(), start);
+    await send("revert", { eventId: "near" });
+    assert.deepEqual(read(), start, "only once");
+
+    for (let i = 0; i < 6; i++) await send("excitation_delta", { delta: 40 });
+    assert.ok(phyOf(h).arousal >= 85);
+    const edge = read();
+    await h.sendHook({ ...vibeOff("char_mira"), reason: "tease_cut", eventId: "edge" });
+    assert.ok(read().tension === edge.tension + 8 && read().sens >= edge.sens);
+    await send("revert", { eventId: "edge" });
+    assert.deepEqual(read(), edge);
   } finally { h.dispose(); }
 });
 

@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797775223652
-version: 1.1.4
+updatedAt: 1797777839433
+version: 1.1.5
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.1.4 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.1.5 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.1.4";
+const APP_VERSION = "1.1.5";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -5529,6 +5529,34 @@ async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinute
 
 const INTIMACY_INBOUND = ["applyEvent", "setStimulus", "clearStimulus", "setModifier", "clearModifier", "setLink", "clearLink"];
 
+// 1.1.5: the text never stops in the middle of a word.
+function cutAtWord(raw: string, max: number): string {
+  const s = raw.trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max + 1);
+  const end = cut.lastIndexOf(" ");
+  return (end > 0 ? cut.slice(0, end) : s.slice(0, max)).replace(/[\s,;:(]+$/, "");
+}
+
+// A Tease Cut of another app. The deltas hold what really changed, so a revert takes back only that.
+function applyTeaseCut(state: PulseState, personaId: string, cid: string, sensGain: number, deltas: PulseDeltaItem[]): void {
+  const phy = ensurePhysiology(state, personaId, cid);
+  const sens = clamp(phy.sensitivity + sensGain, 0, 100);
+  if (sens !== phy.sensitivity) deltas.push({ target: `${cid}.sensitivity`, kind: "delta", delta: sens - phy.sensitivity });
+  phy.sensitivity = sens;
+  if (cid === personaId) return;
+  const pair = ensurePair(state, cid, personaId);
+  const tension = clamp(pair.tension + 8, 0, 100);
+  if (tension !== pair.tension) deltas.push({ target: `pair:${getPairKey(cid, personaId)}.tension`, kind: "delta", delta: tension - pair.tension });
+  pair.tension = tension;
+}
+
+function rememberInboundEvent(eventId: any, personaId: string, entityId: string, deltas: PulseDeltaItem[]): void {
+  if (!eventId) return;
+  _inboundEventRing.push({ eventId: String(eventId), personaId, entityId, deltas });
+  if (_inboundEventRing.length > MAX_INBOUND_EVENTS) _inboundEventRing.shift();
+}
+
 async function handleIntimacyMessage(type: string, data: any, fromId: string): Promise<void> {
   if (fromId) _seenSourceScripts.add(fromId);
   const state = await loadState();
@@ -5578,18 +5606,14 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
         else res = applyExcitationDelta(state, personaId, cid, 0, 0, ev === "brake_release" ? -Math.abs(d) : d, 0, null, nowTs, deltas);
         if (data.reason) addBrakeReason(phy, String(data.reason));
       } else if (ev === "tease_cut") {
-        phy.sensitivity = clamp(phy.sensitivity + 12, 0, 100);
-        if (cid !== personaId) ensurePair(state, cid, personaId).tension = clamp(ensurePair(state, cid, personaId).tension + 8, 0, 100);
+        applyTeaseCut(state, personaId, cid, 12, deltas);
       } else if (ev === "climax" || ev === "solo_climax") {
         triggerClimax(state, personaId, cid, null, nowTs, deltas);
         if (state.settings.integrations.needr && String(data.source || "") !== "streamr") {
           await sendNeedrApplyEvent(cid, ev === "climax" ? "release" : "solo_release", data.withPartner === true, String(data.eventId || `pulse_ext_${nowTs}`));
         }
       }
-      if (data.eventId) {
-        _inboundEventRing.push({ eventId: String(data.eventId), personaId, entityId: cid, deltas });
-        if (_inboundEventRing.length > MAX_INBOUND_EVENTS) _inboundEventRing.shift();
-      }
+      rememberInboundEvent(data.eventId, personaId, cid, deltas);
     }
     await saveState(state);
     if (res && personaId === _persona.personaId) emitMeterChanges(state, marks, res.climaxed ? [cid] : [], res.surged ? [cid] : []);
@@ -5611,7 +5635,7 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
       pattern: String(data.pattern || "steady"),
       audibleRisk: String(data.audibleRisk || "silent"),
       edgingCap: data.edgingCap === true,
-      label: String(data.label || "stimulus").slice(0, 60),
+      label: cutAtWord(String(data.label || "stimulus"), 110),
       expiresAt: nowTs + ttl,
       updatedAt: nowTs
     };
@@ -5633,8 +5657,9 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
     if (!cid || !stimId) return;
     const phy = ensurePhysiology(state, personaId, cid);
     if (data.reason === "tease_cut" && arousalBand(phy.arousal) === "edge") {
-      phy.sensitivity = clamp(phy.sensitivity + 10, 0, 100);
-      if (cid !== personaId) ensurePair(state, cid, personaId).tension = clamp(ensurePair(state, cid, personaId).tension + 8, 0, 100);
+      const deltas: PulseDeltaItem[] = [];
+      applyTeaseCut(state, personaId, cid, 10, deltas);
+      rememberInboundEvent(data.eventId, personaId, cid, deltas);
     }
     phy.stimuli = phy.stimuli.filter((s: any) => s.stimulusId !== stimId);
     await saveState(state);
@@ -6161,7 +6186,7 @@ function buildExternalLayerChips(state: PulseState, personaId: string, entityId:
   }
   for (const st of phy.stimuli || []) {
     chips.push(vui.part.button({
-      text: `Stim: ${st.label || st.source} ×`,
+      text: `Stim: ${cutAtWord(String(st.label || st.source), 60)} ×`,
       style: chipStyle(true, "#ec4899"),
       callback: async () => {
         phy.stimuli = phy.stimuli.filter((x: any) => x.stimulusId !== st.stimulusId);
