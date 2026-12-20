@@ -8,6 +8,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `docs/test-spec.md` lists the tests for the main script in four layers: headless, offline sandbox, online with no AI calls, and online with AI calls.
 - `Sampleton.lorebook` has made-up test data for the phone and the external apps. The sandbox and `sandbox/test-smoke.mjs` load it by default. Before, they needed `Larkfield.lorebook`, which is not in the repo.
 
+### Texting rules in person
+- `buildChatGenerationContext` returns `inPerson`. `replyNotesFor` uses it and no longer reads the scene card itself, so the notes and the prompt always agree. With local context, the two could differ before.
+- In person, the prompt has no "HOW ... TEXTS" block, and the reply and the old lines of the chat get only `{ emoji: "never" }`. Xialong gets a length rule for speech.
+
 ### External apps API 1.13: TTS voices
 - External apps can call the `getTtsVoices` RPC to read the phone TTS defaults (`browser`, `voice`, `rate`, `pitch`) and non-group contact voice settings (`ttsVoice`, `ttsRate`, `ttsPitch`).
 

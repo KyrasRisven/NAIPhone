@@ -43,6 +43,7 @@ interface ChatGenerationContext {
     currentPersonaName: string;
     contactName: string;
     replyAsPersona: boolean;
+    inPerson: boolean;                // 9.1.12: they speak face to face (in person or the Location Chat)
 }
 
 type ChatContextBuildOptions = {
@@ -537,16 +538,38 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         _ctxNameMemo.set(id, nm);
         return nm;
     };
+    const localCtx = getContactLocalContext(contact);
+    // 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
+    // prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
+    // the location". Replies read like texts. Now an in-person scene overrides those parts.
+    // 9.1.6: the card syncs from the location app first, so the place lines below can see it. With
+    // local context the chat sets its own scene: no sync, and only a card set by hand to "in person" counts.
+    // 9.1.6: the location chat is always in person (everyone in it is at the player's place).
+    let _inPerson = contactId === LOCATION_CHAT_ID;
+    let _scCard: SceneCard | null = null;
+    if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
+        try {
+            if (localCtx) {
+                _scCard = await getSceneCard(threadId);
+                _inPerson = _scCard.auto === false && _scCard.together === true;
+            } else {
+                _scCard = await syncSceneCardFromLocation(threadId, contactId, currentPersonaId);
+                _inPerson = _scCard.together === true;
+            }
+        } catch {}
+    }
     const _transcriptLineMemo = new Map<ChatMessage, string>();
     const _txRulesMemo = new Map<string, TextRules>();
-    const _buildTranscriptLine = async (msg: ChatMessage): Promise<string> => {
+    // 9.1.12: spoken = a line of this chat while they talk in person. A line of another chat (Add Chat) is
+    // always a text, so it keeps the texting rules.
+    const _buildTranscriptLine = async (msg: ChatMessage, spoken = false): Promise<string> => {
         const _memoLine = _transcriptLineMemo.get(msg);
         if (_memoLine !== undefined) return _memoLine;
-        const _line = await _buildTranscriptLineRaw(msg);
+        const _line = await _buildTranscriptLineRaw(msg, spoken);
         _transcriptLineMemo.set(msg, _line);
         return _line;
     };
-    const _buildTranscriptLineRaw = async (msg: ChatMessage): Promise<string> => {
+    const _buildTranscriptLineRaw = async (msg: ChatMessage, spoken: boolean): Promise<string> => {
         if (msg.senderId === SYSTEM_ID) {
             return blurbContextLine(msg) || toSceneShotContextLine(getActiveMsgText(msg));
         }
@@ -558,7 +581,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         // 8.53.0: show their old messages the way their rules say, so the model
         // does not learn emojis (or capitals) back from its own earlier drift.
         let _msgText = getActiveMsgText(msg);
-        if (senderContact) {
+        if (senderContact && !spoken) {
             let _r = _txRulesMemo.get(senderContact.lorebookId);
             if (_r === undefined) {
                 const _le = allEntries.find((e: any) => e && e.id === senderContact.lorebookId);
@@ -568,8 +591,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             _msgText = enforceTextRules(_msgText, _r);
         }
         // 9.1.10: in the Location Chat, old lines lose their emoji too (also yours and a stream's), so the
-        // model does not copy them into speech.
-        if (_isLocChat) _msgText = enforceTextRules(_msgText, { emoji: "never" });
+        // model does not copy them into speech. 9.1.12: the same in person, and the other texting rules
+        // (lowercase, no full stop) no longer change old speech.
+        if (spoken) _msgText = enforceTextRules(_msgText, { emoji: "never" });
         const annotated = annotateImagePrompts(_msgText, speakerName);
         const resolved = senderFullName.trim()
             ? annotated.replace(/\{CHAR\}/g, senderFullName.trim())
@@ -699,7 +723,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const _historyTail = history.length > CONTEXT_HISTORY_SCAN_MAX ? history.slice(-CONTEXT_HISTORY_SCAN_MAX) : history;
     let _historyTailTokens = 0;
     for (let _hi = _historyTail.length - 1; _hi >= 0; _hi--) {
-        _historyTailTokens += await countTokens((await _buildTranscriptLine(_historyTail[_hi])) + "\n", genParams.model);
+        _historyTailTokens += await countTokens((await _buildTranscriptLine(_historyTail[_hi], _inPerson)) + "\n", genParams.model);
         if (_historyTailTokens > totalContextBudget) break;   // already more than could ever be sent
     }
     const sourceTokens: BudgetUsage = {
@@ -714,28 +738,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     const storyText = await getStoryContextTokens(stickyStoryBudget(`${contactId}|${genParams.model}`, budgetUsage.story), genParams.model);
 
     const cotBlock = effectiveEnableCoT && cotPrompt ? `\n\n${cotPrompt}\n` : "";
-    const localCtx = getContactLocalContext(contact);
     const strengthenLocalCtx = getContactStrengthenLocalContext(contact);
     const localCtxBlock = (!strengthenLocalCtx && localCtx) ? `\n${formatLocalContextBlock(localCtx)}` : "";
-    // 9.1.6: "in person" on the scene card only reached the last instruction, while the rest of the
-    // prompt still said "text-messaging style", "SMS length", "Private SMS Thread" and "not aware of
-    // the location". Replies read like texts. Now an in-person scene overrides those parts.
-    // 9.1.6: the card syncs from the location app first, so the place lines below can see it. With
-    // local context the chat sets its own scene: no sync, and only a card set by hand to "in person" counts.
-    // 9.1.6: the location chat is always in person (everyone in it is at the player's place).
-    let _inPerson = contactId === LOCATION_CHAT_ID;
-    let _scCard: SceneCard | null = null;
-    if (!contact.isGroup && roleplayOn(contact) && !isEavesdropThread(contact)) {
-        try {
-            if (localCtx) {
-                _scCard = await getSceneCard(threadId);
-                _inPerson = _scCard.auto === false && _scCard.together === true;
-            } else {
-                _scCard = await syncSceneCardFromLocation(threadId, contactId, currentPersonaId);
-                _inPerson = _scCard.together === true;
-            }
-        } catch {}
-    }
     let providerLocationBlock = "";
     let _togetherLine = "";
     if (!localCtx) {
@@ -869,7 +873,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     let transcriptTokens = 0;
     for (let i = relevantHistory.length - 1; i >= 0; i--) {
             const msg = relevantHistory[i];
-            const line = await _buildTranscriptLine(msg);
+            const line = await _buildTranscriptLine(msg, _inPerson);
             const t = await countTokens(line + "\n", genParams.model);
             // Always include at least one most recent message even if it exceeds budget.
             // This prevents an empty transcript when the latest message is very long.
@@ -1110,7 +1114,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         groupMembersInfo,
         currentPersonaName,
         contactName,
-        replyAsPersona
+        replyAsPersona,
+        inPerson: _inPerson
     };
 }
 

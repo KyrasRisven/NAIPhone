@@ -1069,13 +1069,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                             }
                         }
                     }
-                    const _rules = effectiveTextRules(_spC, await loreTextFor(_spC.lorebookId));
                     // 9.1.10: the Location Chat is speech out loud, so no emoji, whatever the speaker's rules say.
-                    // Before, emoji were taken out only for a character whose own rule said "never".
-                    if (contactId === LOCATION_CHAT_ID) _rules.emoji = "never";
+                    // 9.1.12: the same in person, and speech gets no other texting rule (lowercase, no full stop).
+                    const _rules: TextRules = _inPersonTx ? { emoji: "never" } : effectiveTextRules(_spC, await loreTextFor(_spC.lorebookId));
                     const _before = finalText;
                     finalText = enforceTextRules(finalText, _rules);
-                    if (_before !== finalText) api.v1.log(`[Texting] applied ${_spC.displayName}'s rules to the reply`);
+                    if (_before !== finalText) api.v1.log(_inPersonTx ? "[Texting] took emoji out of speech" : `[Texting] applied ${_spC.displayName}'s rules to the reply`);
                     finalText = finalText.replace(/[\u27ea\u27eb]/g, "");
                 }
             } catch (e) { /* never block a reply */ }

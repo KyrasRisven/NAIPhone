@@ -20,9 +20,14 @@ interface ReplyNotesInput {
 }
 async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPerson: boolean; commits: ReplyCommits }> {
     const { contactId, contact, currentPersonaId } = o;
-    const { messages, enableCoT, chatParams, currentPersonaName, contactName, replyAsPersona } = o.ctx;
+    const { enableCoT, chatParams, currentPersonaName, contactName, replyAsPersona } = o.ctx;
     const _alt = o.options?.altReply, _replaceMsgId = o.replaceMsgId;
     let _trimmedTransientInstruction = o.instruction.trim();
+
+    // 9.1.6: in person (scene card "together", or the Location Chat) they speak, so the texting style
+    // rule (lowercase, shorthand) is left out and the blurb rule says "out loud".
+    // 9.1.12: the value comes from the context, so the notes and the prompt always agree.
+    const _inPersonTx = o.ctx.inPerson;
 
     // Xialong writes to the end of its budget unless told what a reply is.
     // Short, and said once, because a long rule about length gets copied
@@ -30,7 +35,9 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     try {
         const _gp = await getEffectiveGenParams();
         if (isXialongModelCode(String(_gp.model || ""))) {
-            const _lenRule = "[ Real texting: usually ONE short message, sometimes two. "
+            const _lenRule = (_inPersonTx
+                ? "[ Real talk: usually one or two short sentences out loud. "
+                : "[ Real texting: usually ONE short message, sometimes two. ")
                 + "Say the one thing, then stop. Never pad, never recap, never write a paragraph. ]";
             _trimmedTransientInstruction = _trimmedTransientInstruction
                 ? `${_trimmedTransientInstruction}\n\n${_lenRule}`
@@ -38,15 +45,6 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
         }
     } catch (e) { /* a missing rule must never block a reply */ }
 
-    // 9.1.6: in an in-person scene (scene card "together") they speak, so the texting
-    // style rule (lowercase, shorthand) is left out and the blurb rule says "out loud".
-    // 9.1.6: the location chat is always in person.
-    let _inPersonTx = contactId === LOCATION_CHAT_ID;
-    try {
-        if (!contact.isGroup && roleplayOn(contact)) {
-            _inPersonTx = (await getSceneCard(getThreadId(currentPersonaId, contactId, false))).together === true;
-        }
-    } catch {}
     // How they type. Models write immaculate prose by default, which is
     // wrong for SMS.
     try {
@@ -135,6 +133,9 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
                 const _sp = `[ Any photo ${_w.displayName} sends shows only ${_w.displayName}: a selfie or a photo of just them. Nobody else in the frame. ]`;
                 _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_sp}` : _sp;
             }
+            // 9.1.12: not in person. "HOW ... TEXTS" said that it beats everything, with real texts to
+            // copy, so it won over the in-person note and speech read like texts.
+            if (_inPersonTx) continue;
             const _r = effectiveTextRules(_w, await loreTextFor(_w.lorebookId));
             const _blk = textRulesInstruction(String(_w.displayName || "They"), _r);
             if (_blk) _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_blk}` : _blk;
@@ -195,8 +196,7 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<{ text: string; inPers
     // Xialong leash: who it is and what matters, as the very last thing it reads.
     try {
         if (!contact.isGroup && !replyAsPersona && isXialongModelCode(String(chatParams?.model || ""))) {
-            const _xlInPerson = messages.some(m => typeof m.content === "string" && m.content.includes("[ IN-PERSON SCENE:"));
-            const _anchor = await xialongAnchor(contact, contactName, currentPersonaName, { inPerson: _xlInPerson, enableCoT });
+            const _anchor = await xialongAnchor(contact, contactName, currentPersonaName, { inPerson: _inPersonTx, enableCoT });
             _trimmedTransientInstruction = _trimmedTransientInstruction ? `${_trimmedTransientInstruction}\n\n${_anchor}` : _anchor;
         }
     } catch (e) { /* the anchor is optional */ }
