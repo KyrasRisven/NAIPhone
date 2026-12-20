@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-streamr
 name: NAIPhone External App - Streamr (Livestreaming)
 createdAt: 1797050000000
-updatedAt: 1797950000000
-version: 1.44.1
+updatedAt: 1798036400000
+version: 1.44.2
 author: Shizuku / Custom Addon
 description: Standalone livestreaming app (now with Location streams planned from where the character is) for NAIPhone v9.3.0+ (naiphone-ext v1.3). Watch characters broadcast live with generated webcam/stream frames, an active live chat mixing random internet viewers and known contacts, player comments and tiered Clickr Superchats that steer the streamer, Crowdfunded Tip Goals, Live Chat Polls, Co-Stream Guests, 1-Step Beat Rewind, Persistent Channel Memory, full Hex app targeting with live on-camera Hex triggers, and automatic memory purging of old livestream images whenever a new frame is generated.
 memoryLimit: 12
@@ -543,7 +543,7 @@ class NAIPhoneExternalAppClient {
 const extClient = new NAIPhoneExternalAppClient({
   appId: "streamr",
   // 1.40.0: Keep this equal to the header version. It stayed at 1.31.0 from 1.31.0 to 1.39.0.
-  version: "1.44.1",
+  version: "1.44.2",
   label: "Streamr",
   emoji: "📺",
   homePartId: "chat-sim-home-app-icon-ext-streamr",
@@ -15208,6 +15208,19 @@ function buildStreamTimeNote(stream: ActiveStreamSession, mode: string, streamer
   return `STREAM TIME: ${name} is about ${-left} minutes past the time they planned to stop.${next} Decide in character from ${name}'s personality and needs (the next plan, energy, mood, how fun chat is, tips): either ${name} says goodbye and signs off now, or chooses to stay longer and shows that choice. The further past the planned stop, the stronger the pull to leave.`;
 }
 
+// 1.44.2: True when two places from the location app are one spot: the same place and the same room. A person
+// with no room set is with everybody there, as in NAIPhone and Mapr. areaName alone does not work: it is the
+// room, or the district when no room is set. An older location app sends no roomName, so areaName decides then.
+function isSameStreamSpot(a: any, b: any): boolean {
+  const norm = (v: any): string => String(v || "").trim().toLowerCase();
+  const place = norm(a?.locationId || a?.locationName);
+  if (!place || place !== norm(b?.locationId || b?.locationName)) return false;
+  if (typeof a.roomName !== "string" || typeof b.roomName !== "string") return norm(a.areaName) === norm(b.areaName);
+  const x = norm(a.roomName);
+  const y = norm(b.roomName);
+  return !x || !y || x === y;
+}
+
 // 1.9.5: Contacts in the same place and area (subzone) as the streamer. Only contacts that a location app
 // tracks have a location, so an untracked streamer or contact never matches.
 async function findSubzoneNeighbors(
@@ -15232,17 +15245,11 @@ async function findSubzoneNeighbors(
     return none;
   }
   const map = (bundle && typeof bundle.locationByContactId === "object" && bundle.locationByContactId) || {};
-  const keyOf = (loc: any): string => {
-    const place = String(loc?.locationId || loc?.locationName || "").trim().toLowerCase();
-    if (!place) return "";
-    return `${place}|${String(loc?.areaName || "").trim().toLowerCase()}`;
-  };
   const me = map[stream.streamerId];
-  const myKey = keyOf(me);
-  if (!myKey) return none;
+  if (!me || !String(me.locationId || me.locationName || "").trim()) return none;
   return {
     placeLabel: [String(me.locationName || "").trim(), String(me.areaName || "").trim()].filter(Boolean).join(" — ") || "the same place",
-    neighbors: pool.filter((c) => keyOf(map[c.lorebookId]) === myKey)
+    neighbors: pool.filter((c) => isSameStreamSpot(me, map[c.lorebookId]))
   };
 }
 
@@ -15330,19 +15337,16 @@ async function findOtherAreaNeighbors(
   }
   const map = (bundle && typeof bundle.locationByContactId === "object" && bundle.locationByContactId) || {};
   const placeOf = (loc: any): string => String(loc?.locationId || loc?.locationName || "").trim().toLowerCase();
-  const areaOf = (loc: any): string => String(loc?.areaName || "").trim();
+  const areaOf = (loc: any): string => String(loc?.roomName || loc?.areaName || "").trim();
   const me = map[stream.streamerId];
   const myPlace = placeOf(me);
   if (!myPlace) return [];
-  const myArea = areaOf(me).toLowerCase();
   const out: { contact: HostContactEntry; area: string }[] = [];
   for (const c of pool) {
     const loc = map[c.lorebookId];
     if (placeOf(loc) !== myPlace) continue;
-    const area = areaOf(loc);
-    if (!area && !myArea) continue;
-    if (area.toLowerCase() === myArea) continue;
-    out.push({ contact: c, area: area || "another part of the place" });
+    if (isSameStreamSpot(me, loc)) continue;
+    out.push({ contact: c, area: areaOf(loc) || "another part of the place" });
   }
   return out;
 }
