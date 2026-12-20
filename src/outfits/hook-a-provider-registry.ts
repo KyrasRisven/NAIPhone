@@ -184,6 +184,22 @@ async function _isContactAdultEligibleForIntimate(characterId: string): Promise<
     }
 }
 
+// 9.1.12: the members of a chat whose intimate outfit may go into the chat prompt: adult content on,
+// known adult (age 18+ or "Treat as adult" on their character sheet), and nobody in the chat,
+// the player included, is under 18.
+async function chatMembersWithIntimateOutfitLine(memberIds: string[], personaId: string): Promise<Set<string>> {
+    const none = new Set<string>();
+    try {
+        if ((await getConfigValue("enable_adult_content")) !== true) return none;
+        const src = await loadAdultCheckSources();
+        const everyone = Array.from(new Set([...memberIds, personaId])).filter(Boolean);
+        if (everyone.some(id => readContactAges(id, src).under18)) return none;
+        return new Set(memberIds.filter(id => isContactKnownAdultSync(id, src)));
+    } catch {
+        return none;
+    }
+}
+
 async function _sendDirectHookMessage(targetScriptId: string, payload: Record<string, any>): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
     if (!msgApi) return;

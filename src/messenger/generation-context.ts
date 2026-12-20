@@ -1038,11 +1038,14 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _ids = contact.isGroup ? (contact.memberIds || []) : [contact.lorebookId];
         const _bits: string[] = [];
         const _closet: string[] = [];
+        // 9.1.12: an outfit that the wardrobe app marks as intimate was left out as a whole, so the
+        // AI did not know what they wear.
+        const _intimateOk = await chatMembersWithIntimateOutfitLine(_ids, state.currentPersonaId);
         for (const _id of _ids.slice(0, 8)) {
             const _c = state.contacts.find(x => x.lorebookId === _id);
             const _nm = String(_c?.displayName || "").trim();
             if (!_nm) continue;
-            const _w = await outfitFor(_id, _nm, _castW[_nm.toLowerCase()], "messenger");
+            const _w = await outfitFor(_id, _nm, _castW[_nm.toLowerCase()], "messenger", _intimateOk.has(_id));
             if (_w) _bits.push(`${_nm} is wearing ${_w}`);
             // 9.1.5: what else they own, and whether they can get to it from where they are.
             const _cl = await wardrobeContextLine(_id, _nm, await _isContactAdultEligibleForIntimate(_id));

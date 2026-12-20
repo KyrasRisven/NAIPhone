@@ -26,6 +26,10 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - With the same commit, release and tool as on the live site, there is no build. With a failed build, the live nightly files stay, and the normal site is still published.
 - The bridge and the phone needed no change: `Settings › Updates` already takes `https://<owner>.github.io/NAIPhone/nightly`.
 
+### Chat prompt: outfits with the tier "intimate"
+- `outfitFor` always asked `resolveEffectiveOutfit` with `allowIntimate: false`, so the "Today: ... is wearing" line was empty when the provider snapshot had the tier `intimate`. Dressr sets this tier for the whole outfit, for example for a bikini bottom with no top.
+- `buildChatGenerationContext` passes `allowIntimate` now for the members from `chatMembersWithIntimateOutfitLine`: adult content on, a known adult (`isContactKnownAdultSync`, which honors age 18+ and the "Treat as adult" `adultOverride` box), and no one under 18 in the chat (the persona included). All other callers of `outfitFor` are unchanged.
+
 ### Context Preview: the notes after the reply instruction
 - The code that adds these notes moved from `generateChatReply` to `replyNotesFor` (new part `src/messenger/reply-notes.ts`). `buildDebugContext` calls it too, so the preview has the same text as a reply that the player asks for now.
 - Whispers, beats and timers change only through the returned `commits`. A saved reply runs them, and the preview does not.

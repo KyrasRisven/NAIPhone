@@ -12,6 +12,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 - New: 🎲 Do rolls › "The AI rates how hard the action is, and that sets the odds" (off by default). It works together with "Do actions can fail or only partly work". Before the 🎲 roll, the AI picks a difficulty from easy to impossible for your character in this scene. A harder action fails more often, and an action that cannot fail has no roll. It uses one more short generation for each Do action.
 - Change: Messenger › Do actions now know the characters of the chat, in private and group chats. So the text of your action and its difficulty fit the people around you.
 - Change: Messenger › Context Preview now also shows the notes at the end of the text for the AI: scene card, conditions, texting rules, Hex, crushes and Director notes.
+- Fixed: Messenger › with a wardrobe app such as Dressr, the AI sometimes did not know what a character wears right now. For some outfits, this needs adult content on and a known adult character (age 18 or more in the character sheet or the lorebook, or "Treat as adult" ticked on the character sheet).
 - Fixed: Group chats › the AI got a note that told it to write as you, and the others could know about your crushes.
 - Fixed: Messenger › a character could answer as if the chat was still at an old point of the story, for example at your first meeting. This also happened after a redo.
 - Fixed: Settings › Chats › Roleplay › when you tick two boxes quickly, both now stay ticked.

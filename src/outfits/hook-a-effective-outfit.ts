@@ -550,14 +550,14 @@ async function ensureDailyOutfit(lorebookId: string, name: string, reroll = fals
 
 // What a character wears in photos and chat context: a Cast Outfit if one is set,
 // else an active external outfit provider snapshot, else today's daily outfit.
-async function outfitFor(lorebookId: string | undefined, name: string, castE: CameraCastEntry | undefined, appId: string = "core"): Promise<string> {
+async function outfitFor(lorebookId: string | undefined, name: string, castE: CameraCastEntry | undefined, appId: string = "core", allowIntimate: boolean = false): Promise<string> {
     if (castE && (castE.outfit || "").trim()) return (castE.outfit as string).trim();
     if (!lorebookId) return "";
     let suppress = "";
     try {
         const resolved = await resolveEffectiveOutfit(lorebookId, {
             appId,
-            allowIntimate: false,
+            allowIntimate,
             allowLiveQuery: false
         });
         if (resolved && resolved.source === "provider") {
