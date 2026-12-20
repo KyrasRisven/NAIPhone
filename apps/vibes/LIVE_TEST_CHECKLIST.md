@@ -1,13 +1,13 @@
-# Vibes 1.0.1 — Live Test Checklist (NovelAI)
+# Vibes 1.1.0 — Live Test Checklist (NovelAI)
 
-Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.full.naiscript`) and `apps/vibes/NAIPhone-ExtApp-Vibes.naiscript` into a NovelAI story.
+Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.full.naiscript`) and `apps/vibes/NAIPhone-ExtApp-Vibes.naiscript` into a NovelAI story. For Pulse bus tests, also paste `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` (`1.1.0`).
 
 ## 1. Setup and Script Load
 
 - [ ] Paste the built NAIPhone script and `apps/vibes/NAIPhone-ExtApp-Vibes.naiscript` into the story script settings.
 - [ ] Open the browser console and confirm zero QuickJS errors or parse errors during script load.
 - [ ] Open the phone home screen and confirm the `📳 Vibes` icon appears when adult content is on.
-- [ ] Open **Settings › Debug info** in NAIPhone and confirm Vibes reports version `1.0.1` and Host API reports `1.13`.
+- [ ] Open **Settings › Debug info** in NAIPhone and confirm Vibes reports version `1.1.0` and Host API reports `1.13`.
 
 ## 2. Adult Gate and Live Lock Screen
 
@@ -31,18 +31,18 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 
 - [ ] On the **Remote** tab, adjust intensity with the slider and preset buttons (`Off`, `Tease`, `Low`, `Med`, `High`, `Max`) and confirm intensity clamps to the `Max Power` value for the device.
 - [ ] Switch patterns (`steady`, `pulse`, `wave`, `random`, `escalate`, `burst`) and confirm the audible risk pill updates (`silent`, `quiet`, `audible`) as intensity rises.
-- [ ] Tap `Zap` on a paired, equipped toy with battery above `0%` and confirm battery drops by `1%` and `· zap!` appears until the next passage or reply consumes it.
+- [ ] Tap `Zap` on a paired, equipped toy with battery above `0%` and confirm battery drops by `1%` and `· zap!` appears until the next passage or reply consumes it in standalone mode.
 - [ ] Confirm `Tease Cut` is disabled at `0%` intensity and drops a running toy to `0%` when tapped.
 - [ ] Toggle `Edge Cap: Off` / `Edge Cap: On` and confirm `· edge cap` appears in the device summary and context line.
-- [ ] Choose a contact under **Who holds the remote** in the device form, then confirm per-device `Disconnect` revokes control and stops that toy, while global `STOP ALL` stops every device and revokes all non-player remote controllers.
+- [ ] Hand remote control to a contact and confirm per-device `Disconnect` revokes control and stops that toy, while global `STOP ALL` stops every device and revokes all non-player remote controllers.
 
 ## 5. Messenger, Roleplay, and Story Context Injection (API 1.13)
 
 - [ ] With no equipped toy, confirm **Settings › Preview context** shows `(silent — no equipped eligible devices)` and Context Preview shows zero Vibes blocks.
-- [ ] Equip and run a toy on an adult contact, open **Context Preview** in that 1-on-1 chat, and confirm `[ Vibes ]` appears at the tail of the prompt (`chatPlacement: "reply_note"`).
+- [ ] Equip and run a toy on an adult contact in standalone mode, open **Context Preview** in that 1-on-1 chat, and confirm `[ Vibes ]` appears at the tail of the prompt (`chatPlacement: "reply_note"`).
 - [ ] Open a second unrelated adult chat with no equipped toy and confirm zero Vibes blocks leak from the first chat (`threadSections` scoping).
 - [ ] Add a hard limit on the contact in **Profiles** and confirm `Limits:` appears in the `[ Vibes ]` block.
-- [ ] Trigger `Zap` before sending a message and confirm `Event: just hit with a sudden sharp zap.` appears in Context Preview, then clears on the reply after that one.
+- [ ] Trigger `Zap` before sending a message in standalone mode and confirm `Event: just hit with a sudden sharp zap.` appears in Context Preview, then clears on the reply after that one.
 - [ ] Lower a toy battery to `15%` or below and confirm `(battery blinking low)` appears in the context block and a low-battery banner shows in the UI.
 - [ ] Confirm that when a contact holds the remote for the player toy in an apart chat, Vibes emits the remote control context without false in-person audible buzz cues.
 
@@ -50,7 +50,7 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 
 - [ ] In **Vibes › Settings**, set **Messenger status bar button** to `Quick modal`, return to an adult chat, and confirm the `📳` button sits beside Director and CoT.
 - [ ] Tap `📳` in a chat with no equipped toy and confirm the empty state shows `No equipped toy in this chat yet.` and `+ Equip / Pair toy for <Name>`.
-- [ ] Tap `📳` in a chat with an equipped toy and confirm the Quick Remote Modal shows intensity and pattern controls, `Zap`, `Tease Cut`, `Edge Cap`, `Disconnect` (when contact-controlled), `STOP ALL`, `Mute chat`, and `Open full Vibes app ›`.
+- [ ] Tap `📳` in a chat with an equipped toy and confirm the Quick Remote Modal shows intensity and pattern controls, `Zap`, `Tease Cut`, `Edge Cap`, `Stealth`, `Disconnect` (when contact-controlled), `STOP ALL`, `Mute chat`, and `Open full Vibes app ›`.
 - [ ] Tap `Mute chat` and confirm `[ Vibes ]` disappears from Context Preview for that thread. Tap `Unmute chat` and confirm it returns.
 - [ ] Switch **Messenger status bar button** to `Open Vibes` and confirm tapping `📳` opens the full Vibes app directly (`deep_link`).
 - [ ] Open a chat with an underage or unknown-age contact and confirm the `📳` button does not render.
@@ -59,17 +59,17 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 
 - [ ] Equip toys on two adult contacts in an all-adult group chat, open the `📳` Quick Modal, and confirm multi-wearer tabs switch between wearers and `[ Vibes ]` reflects equipped members in that thread.
 - [ ] Add an underage or unknown-age member to a group chat and confirm Vibes suppresses all context and hides the `📳` button.
-- [ ] Test inside **Location Chat** (when a location provider is active) and confirm Vibes uses in-person audible cues and shows room wearers in the Quick Modal.
+- [ ] Test inside **Location Chat** (when Mapr is active) and confirm Vibes uses in-person audible cues and shows room wearers in the Quick Modal.
 - [ ] Generate a main-story passage with an active toy and confirm Vibes injects `[ Vibes ]` inside `📱 Phone History (Omniscient)` when **Story context output** is enabled.
 
 ## 8. Passage Cues and Branch-Safe Undo (Story and Chat)
 
-- [ ] Set a toy to `escalate`, generate a passage or reply, and confirm intensity steps up by `+5` (clamped to `Max Power`).
+- [ ] Set a toy to `escalate`, generate a passage or reply, and confirm intensity steps up by `+5` (clamped to `Max Power` and Public Stealth).
 - [ ] Write player-line remote cues such as `"I turn it up"`, `"switch to pulse"`, `"I hit max"`, and `"I turn it off"` and confirm the controlled toy updates accordingly.
-- [ ] Generate a main-story passage that changes intensity (such as `escalate` or a player cue), press NovelAI **Undo**, and confirm Vibes rolls back the intensity change.
+- [ ] Test a wearer self-removal line (`"Mira pulls it out"`) on an unlocked toy and confirm it unequips. Repeat on a locked toy (`keyholderId` set to another character) and confirm Vibes ignores the removal.
+- [ ] Generate a main-story passage that changes intensity, press NovelAI **Undo**, and confirm Vibes rolls back the intensity change.
 - [ ] Test Messenger **Delete**, **Redo**, **Swipe**, **Rewind**, and **Wipe Conversation** and confirm chat deltas roll back cleanly without corrupting story undo history.
 - [ ] Press `STOP ALL` (or `Tease Cut`, `Off`, or `Disconnect`), then trigger **Undo** or Messenger **Delete** / **Rewind**, and confirm rollback never raises intensity after a manual stop.
-- [ ] Switch personas after a change and undo a passage to confirm rollback never restarts a toy belonging to an inactive persona.
 
 ## 9. Hook B Clock, Battery, Persona Switching, and Reload Persistence
 
@@ -79,12 +79,35 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] Turn **Battery simulation** off in **Settings** and confirm the readout switches to `🔋 ∞` and battery does not drain.
 - [ ] Advance the phone clock by 2 hours (`>= 120` minutes) and confirm running toys auto-stop.
 - [ ] Step the phone clock backward and confirm battery never gains negative drain.
-- [ ] Toggle the phone clock off and back on and confirm timers and battery ticks stay valid across the clock mode change.
-- [ ] Switch to a second adult persona and confirm running motors on the first persona stop while keeping `equipped` and `paired` state intact, and zero devices or settings leak across personas.
+- [ ] Switch to a second adult persona and confirm running motors on the first persona stop while keeping `equipped` and `paired` state intact.
 - [ ] Reload the browser tab and confirm devices, profiles, settings, and mute flags persist.
-- [ ] Hide a contact versus deleting a contact and confirm only deleted contacts are pruned.
 
-## 10. Stock NAIPhone 9.1.11 Fallback and NAIPhone Lite
+## 10. Pulse 1.1.0 Bus, Overstim Guard, Programs, and Auto-Edge
 
-- [ ] (Optional) Test Vibes on stock NAIPhone `9.1.11` (API `1.12`) and confirm the fallback banner and `Copy remote note` box appear on the Remote screen while story context still works.
-- [ ] (Optional) Test with `dist/NAIPhone-Lite.naiscript` and confirm Vibes registers, renders, and injects chat/story context without missing-module errors.
+- [ ] With Pulse `1.1.0` loaded, open **Vibes › Settings** and confirm the header reports `Pulse: connected`.
+- [ ] Run a toy and confirm Pulse displays the incoming Vibes stimulus without Vibes emitting a competing standalone wearer block in Context Preview.
+- [ ] Mute the chat in Pulse only (not Vibes) and confirm Vibes falls back to emitting standalone context for that thread.
+- [ ] Tap `Quick Zap` and confirm Pulse arousal rises, then undo the matching passage and confirm Pulse reverts the delta.
+- [ ] Enable **Auto-Edge** in the **Programs** tab, let Pulse hit `edge_reached`, and confirm Vibes cuts to `0`, waits the configured pause, and resumes automatically.
+- [ ] Set **On climax: Gentle (10)**, verify climax drops intensity to `10`, then trigger `overstimulated` and confirm Vibes always stops to `0`.
+- [ ] Start **Slow Warmup** in **Programs**, advance the phone clock across steps, and confirm the step intensity/pattern advances. Move the manual slider and confirm the program cancels.
+- [ ] Toggle `Stealth: On` on a device card and confirm intensity stays below `audible` for the current place and outfit coverage.
+
+## 11. Synced Twin Toys and Two-Way AI Control
+
+- [ ] Pair two adult devices on different wearers in `mirror` mode, change intensity on one, and confirm the partner device clamps independently to its own `Max Power`. Confirm `STOP ALL` keeps the sync link intact.
+- [ ] Switch the pair to `haptic_link` while Pulse is connected and confirm Pulse registers the two-way link without duplicate stimulus pushes. Turn Pulse integration off and confirm Vibes falls back to `mirror` with the offline chip.
+- [ ] Set **AI contact controller** to `Manual`, tap **Let contact act now** on a contact-controlled card, and confirm `vibes_controller_turn` updates the toy and shows a banner.
+- [ ] Set **AI contact controller** to `Auto`, send a reply, tap `STOP ALL` before the reply finishes, and confirm any late AI response is discarded (`controlEpoch` guard).
+
+## 12. Dressr, Mapr, Streamr, Lore Tags, Save/Load, and Vibes Bus
+
+- [ ] Equip a concealed toy (`egg`) and confirm Dressr never adds an item to the outfit layer.
+- [ ] Enable Hook A sync on an exposed/lockable toy (`wand` or `chastity_vibe`), equip and unequip it, and confirm it adds and removes cleanly (including Core's `narrative_sync` fallback).
+- [ ] Equip a `panty` vibe, remove bottom underwear in Dressr, and confirm Vibes warns (or unequips when **Auto-unequip panty** is on).
+- [ ] With Mapr active, compare `audibleRisk` in a quiet venue (`library`) versus a loud venue (`nightlife`) and confirm masking drops noise risk in loud places.
+- [ ] Switch a toy to `bluetooth`, move the controller to another location, and confirm Vibes pauses the toy with `Out of range`. Move them back and confirm the toy does not auto-restart.
+- [ ] Assign a toy's remote to `Stream`, start a Streamr stream, send a Superchat tip, verify burst + restore while live, hit the stream goal for `goalBurst`, and end the stream to confirm stop at `0`.
+- [ ] Add `## vibes:owns=egg,panty vibes:public_play=thrill` and `## pulse:risk_thrill=false` to a contact's lorebook entry, open **Profiles**, and confirm the conflict warning appears.
+- [ ] Tap **Save `<<<VIBES_DATA>>>`** in **Settings**, confirm the `Vibes Data` lorebook entry is written, then tap **Load `<<<VIBES_DATA>>>`** in a fresh story to verify round-trip import.
+- [ ] (Optional) Test stock NAIPhone `9.1.11` (API `1.12`) fallback banner and `Copy remote note` box, and confirm `dist/NAIPhone-Lite.naiscript` loads without errors.
