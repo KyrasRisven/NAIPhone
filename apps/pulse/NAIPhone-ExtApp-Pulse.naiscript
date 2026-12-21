@@ -3577,7 +3577,7 @@ function formatStimulusBand(intensity: number): string {
 function formatComposureLabel(comp: number): string {
   if (comp >= 75) return "composed";
   if (comp >= 50) return "holding steady";
-  if (comp >= 30) return "composure slipping";
+  if (comp >= 30) return "losing composure";
   return "unraveled";
 }
 
@@ -3604,12 +3604,6 @@ function formatDriveBrakeClause(phy: PulsePhysiology, privacy: string): string {
     return "relaxed and uninhibited in private";
   }
   return "";
-}
-
-// 1.3.1: over text there is no breath, grip or eye contact to describe, only the words.
-function antiClicheLine(vocab: string, voice: string, mode: string): string {
-  const tone = vocab === "crude" ? "direct, raw wording" : vocab === "sensual" ? "warm, sensory phrasing" : "grounded, natural phrasing";
-  return `Realism: ${tone}, ${voice} voice; anchor reactions in concrete detail (${mode === "call" ? "breath, pauses, tone, words" : mode === "sexting" ? "word choice, short lines, what they say they do or feel" : "breath, weight, grip, eye contact, pauses"}) and avoid repetitive stock phrases.`;
 }
 
 function joinNaturalList(items: string[]): string {
@@ -3749,7 +3743,7 @@ function buildDynamicBlockForEntity(
   const extraFlags: string[] = [];
   if (phy.sensitivity >= 70) extraFlags.push("sensitive");
   if (phy.stamina < 30) extraFlags.push("tired");
-  if (phy.justPeaked) extraFlags.push("just peaked");
+  if (phy.justPeaked) extraFlags.push("having just peaked");
   if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) extraFlags.push("in afterglow");
 
   if (isPlayerInChat) {
@@ -3759,39 +3753,42 @@ function buildDynamicBlockForEntity(
     else outward.push(formatComposureLabel(phy.composure));
     if (phy.stamina < 30) outward.push("tired");
     if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) outward.push("in afterglow");
-    lines.push(`${name} looks ${outward.join(", ")}.`);
+    lines.push(`${name} looks ${joinNaturalList(outward)}.`);
   } else {
     const arousalPhrase = formatBandLabel(phy.arousal);
     const compPhrase = formatComposureLabel(phy.composure);
     const pullClause = formatDriveBrakeClause(phy, bp.privacy);
-    const tail = [compPhrase, ...extraFlags].join(", ");
-    lines.push(`${name} is ${arousalPhrase}, ${tail}${pullClause ? `, and ${pullClause}` : ""}.`);
+    const parts: string[] = [arousalPhrase, compPhrase, ...extraFlags];
+    if (pullClause) parts.push(pullClause);
+    lines.push(`${name} is ${joinNaturalList(parts)}.`);
   }
 
   if (scene.paceLock === "build_slow") {
     lines.push("Pacing: lingers near the edge instead of rushing.");
   }
-  if (scene.nudge && entityId !== personaId) lines.push(`Beat: ${scene.nudge}.`);
-  if (scene.mode === "call") {
-    // 1.3.0: cues for the words. The player reads the call, so a sound alone tells nothing.
-    const cs: string[] = [];
-    if (bp.selfTouch === "hidden") cs.push("touching self secretly (uneven breath, short answers)");
-    else if (bp.selfTouch === "open") cs.push("touching self openly (breath and voice show it)");
-    if (bp.privacy !== "private") cs.push("keeps the voice low, afraid that someone hears");
-    if (phy.composure <= 40) cs.push("voice unsteady, loses the thread");
-    if (cs.length) lines.push(`On the call: ${cs.join("; ")}.`);
-  } else if (scene.mode === "sexting") {
-    const sx: string[] = [];
-    if (bp.selfTouch === "hidden") sx.push("touching self secretly (one-hand typing, distracted bursts)");
-    else if (bp.selfTouch === "open") sx.push("touching self openly (one-hand typing)");
-    if (bp.privacy !== "private") sx.push("discreet screen tension");
-    if (phy.composure <= 40) sx.push("shorter texts, hesitations");
-    if (sx.length) lines.push(`Over text: ${sx.join("; ")}.`);
-  } else {
-    if (bp.position) lines.push(`Position: ${bp.position}.`);
-    if (bp.displaced.length) lines.push(`Displaced: ${bp.displaced.join("; ")}.`);
-    if (bp.selfTouch === "open") lines.push("Self-touch: using own hand openly.");
-    else if (bp.selfTouch === "hidden") lines.push("Self-touch: discreetly touching self.");
+  if (scene.nudge && entityId !== personaId) lines.push(`Direction: ${scene.nudge}.`);
+  if (!isPlayerInChat) {
+    if (scene.mode === "call") {
+      // 1.3.0: cues for the words. The player reads the call, so a sound alone tells nothing.
+      const cs: string[] = [];
+      if (bp.selfTouch === "hidden") cs.push("touching self secretly (uneven breath, short answers)");
+      else if (bp.selfTouch === "open") cs.push("touching self openly (breath and voice show it)");
+      if (bp.privacy !== "private") cs.push("keeps the voice low, afraid that someone hears");
+      if (phy.composure <= 40) cs.push("voice unsteady, loses the thread");
+      if (cs.length) lines.push(`On the call: ${cs.join("; ")}.`);
+    } else if (scene.mode === "sexting") {
+      const sx: string[] = [];
+      if (bp.selfTouch === "hidden") sx.push("touching self secretly (one-hand typing, distracted bursts)");
+      else if (bp.selfTouch === "open") sx.push("touching self openly (one-hand typing)");
+      if (bp.privacy !== "private") sx.push("keeping the screen angled away from people nearby");
+      if (phy.composure <= 40) sx.push("shorter texts, hesitations");
+      if (sx.length) lines.push(`Over text: ${sx.join("; ")}.`);
+    } else {
+      if (bp.position) lines.push(`Position: ${bp.position}.`);
+      if (bp.displaced.length) lines.push(`Clothing: ${bp.displaced.join("; ")}.`);
+      if (bp.selfTouch === "open") lines.push("Self-touch: using own hand openly.");
+      else if (bp.selfTouch === "hidden") lines.push("Self-touch: discreetly touching self.");
+    }
   }
   if (!isPlayerInChat && bp.selfTouch === "none" && phy.arousal >= 55 && !(entityId === personaId && _personaChastityNote) && _needrCache[entityId]?.soloOutlet !== "never") {
     lines.push(bp.privacy === "private"
@@ -3801,12 +3798,21 @@ function buildDynamicBlockForEntity(
   if (includeMarks && phy.marks.length) {
     lines.push(`Marks: ${phy.marks.map(m => m.text).join("; ")}.`);
   }
-  if (bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
+  if (!isPlayerInChat && bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
   // Phase 3: merge active stimuli, external modifier notes, chastity, recent link echo, and off-screen link hits.
   const stimuli = activeStimuli(phy, nowTs);
   if (stimuli.length) {
     const suffix = isPlayerInChat ? ` (worn by ${name}; others only notice outward signs unless they control it)` : "";
-    lines.push(`Stimulus: ${stimuli.map((s: any) => `${s.label || "active"} (${s.pattern || "steady"}, ${formatStimulusBand(Number(s.intensity) || 0)})`).join("; ")}${suffix}.`);
+    lines.push(`Stimulus: ${stimuli.map((s: any) => {
+      const lbl = String(s.label || "active");
+      const low = lbl.toLowerCase();
+      const pat = String(s.pattern || "steady");
+      const band = formatStimulusBand(Number(s.intensity) || 0);
+      const meta: string[] = [];
+      if (pat && low.indexOf(pat.toLowerCase()) === -1) meta.push(pat);
+      if (band && low.indexOf(band) === -1) meta.push(band);
+      return meta.length ? `${lbl} (${meta.join(", ")})` : lbl;
+    }).join("; ")}${suffix}.`);
   }
   const modNotes = (phy.modifiers || []).map((m: any) => String(m.note || "").trim()).filter(Boolean).slice(0, 2);
   if (modNotes.length) lines.push(`Effects: ${modNotes.join("; ")}.`);
@@ -3815,7 +3821,7 @@ function buildDynamicBlockForEntity(
   }
   const unseenHits = entityId !== personaId ? (phy.offscreenLinkHits || []).filter((h: any) => !h.seen).slice(-3) : [];
   if (unseenHits.length) {
-    lines.push(`Earlier link hits: ${unseenHits.map((h: any) => formatOffscreenHit(h)).join("; ")}.`);
+    lines.push(`Earlier shared sensations: ${unseenHits.map((h: any) => formatOffscreenHit(h)).join("; ")}.`);
   }
   return lines.join("\n");
 }
@@ -3954,7 +3960,7 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
     }
   }
   if (whispers.length) {
-    return { status: "ambient", staticBody: "", dynamicBody: `[ Lingering cue ]\n${whispers.join("\n")}` };
+    return { status: "ambient", staticBody: "", dynamicBody: `### Lingering Cues\n${whispers.join("\n")}` };
   }
   return { status: "silent", staticBody: "", dynamicBody: "" };
 }
@@ -4025,7 +4031,7 @@ async function pushAllContexts(state: PulseState, skipVisualTags: boolean = fals
   await extClient.setContext({
     slot: "default",
     target: "story",
-    header: "[ 💓 Pulse ]",
+    header: "## Intimate State",
     body: storyBody,
     sharedBody: storyBody,
     ...(storySections.length ? { sections: storySections } : {}),
@@ -6482,9 +6488,19 @@ function formatRecentLinkEchoLine(echo: any): string {
   const strength = echo.strength >= 1.3 ? "amplified " : (echo.strength <= 0.7 ? "dulled " : "");
   const bits: string[] = [`linked to ${who} (${strength}${feel}`];
   if (echo.anatomyClause) bits.push(echo.anatomyClause);
-  if (echo.bleed && echo.bleed !== "physical_only") bits.push(echo.bleed.replace(/_/g, " "));
+  const bleedLabels: Record<string, string> = {
+    mood_bleed: "mood carrying over",
+    thought_flash: "brief thought flashes"
+  };
+  const climaxLabels: Record<string, string> = {
+    edge_only: "held at the edge",
+    can_climax: "can trigger climax",
+    force_sync: "synced climax",
+    mutual_lock: "must peak together"
+  };
+  if (echo.bleed && echo.bleed !== "physical_only") bits.push(bleedLabels[echo.bleed] || echo.bleed.replace(/_/g, " "));
   if (echo.delayed) bits.push("delayed echo");
-  if (echo.climaxMode) bits.push(String(echo.climaxMode).replace(/_/g, " "));
+  if (echo.climaxMode) bits.push(climaxLabels[echo.climaxMode] || String(echo.climaxMode).replace(/_/g, " "));
   return `Shared sensation: ${bits.join(", ")}).`;
 }
 

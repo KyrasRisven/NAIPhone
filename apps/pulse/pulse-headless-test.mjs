@@ -1341,7 +1341,7 @@ test("13. Redo: the prompt, the player's part, the nudge, and the new reply", as
     // The prompt gets the state without the old reply, and the saved state stays.
     await h.sendHook(rewrite("start", ["r1"], "redo"));
     assert.equal(h.host.rewriteReady.requestId, "rq1");
-    assert.match(JSON.stringify(h.host.rewriteReady.slots), /Beat: hold back/);
+    assert.match(JSON.stringify(h.host.rewriteReady.slots), /Direction: hold back/);
     assert.doesNotMatch(JSON.stringify(h.host.rewriteReady.slots), /just peaked/);
     const band = playerOnly.phy.char_mira.arousal >= 40 ? "visibly aroused" : "feeling a growing physical attraction";
     assert.ok(JSON.stringify(h.host.rewriteReady.slots).includes(band), "the prompt must hold the heat of the player's message");
@@ -1380,7 +1380,7 @@ test("14. Swipe: the prompt, the player's part, a second Swipe, and a later Redo
     await h.sendHook(dm([P1, R1]));
     for (let i = 0; i < 2; i++) {
       await h.sendHook(rewrite("start", ["r1"], "swipe"));
-      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Beat: hold back/, "Swipe " + (i + 1) + " must get the nudge");
+      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Direction: hold back/, "Swipe " + (i + 1) + " must get the nudge");
       await h.sendHook(rewrite("end", ["r1"], "swipe"));
       await h.sendHook(removed(["r1"], "swipe"));
       const st = meters(h.getState());
@@ -1405,7 +1405,7 @@ test("14b. Swipe: a host that sends the new version as a passage", async () => {
     await h.sendHook(dm([P1, R1]));
     for (let i = 0; i < 3; i++) {
       await h.sendHook(rewrite("start", ["r1"], "swipe"));
-      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Beat: hold back/, "Swipe " + (i + 1) + " must get the nudge");
+      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Direction: hold back/, "Swipe " + (i + 1) + " must get the nudge");
       await h.sendHook(rewrite("end", ["r1"], "swipe"));
       await h.sendHook(removed(["r1"], "swipe"));
       await h.sendHook(dm([{ ...R2, msgId: "r1" }]));
@@ -2212,7 +2212,7 @@ test("30. A beat in an old scene survives the next tick", async () => {
     sc = h.getState().personas[ME].scenes[DM];
     assert.equal(sc.nudge, nudge);
     assert.equal(sc.active, true);
-    assert.match(bodyOf(h, DM), /Beat: /);
+    assert.match(bodyOf(h, DM), /Direction: /);
     // The scene still ends on its own later.
     await h.sendHook(tick(5, 1155, 60));
     assert.equal(h.getState().personas[ME].scenes[DM].active, false);
@@ -2423,6 +2423,7 @@ test("38. A running vibe shows in the chats of its wearer and in the story, with
     await h.sendHook(vibe("char_mira"));
     for (const thread of [DM, "grp_adults"]) {
       assert.match(bodyOf(h, thread), /### Mira \(texting, apart\)[\s\S]*Stimulus: remote egg wave strong/, thread);
+      assert.doesNotMatch(bodyOf(h, thread), /wave strong \(wave, strong\)/, thread);
       assert.doesNotMatch(bodyOf(h, thread), /Drive & brakes:|Realism:|Stage:|%/, thread);
       assert.match(staticOf(h, thread), /### Mira\nIn intimate moments, Mira /, thread);
       assert.doesNotMatch(bodyOf(h, thread), /Nyx/, thread);
@@ -3233,7 +3234,7 @@ test("61. A voice call is apart, with cues for the words and not for typing", as
     assert.equal(scene().mode, "call");
     assert.ok(["banter", "flirting", "suggestive", "explicit_tease", "mutual_play", "wind_down"].includes(scene().stage), scene().stage);
     assert.match(bodyOf(h, DM), /### Mira \(voice call, apart\)/);
-    assert.doesNotMatch(bodyOf(h, DM), /typing|Sexting:|Position:|Displaced:/);
+    assert.doesNotMatch(bodyOf(h, DM), /typing|Sexting:|Position:|Displaced:|Clothing:/);
     assert.doesNotMatch(staticOf(h, DM), /Over text,/);
     assert.match(staticOf(h, DM), /vocal and expressive|mostly quiet and restrained|talkative and verbal|blunt and direct/);
     // The host sends this one too when the scene card changes. Both must agree.
