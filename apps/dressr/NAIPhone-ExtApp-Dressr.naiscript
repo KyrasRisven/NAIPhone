@@ -9415,12 +9415,12 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
     // the story context only while that character is in the scene. body keeps
     // all the lines for an older NAIPhone, which ignores sections.
     const sections: { characterId: string; body: string }[] = [];
-    for (const [cid, w] of Object.entries(state.wardrobes)) {
+    for (const [cid] of Object.entries(state.wardrobes)) {
         const lines: string[] = [];
         // A wardrobe whose contact is gone (or a stray id) has no name to show.
         const contact = getContactById(cid);
         if (!contact) continue;
-        const { wearable, props } = getEquippedItemsForCharacter(state, cid);
+        const { wearable } = getEquippedItemsForCharacter(state, cid);
         const charName = contact.displayName;
         const snap = assembleOutfitSnapshot(state, cid);
         const extOv = _externalOverrideByChar[cid];
@@ -9442,23 +9442,6 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
             } else if (snap.mode !== "default" && snap.emptySlotProseNotes.some(n => n === "nude" || n === "topless" || n === "bottomless" || n === "topless and bottomless underneath")) {
                 lines.push(`${charName} is currently wearing: ${snap.proseSummary}.`);
             }
-        }
-        if (props.length > 0) {
-            const propDesc = props.map(it => it.proseSummary || it.name).join(", ");
-            lines.push(`${charName} has in their room: ${propDesc}.`);
-        }
-        // 1.0.21: the rest of the closet, and whether they can get to it from where they are.
-        const wornIds = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
-        const spare = w.ownedItemIds.map(id => state.itemsById[id])
-            .filter((it): it is DressrItem => !!it && !wornIds.has(it.id) && it.slot !== "room_prop" && (isIntimateAllowed(state, cid) || !isIntimateItem(it)))
-            .map(it => it.name);
-        if (spare.length > 0) {
-            const loc = _characterLocationCache[cid];
-            const away = !!(loc && loc.known && !loc.isHome);
-            const listed = spare.length > 12 ? `${spare.slice(0, 12).join(", ")} and ${spare.length - 12} more` : spare.join(", ");
-            lines.push(away
-                ? `${charName}'s other clothes are at home, out of reach while they are ${placePhrase(loc!.locationLabel)}: ${listed}.`
-                : `${charName}'s other clothes, at home: ${listed}.`);
         }
         if (lines.length) sections.push({ characterId: cid, body: lines.join("\n") });
     }

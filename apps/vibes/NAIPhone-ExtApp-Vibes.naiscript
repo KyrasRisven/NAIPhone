@@ -53,7 +53,7 @@ type ArchetypeDef = {
 };
 
 const ARCHETYPE_DEFS: ArchetypeDef[] = [
-  { id: "egg", label: "Egg / Bullet", defaultZone: "internal", defaultNoise: "whisper", defaultEdgingCap: false, hiddenDesc: "internal, hidden under clothing", hookAAllowed: false },
+  { id: "egg", label: "Egg Vibrator", defaultZone: "internal", defaultNoise: "whisper", defaultEdgingCap: false, hiddenDesc: "internal, hidden under clothing", hookAAllowed: false },
   { id: "panty", label: "Panty Vibe", defaultZone: "external_groin", defaultNoise: "standard", defaultEdgingCap: false, hiddenDesc: "clipped to underwear, hidden under clothing", hookAAllowed: false },
   { id: "wearable_dual", label: "Wearable Dual", defaultZone: "internal", defaultNoise: "standard", defaultEdgingCap: false, hiddenDesc: "worn internally and externally, hidden under clothing", hookAAllowed: false },
   { id: "plug", label: "Vibrating Plug", defaultZone: "rear", defaultNoise: "whisper", defaultEdgingCap: false, hiddenDesc: "worn internally, hidden under clothing", hookAAllowed: true },
@@ -4153,15 +4153,16 @@ function buildEquippedOffNote(d: VibesDevice): string {
 }
 
 function buildContactControllerNote(d: VibesDevice, channel: VibesChannel): string {
+  const controllerName = d.controllerId ? getContactName(d.controllerId) : "The controller";
   const wearerName = getContactName(d.wearerId);
   if (d.intensity <= 0) {
-    return `[ Remote control: You control ${wearerName}'s ${d.name}. Current setting: currently off. ]`;
+    return `[ Remote control: ${controllerName} controls ${wearerName}'s ${d.name}. Current setting: currently off. ]`;
   }
   const capText = d.edgingCap ? ", edge cap on" : "";
   // 1.4.0: a phone microphone hears only an audible device.
   const audiblePart = channel === "in_person" && d.audibleRisk !== "silent" ? ` (${d.audibleRisk} buzz nearby)`
     : channel === "call" && d.audibleRisk === "audible" ? " (audible buzz over the call)" : "";
-  return `[ Remote control: You control ${wearerName}'s ${d.name}. Current setting: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText}${audiblePart}. ]`;
+  return `[ Remote control: ${controllerName} controls ${wearerName}'s ${d.name}. Current setting: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText}${audiblePart}. ]`;
 }
 
 // 1.4.0: the contact hears the player's toy over the phone, but does not learn what it is.

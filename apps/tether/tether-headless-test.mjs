@@ -1113,7 +1113,8 @@ await test("1.9c Distant keyholder remote note, knowsKeyholder:false, Lock reset
   const miraTid = threadIdFor("__PROTAGONIST__", "char_mira", false);
   const miraSection = h.host.contextSlots.tether_live.threadSections.find(s => s.threadId === miraTid);
   assert.ok(miraSection && miraSection.body.includes("remote"), "distant keyholder gets remote note");
-  assert.ok(miraSection.body.includes("in secret"), "knowsKeyholder:false tells secret holder");
+  assert.ok(miraSection.body.includes("Mira holds the key to:"), "remote keyholder note names keyholder");
+  assert.ok(miraSection.body.includes("Mira holds the key in secret") && !miraSection.body.includes("You hold"), "knowsKeyholder:false names secret holder");
   assert.ok(!h.host.contextSlots.tether_live.body.includes("Mira's purse"), "keyLocation hidden when knowsKeyholder:false");
 
   // Normal unlock keeps keyholderId (Section 4.5)

@@ -5374,8 +5374,9 @@ function buildWearerContextBody(
   if (keyLocations.length > 0) {
     lockParts.push(`key: ${keyLocations.join("; ")}`);
   }
-  if (secretHeld) {
-    lockParts.push("You hold the key in secret; the wearer does not know.");
+  if (secretHeld && opts && opts.secretKeyholderId) {
+    const khName = getCharacterName(opts.secretKeyholderId);
+    lockParts.push(`${khName} holds the key in secret; the wearer does not know.`);
   }
   if (lockParts.length > 0) {
     lines.push(`Lock: ${lockParts.join(", ")}.`);
@@ -5483,8 +5484,9 @@ function buildRemoteKeyholderNote(p: TetherPersonaState, wearerId: string, keyho
     if (r.unlockAtTs !== null) return `${r.name} (${formatDuration(Math.max(0, r.unlockAtTs - nowTs))} left)`;
     return `${r.name} (locked)`;
   });
+  const khName = getCharacterName(keyholderId);
   const secret = worn.some(r => !r.knowsKeyholder);
-  return `[ Restraints: ${getCharacterName(wearerId)} (remote keyholder) ]\nYou hold the key to: ${items.join(", ")}.${secret ? " You hold the key in secret; the wearer does not know." : ""}`;
+  return `[ Restraints: ${getCharacterName(wearerId)} (remote keyholder) ]\n${khName} holds the key to: ${items.join(", ")}.${secret ? ` ${khName} holds the key in secret; the wearer does not know.` : ""}`;
 }
 
 function isContactKeyholderForPersona(p: TetherPersonaState, contactId: string): boolean {

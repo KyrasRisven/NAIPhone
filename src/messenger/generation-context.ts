@@ -1139,7 +1139,6 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _castW = (await getCastEverywhere()) ? await getCameraCast() : {};
         const _ids = contact.isGroup ? (contact.memberIds || []) : [contact.lorebookId];
         const _bits: string[] = [];
-        const _closet: string[] = [];
         // 9.1.12: an outfit that the wardrobe app marks as intimate was left out as a whole, so the
         // AI did not know what they wear.
         const _intimateOk = await chatMembersWithIntimateOutfitLine(_ids, state.currentPersonaId);
@@ -1149,12 +1148,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             if (!_nm) continue;
             const _w = await outfitFor(_id, _nm, _castW[_nm.toLowerCase()], "messenger", _intimateOk.has(_id));
             if (_w && !_cardClothes) _bits.push(`${_nm} is wearing ${_w}`);
-            // 9.1.5: what else they own, and whether they can get to it from where they are.
-            const _cl = await wardrobeContextLine(_id, _nm, await _isContactAdultEligibleForIntimate(_id));
-            if (_cl) _closet.push(_cl);
         }
         if (_bits.length) _wearLine = `[ Today: ${_bits.join("; ")}. ]\n\n`;
-        if (_closet.length) _wearLine += `[ ${_closet.join(". ")}. They can only change into clothes they can get to. ]\n\n`;
     } catch {}
     // 9.1.7: the story text sits at the top of the prompt, far from the reply
     // instruction, and replies often ignored it. Repeat the last few sentences

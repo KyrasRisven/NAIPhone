@@ -1484,7 +1484,7 @@ await test("36. The player's toy, on or off: hidden from contacts who are apart,
   await rc.boot();
   await rc.open();
   await rc.addToy("My Egg", ME, {}, 65, "char_mira");
-  assert.ok(body(rc, TID).includes("You control Alex's My Egg."), "running, the controller is apart");
+  assert.ok(body(rc, TID).includes("Mira controls Alex's My Egg.") && !body(rc, TID).includes("You control"), "running, the controller is apart");
 
   // Mira controls the toy, and she is apart.
   const c = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
@@ -1492,7 +1492,7 @@ await test("36. The player's toy, on or off: hidden from contacts who are apart,
   await c.open();
   await ready(c);
   await c.addToy("My Egg", ME, {}, 0, "char_mira");
-  assert.ok(body(c, TID).includes("You control Alex's My Egg. Current setting: currently off."));
+  assert.ok(body(c, TID).includes("Mira controls Alex's My Egg. Current setting: currently off.") && !body(c, TID).includes("You control"));
 
   // Places are unknown: the last message decides. The toy of Mira herself always shows.
   const u = createVibesHarness();
@@ -1999,7 +1999,7 @@ await test("51. A voice call: what the contact hears, from the remote or without
   const q = await start();
   await q.addToy("My Egg", ME, { dev_noise: "standard" }, 40, "char_mira");
   await call(q, "call");
-  assert.ok(body(q, TID).includes("You control Alex's My Egg.") && !body(q, TID).includes("buzz nearby") && !body(q, TID).includes("over the call"));
+  assert.ok(body(q, TID).includes("Mira controls Alex's My Egg.") && !body(q, TID).includes("You control") && !body(q, TID).includes("buzz nearby") && !body(q, TID).includes("over the call"));
 
   const w = await start();
   await w.addToy("Her Egg", "char_mira", {}, 60);
