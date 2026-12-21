@@ -532,7 +532,7 @@ async function getActiveExternalChatContextBlocks(
         }
         if (!body) continue;
         const hdr = entry.header.trim() || "[ External Phone App Context ]";
-        out.push(`${hdr}\n${body}\n[ End of external app block ]`);
+        out.push(`${hdr}\n${body}`);
     }
     return out;
 }
