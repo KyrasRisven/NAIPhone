@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797864123633
-version: 1.8.0
+updatedAt: 1797864688104
+version: 1.8.1
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.8.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.8.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.8.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -787,6 +787,9 @@ type VibesUndoDelta = {
   after: any;
   // 1.0.1: "after" does not depend on "before" (off, max, or a start from 0%).
   abs?: boolean;
+  // 1.8.1, target "equipped": who wore the toy, and what it was. The undo puts back only that.
+  wearerId?: string;
+  archetype?: VibesArchetype;
 };
 
 type VibesAppliedStory = {
@@ -1970,6 +1973,7 @@ async function equipDevice(p: VibesPersonaState, d: VibesDevice, wearerId: strin
   }
   const known = !!p.devices[d.deviceId];
   const askedAs = activePersonaId;
+  const asked = { archetype: d.archetype, zone: d.zone, wearerId: d.wearerId };
   const consent = await checkContactConsent(tryOn);
   // 1.8.0: the player can switch to another persona in that time. The answer is not for that persona.
   if (activePersonaId !== askedAs) consent.words = "";
@@ -1982,6 +1986,11 @@ async function equipDevice(p: VibesPersonaState, d: VibesDevice, wearerId: strin
   if (!isDeviceEligible(tryOn)) return false;
   // The player can delete the toy in that time, too. A toy from the Quick Remote is not in the list yet.
   if (known && !p.devices[d.deviceId]) return false;
+  // 1.8.1: an edit or a Load in that time can make it another toy, or give it to another person.
+  if (d.archetype !== asked.archetype || d.zone !== asked.zone || d.wearerId !== asked.wearerId) {
+    setNotice(`${d.name} changed while ${getContactName(wearerId)} answered, so the answer does not count. Equip it again.`, "warn");
+    return false;
+  }
   conflict = findZoneConflict(p, wearerId, d.zone, d.deviceId);
   if (lockedInPlace(conflict)) return false;
   if (conflict) {
@@ -2184,11 +2193,12 @@ async function postConsentReply(p: VibesPersonaState, charId: string, consent: V
 // words: what the contact says, only when the AI answered. together: the contact is with the player.
 type VibesConsent = { accepted: boolean; reply: string; words?: string; together?: boolean };
 
+function needsConsent(wearerId: string): boolean {
+  return state.settings.consentCheck && wearerId !== activePersonaId && wearerId !== PROTAGONIST_ID;
+}
+
 async function checkContactConsent(device: VibesDevice): Promise<VibesConsent> {
-  if (!state.settings.consentCheck) return { accepted: true, reply: "" };
-  if (device.wearerId === activePersonaId || device.wearerId === PROTAGONIST_ID) {
-    return { accepted: true, reply: "" };
-  }
+  if (!needsConsent(device.wearerId)) return { accepted: true, reply: "" };
   const ov = getEffectiveProfile(device.wearerId);
   const limits = Array.isArray(ov.limits) ? ov.limits : [];
   const charName = getContactName(device.wearerId);
@@ -3911,7 +3921,8 @@ async function importVibesLorebookData(entries: any[]): Promise<{ loaded: number
         }
         const zone = VALID_ZONES.indexOf(zoneRaw) >= 0 ? zoneRaw : ARCHETYPE_MAP[arch].defaultZone;
         // 1.5.1: another wearer or another zone needs a new Equip, with its consent and zone checks.
-        if (dev.equipped && (dev.wearerId !== wearerId || dev.zone !== zone)) {
+        // 1.8.1: another type in the same zone too, because the contact said yes to the old type.
+        if (dev.equipped && (dev.wearerId !== wearerId || dev.zone !== zone || (dev.archetype !== arch && needsConsent(wearerId)))) {
           dev.equipped = false;
           await syncHookAOnUnequip(dev);
           stopDeviceMotor(p, dev, true, false, "unequip");
@@ -4078,7 +4089,7 @@ async function loadVibesDataFromLorebook(): Promise<void> {
   const { loaded: n, takenOff, badPrograms } = await importVibesLorebookData(list);
   if (takenOff.length || badPrograms.length) {
     const parts = ["Loaded the Vibes Data entry."];
-    if (takenOff.length) parts.push(`The wearer or the place of ${takenOff.join(", ")} changed, so equip it again.`);
+    if (takenOff.length) parts.push(`The wearer, the type or the place of ${takenOff.join(", ")} changed, so equip it again.`);
     setNotice(parts.concat(badPrograms).join(" "), "warn");
     return;
   }
@@ -4605,7 +4616,22 @@ function laterDeltas(entry: VibesAppliedEntry, delta: VibesUndoDelta): VibesUndo
 }
 
 // Take the entry out of state.appliedStory or state.appliedChat first.
-function rollbackEntry(entry: VibesAppliedEntry): void {
+// 1.8.1: why an undo cannot put a toy back on, or "" when it can. The toy must be the same, with the same
+// wearer, and its place must be free. An entry from before 1.8.1 does not know the wearer.
+function whyNotBackOn(p: VibesPersonaState, d: VibesDevice, delta: VibesUndoDelta): string {
+  if (delta.wearerId ? (delta.wearerId !== d.wearerId || delta.archetype !== d.archetype) : needsConsent(d.wearerId)) {
+    return `${d.name} stays off after the undo, because the toy or its wearer changed.`;
+  }
+  const inPlace = findZoneConflict(p, d.wearerId, d.zone, d.deviceId);
+  if (inPlace) return `${d.name} stays off after the undo, because ${inPlace.name} uses the same place now.`;
+  if (getEquippedDevicesForWearer(p, d.wearerId).length >= MAX_EQUIPPED_PER_WEARER) {
+    return `${d.name} stays off after the undo, because ${getContactName(d.wearerId)} has ${MAX_EQUIPPED_PER_WEARER} toys now.`;
+  }
+  return "";
+}
+
+// quiet: for the copy of the state in handleReplyRewrite, where nothing really changes.
+function rollbackEntry(entry: VibesAppliedEntry, quiet = false): void {
   const p = state.personas[entry.personaId];
   if (!p) return;
   if (Array.isArray(entry.pulseEvents) && entry.pulseEvents.length && pulseConnected && state.settings.integrations.pulse) {
@@ -4632,7 +4658,9 @@ function rollbackEntry(entry: VibesAppliedEntry): void {
     }
     if (delta.target === "equipped") {
       if (delta.before === true && !d.equipped) {
-        d.equipped = true;
+        const why = whyNotBackOn(p, d, delta);
+        if (!why) d.equipped = true;
+        else if (!quiet) setBackgroundNotice(why, "info");
       }
       continue;
     }
@@ -4658,7 +4686,8 @@ function rollbackEntry(entry: VibesAppliedEntry): void {
         if (!shift || d.intensity <= 0) continue;
         next = d.intensity + shift;
       }
-      if (next > d.intensity && (stoppedSince || !isActivePersona)) continue;
+      // 1.8.1: a toy that nobody wears does not start.
+      if (next > d.intensity && (stoppedSince || !isActivePersona || !d.equipped)) continue;
       d.intensity = clamp(next, 0, d.powerMax);
       d.audibleRisk = computeAudibleRisk(d);
       d.controlEpoch++;
@@ -4752,7 +4781,7 @@ function removeOwnToy(lower: string, p: VibesPersonaState, deltas: VibesUndoDelt
   remTarget.equipped = false;
   stopDeviceMotor(p, remTarget, false, false, "unequip");
   void syncHookAOnUnequip(remTarget);
-  deltas.push({ target: "equipped", deviceId: remTarget.deviceId, deviceEpoch: epoch, before: true, after: false, abs: true });
+  deltas.push({ target: "equipped", deviceId: remTarget.deviceId, deviceEpoch: epoch, before: true, after: false, abs: true, wearerId: remTarget.wearerId, archetype: remTarget.archetype });
 }
 
 function scanControlCues(lower: string, p: VibesPersonaState, deltas: VibesUndoDelta[], controllerId: string): void {
@@ -5050,7 +5079,7 @@ function removeChatEntries(tid: string, msgIds: string[], reason: string, previe
       entry.pulseEvents = preview ? [] : events.filter(e => e.fromCue);
     }
   }
-  for (let i = toUndo.length - 1; i >= 0; i--) rollbackEntry(toUndo[i]);
+  for (let i = toUndo.length - 1; i >= 0; i--) rollbackEntry(toUndo[i], preview);
   return toUndo;
 }
 
@@ -7581,7 +7610,8 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     if (editingDeviceId && p.devices[editingDeviceId]) {
       const d = p.devices[editingDeviceId];
       // 1.0.1: another wearer or another zone needs a new Equip, with its consent and zone checks.
-      if (d.equipped && (d.wearerId !== wearerId || d.zone !== ARCHETYPE_MAP[arch].defaultZone)) {
+      // 1.8.1: another type in the same zone too, because the contact said yes to the old type.
+      if (d.equipped && (d.wearerId !== wearerId || d.zone !== ARCHETYPE_MAP[arch].defaultZone || (d.archetype !== arch && needsConsent(wearerId)))) {
         d.equipped = false;
         await syncHookAOnUnequip(d);
         stopDeviceMotor(p, d, true, false, "unequip");

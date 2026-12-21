@@ -531,7 +531,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.8.0");
+  assert.equal(h.hostState.manifest.version, "1.8.1");
   assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
@@ -3331,6 +3331,115 @@ await test("93. 1.8.0: a no is a message too, but no answer of the AI and a paus
 
   await h.addToy("Mine", ME, { dev_arch: "nipple" });
   assert.equal(h.hostState.appendedMessages.length, 1, "No answer for a toy on yourself");
+});
+
+await test("94. 1.8.1: an edit while the contact answers makes the answer count for nothing", async () => {
+  const start = async () => {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    let answer;
+    h.hostState.beforeBudgetReply = () => new Promise(r => { answer = r; });
+    const id = await h.addToy("Egg", "char_mira");
+    return { h, id, finish: async () => { answer(); await h.flush(30); } };
+  };
+  for (const change of [{ dev_wearer: "char_mira", dev_arch: "plug" }, { dev_wearer: "char_mira", dev_arch: "wearable_dual" }, { dev_wearer: "char_nora", dev_arch: "egg" }]) {
+    const { h, id, finish } = await start();
+    await h.action("dev_edit", { deviceId: id });
+    await h.action("dev_save", {}, { dev_name: "Egg", ...change });
+    await finish();
+    assert.deepEqual([h.dev("Egg").equipped, h.dev("Egg").wearerId, h.dev("Egg").archetype], [false, change.dev_wearer, change.dev_arch]);
+    assert.ok(screenText(h).includes("Egg changed while Mira answered, so the answer does not count."), screenText(h).slice(0, 300));
+    assert.equal(h.hostState.appendedMessages.length, 0);
+  }
+  // Another name or note is the same toy.
+  const { h, id, finish } = await start();
+  await h.action("dev_edit", { deviceId: id });
+  await h.action("dev_save", {}, { dev_name: "Rose Egg", dev_wearer: "char_mira", dev_arch: "egg" });
+  await finish();
+  assert.equal(h.dev("Rose Egg").equipped, true);
+  assert.equal(h.hostState.appendedMessages.length, 1);
+});
+
+await test("95. 1.8.1: a new type of a worn toy needs a new yes, also in the same place", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const save = async (id, name, wearer, arch) => {
+    await h.action("dev_edit", { deviceId: id });
+    await h.action("dev_save", {}, { dev_name: name, dev_wearer: wearer, dev_arch: arch });
+  };
+  const id = await h.addToy("Egg", "char_mira", {}, 40);
+  await save(id, "Egg 2", "char_mira", "egg");
+  assert.deepEqual([h.dev("Egg 2").equipped, h.dev("Egg 2").intensity], [true, 40], "A new name keeps it on");
+  await save(id, "Egg 2", "char_mira", "wearable_dual");
+  assert.deepEqual([h.dev("Egg 2").equipped, h.dev("Egg 2").intensity], [false, 0]);
+  assert.ok(screenText(h).includes("Egg 2 changed, so equip it again."));
+  const asked = h.hostState.generateCalls.length;
+  await h.action("dev_toggle_equip", { deviceId: id });
+  assert.equal(h.hostState.generateCalls.length, asked + 1);
+  assert.equal(h.dev("Egg 2").equipped, true);
+
+  // A Load has the same rule.
+  await h.action("data_save");
+  await h.action("data_load");
+  assert.equal(h.dev("Egg 2").equipped, true, "The same type stays on");
+  const lore = h.hostState.loreEntries.find(e => e.displayName === "Vibes Data");
+  assert.ok(/wearable_dual/.test(lore.text));
+  const text = lore.text;
+  lore.text = text.replace("wearable_dual", "egg");
+  await h.action("data_load");
+  assert.deepEqual([h.dev("Egg 2").archetype, h.dev("Egg 2").equipped], ["egg", false]);
+  assert.ok(screenText(h).includes("the type or the place of Egg 2 changed"), screenText(h).slice(0, 300));
+  lore.text = text;
+  await h.action("data_load");
+  await h.action("dev_toggle_equip", { deviceId: id });
+
+  const mine = await h.addToy("Mine", ME);
+  await save(mine, "Mine", ME, "wearable_dual");
+  assert.equal(h.dev("Mine").equipped, true, "Your own toy needs no yes");
+  await h.action("set_toggle", {}, { set_consent: false });
+  await save(id, "Egg 2", "char_mira", "egg");
+  assert.equal(h.dev("Egg 2").equipped, true, "No question with the check off");
+});
+
+await test("96. 1.8.1: an undo puts back only the same toy on the same person in a free place", async () => {
+  const start = async (text = "I pull the egg out.") => {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    const id = await h.addToy("Egg", "char_mira", {}, 40);
+    await h.passage(chat([{ msgId: "r1", senderId: "char_mira", text }]));
+    assert.equal(h.dev("Egg").equipped, false);
+    return { h, id, undo: () => h.messagesRemoved({ threadId: TID, msgIds: ["r1"], reason: "delete" }) };
+  };
+  const edit = async (h, id, wearer, arch) => {
+    await h.action("dev_edit", { deviceId: id });
+    await h.action("dev_save", {}, { dev_name: "Egg", dev_wearer: wearer, dev_arch: arch });
+  };
+
+  let t = await start();
+  await t.undo();
+  assert.equal(t.h.dev("Egg").equipped, true, "Nothing changed, so it goes back on");
+
+  for (const [wearer, arch] of [["char_nora", "egg"], ["char_mira", "plug"]]) {
+    t = await start();
+    await edit(t.h, t.id, wearer, arch);
+    await t.undo();
+    assert.deepEqual([t.h.dev("Egg").equipped, t.h.dev("Egg").intensity], [false, 0]);
+    await t.h.action("nav", { screen: "devices" });
+    assert.ok(screenText(t.h).includes("Egg stays off after the undo, because the toy or its wearer changed."), screenText(t.h).slice(0, 300));
+  }
+
+  t = await start();
+  await t.h.addToy("Egg B", "char_mira");
+  await t.h.replyRewrite({ requestId: "q1", phase: "start", contactId: "char_mira", threadId: TID, msgIds: ["r1"], reason: "redo" });
+  await t.h.action("nav", { screen: "devices" });
+  assert.ok(!screenText(t.h).includes("after the undo"), "The trial run before a Redo says nothing");
+  await t.undo();
+  assert.deepEqual([t.h.dev("Egg").equipped, t.h.dev("Egg B").equipped], [false, true]);
+  await t.h.action("nav", { screen: "devices" });
+  assert.ok(screenText(t.h).includes("because Egg B uses the same place now."), screenText(t.h).slice(0, 300));
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

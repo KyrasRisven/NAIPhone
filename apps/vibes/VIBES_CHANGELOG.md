@@ -2,6 +2,11 @@
 
 Newest first. These notes are for players: new features, changes and fixes in the Vibes app. The NAIPhone changelog does not list Vibes.
 
+## 1.8.1
+- If you change the type or the wearer of a toy while a contact answers, the answer does not count, and you ask again. Before, the changed toy went on the contact.
+- If you give a worn toy of a contact another type, it comes off, and you ask again. Before, this happened only when the new type used another place on the body.
+- When you delete or undo a message that took a toy off, the toy goes back on only if it is the same toy for the same person and its place is free. If not, it stays off and Vibes tells you.
+
 ## 1.8.0
 - When a contact answers about a toy, the answer is now a message in the chat too. If the contact is at the same place as you, it goes into the Location Chat. If not, it goes into your Messenger chat with the contact.
 - The AI knows if the contact speaks to you or sends a text message.

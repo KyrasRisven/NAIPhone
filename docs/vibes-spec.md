@@ -79,6 +79,11 @@ Vibes requests `isAdult` again on each `app:open` and after each persona switch.
 
 1.8.0: `postConsentReply` adds the words of the contact to a chat with `appendThreadMessages`, with `locationChat: true` (host API 1.17) when the two are together. The host checks the place again and uses the private thread if the contact is not in the Location Chat, the chat is hidden, or somebody there is not a known adult. After a yes, the message goes out only when the toy is on. There is no message without words from the AI (an automatic refusal, no AI answer, or the consent check off), in a chat of `mutedThreads`, or after a switch of the persona. The message triggers no AI reply.
 
+1.8.1: a yes counts for one toy type, one zone and one wearer.
+- `equipDevice` compares the three with the values from before the question. If an edit or a Load changed one of them, the toy does not go on.
+- A Save or a Load that changes only the type of a worn toy takes it off too when `needsConsent(wearerId)` is true (a contact, with the consent check on).
+- The undo delta `equipped` holds `wearerId` and `archetype`. `whyNotBackOn` keeps the toy off when one of them changed, when another toy uses the zone, or when the wearer has 3 toys. An undo never raises the intensity of a toy that is off.
+
 **Full persona separation and switch rule.** All devices, pairings, programs, active tip bursts, stream tracking, pending Pulse undo events, muted threads, and sessions live inside `personas[personaId]`. Only top-level `profiles[contactId]` defaults and global `settings` are shared. When the player switches personas, Vibes **stops** all running motors for the previous persona (`intensity = 0`, clears active programs, Auto-Edge loops, and tip bursts, increments `controlEpoch` and sets `lastManualStopEpoch = controlEpoch`, and sends `clearStimulus` with `reason: "persona_switch"`). Previous-persona devices keep `equipped` and `paired` intact so returning to that persona restores the worn setup at rest.
 
 **Per-chat mute (`mutedThreads`).** Adding a `threadId` to `personas[personaId].mutedThreads` suppresses Vibes context output for that thread, disables Tier 1 and Tier 2 passage scanning for that thread, and displays a muted indicator in the Quick Remote Modal. Muting a thread does not turn off a device that is actively running in another scene or the main story.
