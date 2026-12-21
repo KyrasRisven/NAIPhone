@@ -3786,6 +3786,331 @@ test("67. 1.4.0 UI: calm handoff, muted modal, group stop, submit/nudge, story e
   }
 });
 
+test("68. Trait fixes: modifier traits, pheromone_aura, hypersensitive, touch_starved, remote_sensitive, voice_trigger, fabric_sensitive, dynamic cues, heat_cycle/no_pleasure gating", async () => {
+  // 1. Modifier traitsAdd / traitsSuppress reflected in chat_static; conflicting traits still both emitted
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=no_pleasure,heat_cycle" }
+      ],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 45, excitation: 50, composure: 65, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {
+              [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "banter", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 45, counted: false } } }
+            }
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      const sBefore = staticOf(h, DM);
+      assert.match(sBefore, /feels zero physical pleasure or arousal/);
+      assert.match(sBefore, /constantly warm, restless, and on edge/);
+      await h.sendHook({ type: "naiphone:intimacy:setModifier", source: "remote", personaId: ME, characterId: "char_mira", modifierId: "mod_t", traitsAdd: ["voice_trigger"], traitsSuppress: ["heat_cycle"] });
+      const sAfter = staticOf(h, DM);
+      assert.match(sAfter, /turn-on words spike arousal and slip poise/);
+      assert.doesNotMatch(sAfter, /constantly warm, restless, and on edge/);
+      assert.match(sAfter, /feels zero physical pleasure or arousal/);
+      assert.match(bodyOf(h, DM), /feeling no physical pleasure/);
+    } finally { h.dispose(); }
+  }
+
+  // 2. pheromone_aura: in-person heated turn boosts other co-located adults (+10 exc, -10 focusBrake), not self;
+  //    mundane turn and apart (sexting) do NOT trigger it; undo reverts it.
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=pheromone_aura" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "" }
+      ],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 30, excitation: 20, composure: 65, sensitivity: 20, stamina: 100, focusBrake: 30, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 },
+              char_nyx: { arousal: 10, excitation: 10, composure: 65, sensitivity: 20, stamina: 100, focusBrake: 30, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {}
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      // Mundane in-person turn: does NOT trigger aura
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story", text: "Mira and Nyx discuss groceries quietly.",
+        contactIds: ["char_mira", "char_nyx"], inPerson: true, personaId: ME
+      });
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.excitation, 10);
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.focusBrake, 30);
+
+      // Sexting (apart) heated turn: does NOT trigger aura on Mira or persona
+      await h.sendHook(dm([{ msgId: "sa1", senderId: "char_mira", text: "I'm teasing you, biting my lip." }]));
+      const miraAfterApart = h.getState().personas[ME].physiology.char_mira;
+      assert.equal(miraAfterApart.focusBrake, 30, "apart mode must not trigger pheromone_aura");
+
+      // Heated in-person story turn: Nyx gets +10 exc and -10 focusBrake, Mira does NOT get self-aura focus reduction
+      const nyxBefore = JSON.parse(JSON.stringify(h.getState().personas[ME].physiology.char_nyx));
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story", text: "Mira presses close and kisses Nyx softly.",
+        contactIds: ["char_mira", "char_nyx"], inPerson: true, personaId: ME
+      });
+      const miraAfterInPerson = h.getState().personas[ME].physiology.char_mira;
+      const nyxAfterInPerson = h.getState().personas[ME].physiology.char_nyx;
+      assert.ok(nyxAfterInPerson.excitation >= nyxBefore.excitation + 10, `expected Nyx excitation boost from aura, got ${nyxAfterInPerson.excitation} vs ${nyxBefore.excitation}`);
+      assert.equal(nyxAfterInPerson.focusBrake, nyxBefore.focusBrake - 10, "expected Nyx focusBrake -10 from aura");
+      assert.equal(miraAfterInPerson.focusBrake, 30, "pheromone_aura must not boost self");
+      assert.match(storyOf(h)?.body || "", /radiating alluring warmth/);
+
+      // Undo reverts aura deltas cleanly
+      h.undoHistoryPop();
+      await h.openApp("launch");
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.focusBrake, nyxBefore.focusBrake, "undo must revert pheromone_aura focusBrake");
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.excitation, nyxBefore.excitation, "undo must revert pheromone_aura excitation");
+    } finally { h.dispose(); }
+  }
+
+  // 3. hypersensitive: overstimulates on light stimulation in refractory AND in afterglow
+  {
+    const hyperLore = [{ id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=hypersensitive pulse:refractory=normal" }];
+    const h = await started({ loreEntries: hyperLore });
+    try {
+      await h.sendHook(dm([{ msgId: "h0", senderId: "char_mira", text: "I'm teasing you, biting my lip." }]));
+      const st = h.getState();
+      h.dispose();
+      Object.assign(st.personas[ME].physiology.char_mira, { refractoryUntilTs: 1030, overstimulated: false, focusBrake: 0, brakeReasons: [] });
+      st.clockMode = "phone";
+      st.lastClockTs = 1000;
+      const h2 = createPulseHarness({ loreEntries: hyperLore, initialState: st, initialHistoryHashes: h.getHistoryHashes() });
+      try {
+        await h2.boot();
+        await h2.sendHook(tick(2, 1000, 0));
+        await h2.sendHook(applyEvent("excitation_delta", { delta: 5 }));
+        assert.equal(h2.getState().personas[ME].physiology.char_mira.overstimulated, true, "hypersensitive must overstimulate on light refractory hit");
+
+        // Afterglow (outside refractory) with rawExc >= 10
+        const st2 = h2.getState();
+        Object.assign(st2.personas[ME].physiology.char_mira, { refractoryUntilTs: null, afterglowUntilTs: 1030, overstimulated: false, focusBrake: 0, brakeReasons: [] });
+        st2.clockMode = "phone";
+        st2.lastClockTs = 1000;
+        const h3 = createPulseHarness({ loreEntries: hyperLore, initialState: st2, initialHistoryHashes: h2.getHistoryHashes() });
+        try {
+          await h3.boot();
+          await h3.sendHook(tick(3, 1000, 0));
+          await h3.sendHook(applyEvent("excitation_delta", { delta: 10 }));
+          assert.equal(h3.getState().personas[ME].physiology.char_mira.overstimulated, true, "hypersensitive must overstimulate in afterglow");
+        } finally { h3.dispose(); }
+      } finally { h2.dispose(); }
+    } catch (e) { throw e; }
+  }
+
+  // 4. touch_starved: light touch lands at 30 excitation (above old 20 clamp)
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=touch_starved" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "" }
+      ]
+    });
+    try {
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story",
+        text: "Alex caresses Mira's shoulder softly.",
+        contactIds: ["char_mira"], inPerson: true, personaId: ME
+      });
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story",
+        text: "Alex caresses Nyx's shoulder softly.",
+        contactIds: ["char_nyx"], inPerson: true, personaId: ME
+      });
+      const miraExc = h.getState().personas[ME].physiology.char_mira.excitation;
+      const nyxExc = h.getState().personas[ME].physiology.char_nyx.excitation;
+      assert.equal(miraExc, 30, `touch_starved light touch must reach 30, got ${miraExc}`);
+      assert.equal(nyxExc, 10, `baseline light touch should be 10, got ${nyxExc}`);
+    } finally { h.dispose(); }
+  }
+
+  // 5. remote_sensitive: sexting explicit turn above 20 cap AND stimulus tick 1.25x
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=remote_sensitive" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "" }
+      ]
+    });
+    try {
+      await h.sendHook(dm([{ msgId: "rs1", senderId: "char_mira", text: "I'm wet, moaning, stroking myself, biting my lip." }]));
+      const miraExc = h.getState().personas[ME].physiology.char_mira.excitation;
+      assert.ok(miraExc > 20, `remote_sensitive apart explicit turn must exceed 20 cap, got ${miraExc}`);
+
+      // Compare 10-minute stimulus tick
+      await h.sendHook({ type: "naiphone:intimacy:setStimulus", source: "vibes", personaId: ME, characterId: "char_mira", stimulusId: "s1", intensity: 100, pattern: "steady" });
+      await h.sendHook({ type: "naiphone:intimacy:setStimulus", source: "vibes", personaId: ME, characterId: "char_nyx", stimulusId: "s2", intensity: 100, pattern: "steady" });
+      const beforeM = h.getState().personas[ME].physiology.char_mira.excitation;
+      const beforeN = h.getState().personas[ME].physiology.char_nyx.excitation;
+      await h.sendHook(tick(2, 1010, 10));
+      const gainM = h.getState().personas[ME].physiology.char_mira.excitation - beforeM;
+      const gainN = h.getState().personas[ME].physiology.char_nyx.excitation - beforeN;
+      assert.ok(gainM > gainN, `remote_sensitive stimulus tick must exceed control (${gainM} vs ${gainN})`);
+    } finally { h.dispose(); }
+  }
+
+  // 6. voice_trigger: matching turnOns word applies extra -15 composure drop
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=voice_trigger pulse:turn_ons=praise" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "## pulse:turn_ons=praise" }
+      ]
+    });
+    try {
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story", text: "Alex gives Mira and Nyx sweet praise.",
+        contactIds: ["char_mira", "char_nyx"], inPerson: true, personaId: ME
+      });
+      const miraComp = h.getState().personas[ME].physiology.char_mira.composure;
+      const nyxComp = h.getState().personas[ME].physiology.char_nyx.composure;
+      assert.ok(miraComp <= nyxComp - 15, `voice_trigger must drop composure by at least 15 extra (${miraComp} vs ${nyxComp})`);
+      assert.match(storyOf(h)?.body || "", /turn-on words spike arousal and slip poise/);
+    } finally { h.dispose(); }
+  }
+
+  // 7. fabric_sensitive: tight/lacy Dressr outfit adds +4/h excitation trickle on clock tick without raising arousal
+  {
+    const h = await started({
+      loreEntries: [{ id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=fabric_sensitive" }]
+    });
+    try {
+      await h.sendHook(applyEvent("excitation_delta", { delta: 0 }));
+      await h.sendHook({
+        type: "naiphone:outfit:coverageUpdated",
+        characterId: "char_mira",
+        diff: { isBaseline: true, newlyExposed: [] },
+        snapshot: { v5Tags: "tight lace lingerie", flags: {} }
+      });
+      await h.sendHook(tick(2, 1060, 60));
+      const phy = h.getState().personas[ME].physiology.char_mira;
+      assert.equal(phy.excitation, 4, `fabric_sensitive tight/lacy 1h trickle must be 4, got ${phy.excitation}`);
+      assert.equal(phy.arousal, 0, "fabric_sensitive passive trickle must not wake arousal");
+    } finally { h.dispose(); }
+  }
+
+  // 8. Dynamic-block cues: mind_fog (sexting & call), orgasm_lock at edge, visible_tell
+  {
+    const DM_CALL = threadIdFor(ME, "char_nyx", false);
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=mind_fog,orgasm_lock,visible_tell" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "## pulse:traits=mind_fog" }
+      ],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 90, excitation: 80, composure: 60, sensitivity: 50, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 },
+              char_nyx: { arousal: 70, excitation: 65, composure: 60, sensitivity: 40, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {
+              [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "edge", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 90, counted: false } } },
+              [DM_CALL]: { contactId: "char_nyx", isGroup: false, participantIds: ["char_nyx"], mode: "call", stage: "escalation", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_nyx: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 70, counted: false } } }
+            }
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      const mDyn = bodyOf(h, DM);
+      assert.match(mDyn, /locked right on the edge and unable to climax/);
+      assert.match(mDyn, /hazy and dazed/);
+      assert.match(mDyn, /short, scattered texts/);
+      assert.match(mDyn, /showing clear physical signs despite composure/);
+
+      const nDyn = bodyOf(h, DM_CALL);
+      assert.match(nDyn, /hazy and dazed/);
+      assert.match(nDyn, /short, trailing speech/);
+    } finally { h.dispose(); }
+  }
+
+  // 9. heat_cycle: active scene at resting floor 45 emits full context; ended scene at 45 drops out of full mode
+  {
+    const h = await started({
+      loreEntries: [{ id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=heat_cycle" }],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 45, excitation: 50, composure: 45, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {
+              [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "banter", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 45, counted: false } } }
+            }
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      assert.match(staticOf(h, DM), /constantly warm, restless, and on edge/, "active heat_cycle scene at 45 emits full context");
+      await h.sendHook(tick(2, 1070, 70));
+      assert.equal(h.getState().personas[ME].scenes[DM].active, false, "idle timeout ends heat_cycle scene");
+      assert.equal(staticOf(h, DM), "", "ended heat_cycle scene at resting floor 45 drops out of full context");
+      assert.equal(bodyOf(h, DM), "", "ended heat_cycle scene at resting floor 45 drops out of dynamic context");
+    } finally { h.dispose(); }
+  }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================

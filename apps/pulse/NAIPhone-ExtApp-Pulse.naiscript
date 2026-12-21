@@ -126,10 +126,10 @@ const TRAIT_PROMPT_PHRASES: Record<string, string> = {
   hypersensitive: "extremely sensitive, overstimulates easily",
   pain_to_pleasure: "rough touch arouses instead of deterring",
   heat_cycle: "constantly warm, restless, and on edge",
-  energy_drain: "gains energy from climax and heat",
+  energy_drain: "regains stamina and energy from climax",
   pheromone_aura: "radiates alluring warmth that lowers guard",
   touch_starved: "craves touch, melts at light contact",
-  voice_trigger: "certain words spike arousal and slip poise",
+  voice_trigger: "turn-on words spike arousal and slip poise",
   mind_fog: "grows hazy and dazed when aroused",
   quick_peak: "reaches climax quickly once close",
   hard_to_peak: "slow to finish, needs relaxed focus",
@@ -2080,9 +2080,9 @@ function applyExcitationDelta(
     pair.tension = clamp(pair.tension + 2, 0, 100);
   }
 
-  // Overstimulation during refractory.
+  // Overstimulation during refractory (or faster for hypersensitive).
   if (rawExcGain > 0 && phy.refractoryUntilTs !== null && nowTs < phy.refractoryUntilTs) {
-    if (prof.refractory === "sensitive") {
+    if (prof.refractory === "sensitive" || hasHyper) {
       phy.overstimulated = true;
       phy.overstimIdleMinutes = 0;
       phy.focusBrake = clamp(phy.focusBrake + Math.round(50 * focusScale), 0, 100);
@@ -2091,6 +2091,15 @@ function applyExcitationDelta(
       phy.overstimulated = true;
       phy.overstimIdleMinutes = 0;
       phy.focusBrake = clamp(phy.focusBrake + Math.round(50 * focusScale), 0, 100);
+      addBrakeReason(phy, "overstimulated");
+    }
+  } else if (hasHyper && !hasNoPleasure && rawExcGain > 0 && !phy.overstimulated) {
+    const inAfterglow = phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs && rawExcGain >= 10;
+    const atPeakSens = phy.sensitivity >= 95 && phy.arousal >= 85 && rawExcGain >= 12;
+    if (inAfterglow || atPeakSens) {
+      phy.overstimulated = true;
+      phy.overstimIdleMinutes = 0;
+      phy.focusBrake = clamp(phy.focusBrake + Math.round(35 * focusScale), 0, 100);
       addBrakeReason(phy, "overstimulated");
     }
   }
@@ -2337,6 +2346,9 @@ function handleClockTick(data: any): Promise<void> {
             if (!hasHeat || inRef || phy.excitation > floors.exc) {
               phy.excitation = clamp(phy.excitation - excDecay, hasHeat && !inRef ? floors.exc : 0, 100);
             }
+            if (traits.indexOf("fabric_sensitive") !== -1 && _tightLacyOutfitById[eid] === true) {
+              phy.excitation = clamp(phy.excitation + 4 * hrs, 0, 100);
+            }
             if (hasHeat && !inRef && phy.arousal < 45) {
               phy.arousal = clamp(phy.arousal + 30 * hrs, 0, 45);
             } else if (!hasHeat || inRef || phy.arousal > floors.arousal) {
@@ -2578,6 +2590,7 @@ function scanTextForCues(
   }
   rawExc += Math.min(hasVoiceTrigger ? 20 : 16, matchExc);
   focusDelta += Math.max(-15, matchFocus);
+  const compDelta = (hasVoiceTrigger && matchExc > 0) ? -15 : 0;
 
   // turnOffs / brakes
   for (const term of (prof.turnOffs || [])) {
@@ -2620,12 +2633,14 @@ function scanTextForCues(
   else if (T1_SELF_HIDDEN_RE.test(lower)) selfTouchAction = "hidden";
   else if (T1_SELF_OPEN_RE.test(lower)) selfTouchAction = "open";
 
-  // Tier 1 clamps (excitation at most +20 unless climax; positive brakes +20, releases up to -25 focus / -30 risk so brake-release surge triggers).
-  if (!hasClimax) rawExc = clamp(rawExc, -25, 20);
+  // Tier 1 clamps (excitation at most +20 unless climax, raised for touch_starved/remote_sensitive; positive brakes +20, releases up to -25 focus / -30 risk so brake-release surge triggers).
+  let maxExc = (hasTouch && traits.indexOf("touch_starved") !== -1) ? 30 : 20;
+  if (isApartMode(mode) && traits.indexOf("remote_sensitive") !== -1) maxExc = Math.round(maxExc * 1.25);
+  if (!hasClimax) rawExc = clamp(rawExc, -25, maxExc);
   focusDelta = clamp(focusDelta, -25, 20);
   riskDelta = clamp(riskDelta, -30, 20);
 
-  return { rawExc, rawSens, focusDelta, riskDelta, hasTouch, hasExplicit, hasWinddown, hasClimax, selfTouchAction, brakeNotes };
+  return { rawExc, rawSens, focusDelta, riskDelta, compDelta, hasTouch, hasExplicit, hasWinddown, hasClimax, selfTouchAction, brakeNotes };
 }
 
 // 1.0.1: is the player's character in this story passage? Story text between two other
@@ -3266,6 +3281,16 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
     }
     const directExc = scaledExc > 0 ? Math.round(scaledExc * sourceTransferMultiplier(state, personaId, eid, nowTs)) : scaledExc;
     const res = applyExcitationDelta(state, personaId, eid, directExc, Math.round(scan.rawSens * w), Math.round(scan.focusDelta * w), Math.round(scan.riskDelta * w), sc, nowTs, read.tier1, read.analyze, p.hash, p.msgIds);
+    if (scan.compDelta) {
+      const compD = Math.round(scan.compDelta * w);
+      if (compD !== 0) {
+        const prevComp = phy.composure;
+        phy.composure = clamp(phy.composure + compD, 0, 100);
+        if (phy.composure !== prevComp) {
+          read.tier1.push({ target: `${eid}.composure`, kind: "delta", delta: phy.composure - prevComp });
+        }
+      }
+    }
     let climax = res.climaxed || (selfPeak && !read.analyze);
     if (scan.hasClimax && w >= 0.9 && !read.analyze) {
       triggerClimax(state, personaId, eid, sc, nowTs, read.tier1, p.hash, p.msgIds);
@@ -3308,6 +3333,22 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
       if (nextStage !== sc.stage) {
         read.tier1.push({ target: "sceneMeta:stage", kind: "snapshot", before: beforeStage });
         sc.stage = nextStage;
+      }
+    }
+  }
+  if (!isApartMode(mode) && read.anyHeated) {
+    const auraSources = onScreen.filter(id => {
+      const aPhy = ensurePhysiology(state, personaId, id);
+      const aProf = getEffectiveProfile(state, id, id === personaId);
+      return effectiveTraits(aProf, aPhy).indexOf("pheromone_aura") !== -1;
+    });
+    if (auraSources.length > 0) {
+      for (const eid of readIds) {
+        if (!auraSources.some(src => src !== eid)) continue;
+        const auraRes = applyExcitationDelta(state, personaId, eid, 10, 0, -10, 0, sc, nowTs, read.base, read.analyze, p.hash, p.msgIds);
+        if (read.analyze && auraRes.climaxDeferred && read.pendingClimaxIds.indexOf(eid) === -1) {
+          read.pendingClimaxIds.push(eid);
+        }
       }
     }
   }
@@ -3614,6 +3655,8 @@ function joinNaturalList(items: string[]): string {
 
 function buildStaticBlockForContact(state: PulseState, personaId: string, contactId: string, isTexting: boolean): string {
   const prof = getEffectiveProfile(state, contactId, false);
+  const phy = ensurePersonaData(state, personaId).physiology[contactId];
+  const activeTraits = phy ? effectiveTraits(prof, phy) : prof.traits;
   const pair = ensurePair(state, contactId, personaId);
   const name = getContactName(contactId);
   const partnerName = getContactName(personaId);
@@ -3704,7 +3747,7 @@ function buildStaticBlockForContact(state: PulseState, personaId: string, contac
   if (prof.erogenous.length) lines.push(`Sensitive zones: ${prof.erogenous.join(", ")}.`);
   if (prof.turnOffs.length) lines.push(`Turn-offs: ${prof.turnOffs.join(", ")}.`);
   if (prof.limits.length) lines.push(`Hard limits: ${prof.limits.join(", ")}.`);
-  if (prof.traits.length) lines.push(`Traits: ${prof.traits.map(id => TRAIT_PROMPT_PHRASES[id] || id.replace(/_/g, " ")).join("; ")}.`);
+  if (activeTraits.length) lines.push(`Traits: ${activeTraits.map(id => TRAIT_PROMPT_PHRASES[id] || id.replace(/_/g, " ")).join("; ")}.`);
   if (prof.anatomy) lines.push(`Anatomy: ${prof.anatomy}`);
   if (prof.fantasyNote) lines.push(`Note: ${prof.fantasyNote}`);
   if (pair.familiarity >= 60) {
@@ -3734,6 +3777,13 @@ function buildDynamicBlockForEntity(
   includeMarks: boolean
 ): string {
   const phy = ensurePhysiology(state, personaId, entityId);
+  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
+  const traits = effectiveTraits(prof, phy);
+  const hasNoPleasure = traits.indexOf("no_pleasure") !== -1;
+  const hasOrgasmLock = traits.indexOf("orgasm_lock") !== -1;
+  const hasMindFog = traits.indexOf("mind_fog") !== -1;
+  const hasVisibleTell = traits.indexOf("visible_tell") !== -1;
+  const hasPheromoneAura = traits.indexOf("pheromone_aura") !== -1;
   const bp = ensureParticipant(state, personaId, scene, entityId);
   const name = getContactName(entityId);
   const isPlayerInChat = entityId === personaId && scene.mode !== "story";
@@ -3748,14 +3798,21 @@ function buildDynamicBlockForEntity(
 
   if (isPlayerInChat) {
     const outward: string[] = [];
-    if (phy.arousal >= 50) outward.push("flushed");
+    if (phy.arousal >= (hasVisibleTell ? 25 : 50)) outward.push("flushed");
     if (phy.composure < 50) outward.push("visibly distracted");
     else outward.push(formatComposureLabel(phy.composure));
     if (phy.stamina < 30) outward.push("tired");
     if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) outward.push("in afterglow");
     lines.push(`${name} looks ${joinNaturalList(outward)}.`);
   } else {
-    const arousalPhrase = formatBandLabel(phy.arousal);
+    const arousalPhrase = hasNoPleasure
+      ? "feeling no physical pleasure"
+      : (hasOrgasmLock && arousalBand(phy.arousal) === "edge"
+        ? "locked right on the edge and unable to climax"
+        : formatBandLabel(phy.arousal));
+    if (hasMindFog && phy.arousal >= 60) extraFlags.push("hazy and dazed");
+    if (hasVisibleTell && phy.arousal >= 25 && phy.composure >= 50) extraFlags.push("showing clear physical signs despite composure");
+    if (hasPheromoneAura && !isApartMode(scene.mode) && phy.arousal >= 20) extraFlags.push("radiating alluring warmth");
     const compPhrase = formatComposureLabel(phy.composure);
     const pullClause = formatDriveBrakeClause(phy, bp.privacy);
     const parts: string[] = [arousalPhrase, compPhrase, ...extraFlags];
@@ -3775,6 +3832,7 @@ function buildDynamicBlockForEntity(
       else if (bp.selfTouch === "open") cs.push("touching self openly (breath and voice show it)");
       if (bp.privacy !== "private") cs.push("keeps the voice low, afraid that someone hears");
       if (phy.composure <= 40) cs.push("voice unsteady, loses the thread");
+      else if (hasMindFog && phy.arousal >= 60) cs.push("short, trailing speech");
       if (cs.length) lines.push(`On the call: ${cs.join("; ")}.`);
     } else if (scene.mode === "sexting") {
       const sx: string[] = [];
@@ -3782,6 +3840,7 @@ function buildDynamicBlockForEntity(
       else if (bp.selfTouch === "open") sx.push("touching self openly (one-hand typing)");
       if (bp.privacy !== "private") sx.push("keeping the screen angled away from people nearby");
       if (phy.composure <= 40) sx.push("shorter texts, hesitations");
+      else if (hasMindFog && phy.arousal >= 60) sx.push("short, scattered texts");
       if (sx.length) lines.push(`Over text: ${sx.join("; ")}.`);
     } else {
       if (bp.position) lines.push(`Position: ${bp.position}.`);
@@ -3888,8 +3947,17 @@ function sceneForStimulus(state: PulseState, personaId: string, sceneKey: string
   };
 }
 
-function isEntityHeated(phy: PulsePhysiology, bp: PulseSceneParticipant | null, scene: PulseScene | null, nowTs: number): boolean {
-  if (phy.arousal >= 20) return true;
+function isEntityHeated(
+  phy: PulsePhysiology,
+  bp: PulseSceneParticipant | null,
+  scene: PulseScene | null,
+  nowTs: number,
+  traits: string[] = []
+): boolean {
+  const restingArousal = getRestingFloors(traits).arousal;
+  const arousalMin = (scene && !scene.active && restingArousal > 0) ? Math.max(20, restingArousal + 1) : 20;
+  if (phy.arousal >= arousalMin) return true;
+  if (scene && scene.active && traits.indexOf("no_pleasure") !== -1 && bp && bp.heatedTurns > 0) return true;
   if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) return true;
   if (activeStimuli(phy, nowTs).length > 0) return true;
   if (bp && bp.selfTouch !== "none") return true;
@@ -3919,7 +3987,11 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
 
   const activeIds = ids.filter(id => !isDeletedContact(id)).slice(0, MAX_ACTIVE_PARTICIPANTS);
   if (!activeIds.length) return { status: "silent", staticBody: "", dynamicBody: "" };
-  const heatedIds = activeIds.filter(id => isEntityHeated(ensurePhysiology(state, personaId, id), sc.byParticipant[id] || null, sc, nowTs));
+  const heatedIds = activeIds.filter(id => {
+    const phy = ensurePhysiology(state, personaId, id);
+    const prof = getEffectiveProfile(state, id, id === personaId);
+    return isEntityHeated(phy, sc.byParticipant[id] || null, sc, nowTs, effectiveTraits(prof, phy));
+  });
   const includeMarks = !isApartMode(sc.mode);
 
   // The player has no profile block. The device (1.1.2) and a running stimulus (1.1.3) of the player
@@ -6202,6 +6274,14 @@ const _streamrOwners = new Set<string>();
 const _locationCache: Record<string, { locationId: string; locationName: string; areaName: string; isPublic: boolean; placeCategory: string }> = {};
 const _manualPrivacyKeys = new Set<string>();
 let _personaChastityNote = "";
+const TIGHT_LACY_RE = /\b(tight|lace|lacy|latex|silk|satin|sheer|mesh|corset|lingerie)\b/i;
+const _tightLacyOutfitById: Record<string, boolean> = {};
+function isTightLacyOutfit(outfit: any): boolean {
+  if (!outfit || typeof outfit !== "object") return false;
+  const flags = outfit.flags || {};
+  if (flags.hasSheerOuter === true || flags.tight === true || flags.lace === true) return true;
+  return TIGHT_LACY_RE.test(`${outfit.v5Tags || ""} ${outfit.proseSummary || ""}`);
+}
 const _lastSnapshotSigByEntity: Record<string, string> = {};
 const _inboundEventRing: { eventId: string; personaId: string; entityId: string; deltas: PulseDeltaItem[] }[] = [];
 const _tier2ExchangeCount: Record<string, number> = {};
@@ -6786,8 +6866,25 @@ async function handleCoverageUpdated(data: any): Promise<void> {
     if (_personaChastityNote !== noteBefore) await pushAllContexts(state);
   }
   if (!state.settings.integrations.dressr || !_adultContent || !isPersonaAdult()) return;
-  const diff = data?.diff;
   const cid = String(data?.characterId || "");
+  if (cid && isEntityAdult(cid)) {
+    const snap = data?.snapshot;
+    if (snap && (snap.v5Tags !== undefined || snap.proseSummary !== undefined || snap.flags?.hasSheerOuter === true || snap.flags?.tight === true || snap.flags?.lace === true)) {
+      _tightLacyOutfitById[cid] = isTightLacyOutfit(snap);
+    } else {
+      const pId = _persona.personaId;
+      const cidTraits = effectiveTraits(getEffectiveProfile(state, cid, cid === pId), ensurePhysiology(state, pId, cid));
+      if (cidTraits.indexOf("fabric_sensitive") !== -1) {
+        try {
+          const outfit = await extClient.rpc<any>("getEffectiveOutfit", { characterId: cid, appId: APP_ID, allowIntimate: true, allowLiveQuery: false }, 6000);
+          _tightLacyOutfitById[cid] = outfit ? isTightLacyOutfit(outfit) : false;
+        } catch {
+          _tightLacyOutfitById[cid] = false;
+        }
+      }
+    }
+  }
+  const diff = data?.diff;
   if (!cid || !diff || diff.isBaseline === true || !isEntityAdult(cid)) return;
   const personaId = _persona.personaId;
   const nowTs = nowMinutes(state);
@@ -6943,16 +7040,19 @@ async function refreshHexForPersona(state: PulseState): Promise<void> {
 // the device was unknown until the player opened Pulse.
 async function refreshChastityNote(state: PulseState): Promise<void> {
   const personaId = _persona.personaId;
-  if (state.settings.integrations.chastity) {
+  if (state.settings.integrations.chastity || state.settings.integrations.dressr) {
     try {
       const outfit = await extClient.rpc<any>("getEffectiveOutfit", { characterId: personaId, appId: APP_ID, allowIntimate: true, allowLiveQuery: false }, 6000);
       const tags = `${outfit?.v5Tags || ""} ${outfit?.proseSummary || ""}`.toLowerCase();
-      _personaChastityNote = tags.indexOf("chastity") !== -1 ? "locked in chastity device" : "";
+      _personaChastityNote = state.settings.integrations.chastity && tags.indexOf("chastity") !== -1 ? "locked in chastity device" : "";
+      if (state.settings.integrations.dressr) _tightLacyOutfitById[personaId] = isTightLacyOutfit(outfit);
+      else _tightLacyOutfitById[personaId] = false;
     } catch {
       _personaChastityNote = "";
     }
   } else {
     _personaChastityNote = "";
+    _tightLacyOutfitById[personaId] = false;
   }
 }
 
@@ -6976,7 +7076,9 @@ async function tickStimuliAndLinks(state: PulseState, nowTs: number, deltaMinute
         st.doseMinutes = waited - steps * 10;
         if (steps < 1) continue;
         const mult = PATTERN_MULTS[st.pattern] || 1.0;
-        const raw = Math.round((clamp(Number(st.intensity) || 0, 0, 100) / 100) * 14 * mult * toyScale) * steps;
+        const traits = effectiveTraits(prof, phy);
+        const remoteMult = traits.indexOf("remote_sensitive") !== -1 ? 1.25 : 1.0;
+        const raw = Math.round((clamp(Number(st.intensity) || 0, 0, 100) / 100) * 14 * mult * toyScale * remoteMult) * steps;
         const focusD = (st.pattern === "pulse" || st.pattern === "random" || st.pattern === "burst") ? 15 : 0;
         const res = applyExcitationDelta(state, pid, eid, raw, 1, focusD, 0, null, nowTs);
         if (pid === _persona.personaId && res.climaxed) climaxIds.push(eid);
