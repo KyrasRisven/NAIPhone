@@ -96,6 +96,12 @@ You save and load the block by hand, with buttons in the Vibes settings (1.1.0).
 | `visual_tags` | `true`, `false`: add subtle live-scene expression cue tags to generated images (API 1.13, `1.3.0+`) | `true` |
 | `background_mischief` | `true`, `false`: let an adult contact holding your remote text you and turn the toy on during background ticks (`1.3.0+`) | `false` |
 | `modal_auto_send_rp` | `true`, `false`: automatically send Quick Remote Modal setting changes to Messenger as roleplay narration (`1.3.1+`) | `false` |
+| `story_context` | `true`, `false`: tell the story AI about worn toys (`1.6.0+`) | `true` |
+| `chat_context` | `true`, `false`: tell chat replies about worn toys (`1.6.0+`) | `true` |
+| `chat_status_bar_button` | `off`, `modal` (Quick Remote), `app`: the 📳 button in a Messenger chat (`1.6.0+`) | `off` |
+| `integrations` | A list of the apps that Vibes works with: `pulse`, `dressr`, `mapr`, `streamr`, or `none` (`1.6.0+`) | all four |
+
+A missing `story_context`, `chat_context`, `chat_status_bar_button` or `integrations` field changes nothing on Load.
 
 ### `[PROFILE: Name]`
 
@@ -103,10 +109,15 @@ The profile of a contact: `lorebook_id` and the fields of section 2.
 
 ### `[DEVICE: Name]`
 
-One toy. The name of the toy is in the header.
+One toy. The name of the toy is in the header, and it can have brackets (1.5.1).
+
+- To add a toy by hand, leave out `device_id`. If you copy a section, delete its `device_id` line.
+- Each section is one toy, also when two sections have the same name (1.5.1).
+- When Load changes the wearer or the zone of a worn toy, the toy comes off (1.5.1). Equip it again in Vibes.
 
 | Field | Values | Default |
 | --- | --- | --- |
+| `device_id` | The ID of the toy, which Save writes (1.5.1). Load finds the toy by this ID first. | none, Load finds the toy by its name and wearer, then by its name |
 | `persona` | The player character whose remote has this toy | `__PROTAGONIST__` |
 | `archetype` | A toy type from section 3 | `egg` |
 | `zone` | A zone from section 3 | The zone of the type |
@@ -132,8 +143,8 @@ These fields connect two toys on two different adults:
 | --- | --- | --- |
 | `sync_mode` | `none`, `mirror` (both toys run the same), `haptic_link` (one character also feels the other, needs Pulse) | `none` |
 | `sync_with` | The name of the other toy | none |
+| `sync_with_id` | The `device_id` of the other toy (1.5.1). It counts before the name. | none |
 | `sync_strength` | `0.5` to `1.5` | `1.0` |
-| `sync_scope` | `genitals_only`, `custom` | `genitals_only` |
 | `sync_anatomy_map` | `vague`, `converted`, `actual` | `converted` |
 | `sync_climax_mode` | `edge_only`, `can_climax` | `edge_only` |
 
@@ -143,14 +154,16 @@ A list of steps that runs with the phone clock.
 
 | Field | Values |
 | --- | --- |
+| `program_id` | The ID of the program, which Save writes (1.5.1). Without it, Load finds the program by its name. |
 | `repeat` | `true`, `false`: start again after the last step |
 | `steps` | Steps with commas between them |
 
 A step is `intensity pattern minutes`, such as `25 steady 8m`:
 
 - The intensity is `0` to `100`. `0` is a pause.
+- The minutes are whole, from `1m` to `120m`. Load skips a program with a wrong step and tells you (1.5.2).
 - The pattern is `steady`, `pulse`, `wave`, `random`, `escalate` or `burst`.
-- Add `edge_cap` to keep the wearer at the edge in this step.
+- Add `edge_cap` to keep the wearer at the edge in this step. The other steps use the Edge Cap button of the toy (1.5.2).
 - Add `stealth_cap` to keep the toy quiet in this step.
 
 ### `[TIP_TIERS]`
@@ -174,6 +187,10 @@ overstim_hold_mode: gentle_hold
 controller_ai_mode: manual
 allow_external_commands: true
 panty_auto_unequip: false
+story_context: true
+chat_context: true
+chat_status_bar_button: modal
+integrations: pulse, dressr, mapr, streamr
 
 [PROFILE: Mira]
 lorebook_id: char_mira
@@ -213,7 +230,6 @@ noise_profile: standard
 sync_mode: haptic_link
 sync_with: Rose Mini Egg
 sync_strength: 1.0
-sync_scope: genitals_only
 sync_anatomy_map: converted
 sync_climax_mode: edge_only
 note: linked haptic ring

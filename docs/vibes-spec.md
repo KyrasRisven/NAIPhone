@@ -57,7 +57,7 @@ A character can wear a Vibes device or hold remote access only when all three ch
 
 If the persona fails check 3, Vibes displays a lock screen with this exact help message: `"Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Vibes."`
 
-Vibes requests `isAdult` again on each `app:open` and after each persona switch. When Core broadcasts `host:adult-changed` with `adultContentEnabled: false`, Vibes immediately stops every running device, increments `controlEpoch` on every device, sends `naiphone:intimacy:clearStimulus` for each active stimulus, clears its context blocks, hides its chat button, and locks its open screen. If a contact later fails `isAdult`, Vibes stops that contact's devices, hides the contact, and emits no context for it.
+Vibes requests `isAdult` again on each `app:open` and after each persona switch. When Core broadcasts `host:adult-changed` with `adultContentEnabled: false`, Vibes immediately stops every running device, increments `controlEpoch` on every device, sends `naiphone:intimacy:clearStimulus` for each active stimulus, clears its context blocks, hides its chat button, closes the Quick Remote (1.5.1), and locks its open screen. After that, Vibes ignores every tap except **Re-check** and a stop (1.5.1), and a contact's late answer to an Equip has no effect. If a contact later fails `isAdult`, Vibes stops that contact's devices, hides the contact, and emits no context for it.
 
 **Agency rule and instant stop.** Every standalone context block states plainly that vibration creates physical sensation and distraction, never forced consent or loss of free will. Characters keep their boundaries and can pause, refuse, leave the room, or turn the device off in-story. In the UI, the global **Stop All** button is always visible on the home screen and Quick Remote Modal, and it works even during a locked contact-control session or active AI generation. **Stop All** sets `intensity = 0` on every device for the active persona, cancels all programs, Auto-Edge loops, and tip bursts, increments `controlEpoch` and sets `lastManualStopEpoch = controlEpoch`, revokes every non-player remote controller (sets `controllerId = null` whenever `controllerId !== personaId` and `controllerId !== wearerId` so a later `"turns it up"` in a reply or stream tip cannot restart a toy), and sends `clearStimulus` with `reason: "manual_stop"`.
 
@@ -85,7 +85,7 @@ Vibes requests `isAdult` again on each `app:open` and after each persona switch.
 | `wand` | `handheld` | `loud` | High-power bedside wand. Not discreet (visible under clothes and includes image tags when synced to Dressr). |
 | `twin_sync` | `internal` (editable) | `whisper` | Convenience preset archetype for a synced pair. Any two paired adult devices can sync via `syncWithDeviceId` (section 6.2). |
 
-**Multi-device and zone collision rules.** One wearer may equip at most **3 devices** simultaneously and at most **1 device per `zone`** ID. Equipping a second device in the same zone prompts the player to swap out the existing device first. As a result, `egg` and `wearable_dual` share `internal`, while `plug` (`rear`) and `nipple` (`chest`) stack cleanly with a groin or `chastity_vibe` device. In Pulse, each equipped running device sends its own `stimulusId: "vibes:" + deviceId`, so multiple toys stack cleanly in Pulse's stimulus list.
+**Multi-device and zone collision rules.** One wearer may equip at most **3 devices** simultaneously and at most **1 device per `zone`** ID. Equipping a second device in the same zone takes the existing device off, and the notice names it (1.5.3). A device in that zone whose `lockedById` is not the player stays on, and the Equip is refused before the consent check (1.5.3). As a result, `egg` and `wearable_dual` share `internal`, while `plug` (`rear`) and `nipple` (`chest`) stack cleanly with a groin or `chastity_vibe` device. In Pulse, each equipped running device sends its own `stimulusId: "vibes:" + deviceId`, so multiple toys stack cleanly in Pulse's stimulus list.
 
 ### 4.2 Device record fields
 
@@ -120,7 +120,7 @@ Each device stored under `personas[personaId].devices[deviceId]` uses these fiel
 | `outOfRange` | boolean | `true` when Bluetooth wearer and controller are not co-located |
 | `syncWithDeviceId` | string \| `null` | Partner device ID for synced play (works with any two paired adult devices worn by different adults) |
 | `syncMode` | `"none"` \| `"mirror"` \| `"haptic_link"` | How paired devices synchronize (section 6.2) |
-| `syncConfig` | `{ pairId, strength, scope, scopeZones?, anatomyMap, climaxMode }` \| `null` | Persisted link settings mirrored on both paired devices |
+| `syncConfig` | `{ pairId, strength, anatomyMap, climaxMode }` \| `null` | Persisted link settings mirrored on both paired devices |
 | `hookAEnabled` | boolean | Only for exposed or lockable toys (`wand`, `chastity_vibe`, or explicitly exposed `plug`). Concealed archetypes never write to Hook A (default `false`). |
 | `inOutfitApp` | boolean | `true` when `addItem` returned `ok: true` (including `fallback: true` on Core's `narrative_sync` layer) |
 | `outfitFallback` | boolean | `true` when Core stored the item on `narrative_sync` because no closet app answered |
@@ -157,7 +157,8 @@ Battery simulation is on by default (`settings.batterySim: true`). When `setting
 - **Dead battery (`0%`):** Vibes sets `intensity = 0`, increments `controlEpoch`, cancels active programs, Auto-Edge loops, and tip bursts, calls `clearStimulus` with `reason: "battery_dead"`, and emits a single `notifyBanner`: `"<Device name> ran out of battery."`
 - **TTL heartbeat refresh:** Pulse expires stimuli after `ttlMinutes` (default `240` phone minutes). When a device stays running with `batterySim: false` (or with long remaining battery) and fewer than 30 minutes remain before its pushed `stimulusExpiresAtTs`, Vibes re-sends `setStimulus` on Hook B tick or `app:open` so Pulse never silently drops an active toy.
 - **Phone clock on/off mode conversion:** Vibes stores `clockMode: "phone" | "real"` and `lastClockTs: number | null`. When `clockMode` switches between `"phone"` and `"real"` (detected on tick or `app:open`), Vibes captures `oldNowTs` (`lastClockTs`) and `newNowTs` on the new clock, converts every active target timestamp (`stepEndsAtTs`, `tipBurstEndsAtTs`, `autoEdge.pausedUntilTs`, `commandStopAtTs`, `warmingGelUntilTs`, `stimulusExpiresAtTs`) by preserving remaining minutes (`newTs = newNowTs + Math.max(0, oldTs - oldNowTs)`), and sets `lastClockTs = newNowTs`.
-- **Backward clock jump (`effectiveDelta < 0`):** zero negative battery drain or recharge runs. Vibes resets `stepEndsAtTs`, `tipBurstEndsAtTs` (restoring `restoreIntensity` and `restorePattern`), `autoEdge.pausedUntilTs`, `commandStopAtTs`, and `warmingGelUntilTs` whenever a timestamp sits more than 120 minutes ahead of the new `nowTs`.
+- **Backward clock jump (`effectiveDelta < 0`):** zero negative battery drain or recharge runs. Vibes moves `stepEndsAtTs`, `tipBurstEndsAtTs`, `autoEdge.pausedUntilTs`, `commandStopAtTs`, and `warmingGelUntilTs` back by the same minutes, so the time that is left does not change (1.5.2). Before 1.5.2, a jump of more than 120 minutes cleared them, and a program then had no end.
+- **First phone time (1.5.2):** while `lastClockTs` is `null` in phone mode, Vibes sends `naiphone:clock:getState` in `refreshHostContext`. Before the first tick counts, Vibes converts every timestamp from real time to the phone clock.
 - **Large forward jump (`effectiveDelta >= 120`):** Vibes stops all running devices, increments `controlEpoch`, clears active Pulse stimuli (`reason: "time_skip"`), cancels active programs, Auto-Edge pauses, and tip bursts, expires `warmingGelUntilTs` and `commandStopAtTs`, caps battery drain at `0%` (or recharges unequipped toys to `100%`), and refreshes `outOfRange`. Pulse's matching large-skip rule (`docs/pulse-spec.md` sections 4.3 and 10.1) clears non-persistent active stimuli before ticking, so hours of stimulation never accumulate regardless of which script receives `naiphone:clock:tick` first.
 
 ### 4.5 Wireless range (optional)
@@ -217,7 +218,7 @@ Built-in programs (players can also create custom step lists):
 
 Closed-loop auto-modes:
 
-- **Auto-Edge (requires Pulse):** disabled in the UI with `"Requires Pulse"` when `pulseConnected === false`. Configured via `pauseMode` (`"turns"` or `"minutes"`, default `"turns"`), `pauseValue` (`1` to `3` turns or `2` to `15` phone minutes, default `2`), `resumeIntensity` (default `65`, clamped to `powerMax` and **Public Stealth**), and `resumePattern` (`"wave"`, `"escalate"`, or `"pulse"`, default `"escalate"`). Starts at `resumeIntensity` and `resumePattern` with `edgingCap: true`. When Pulse emits `naiphone:intimacy:event` with `kind: "edge_reached"`, Vibes increments `edgesHit`. While `edgesHit < targetEdges`, Vibes triggers an automatic `tease_cut` to `0` (does **not** set `lastManualStopEpoch`) and waits until `pausedTurnsLeft <= 0` or `nowTs >= pausedUntilTs`, then resumes at `resumeIntensity` and `resumePattern` with `edgingCap: true`. On the final edge (`edgesHit >= targetEdges`): if `finishAfterTarget === false`, Vibes triggers the `tease_cut` to `0` and sets `autoEdge.enabled = false` without resuming. If `finishAfterTarget === true`, Vibes **skips the final cut**, sets `edgingCap = false`, re-sends `setStimulus`, and sets `autoEdge.enabled = false` so the wearer can peak.
+- **Auto-Edge (requires Pulse):** disabled in the UI with `"Requires Pulse"` when `pulseConnected === false`. Configured via `pauseMode` (`"turns"` or `"minutes"`, default `"turns"`), `pauseValue` (`1` to `3` turns or `2` to `15` phone minutes, default `2`), `resumeIntensity` (default `65`, clamped to `powerMax` and **Public Stealth**), and `resumePattern` (`"wave"`, `"escalate"`, or `"pulse"`, default `"escalate"`). Starts at `resumeIntensity` and `resumePattern` with `edgingCap: true`. When Pulse emits `naiphone:intimacy:event` with `kind: "edge_reached"`, Vibes increments `edgesHit`. While `edgesHit < targetEdges`, Vibes triggers an automatic `tease_cut` to `0` (does **not** set `lastManualStopEpoch`) and waits until `pausedTurnsLeft <= 0` or `nowTs >= pausedUntilTs`, then resumes at `resumeIntensity` and `resumePattern` with `edgingCap: true`. On the final edge (`edgesHit >= targetEdges`): if `finishAfterTarget === false`, Vibes triggers the `tease_cut` to `0` and sets `autoEdge.enabled = false` without resuming. If `finishAfterTarget === true`, Vibes **skips the final cut**, sets `edgingCap = false`, re-sends `setStimulus`, and sets `autoEdge.enabled = false` so the wearer can peak. 1.6.0: `autoEdge.edgeCapBefore` keeps the Edge Cap from before Auto-Edge, and `endAutoEdge` restores it at each other end (toggle, stop, tease cut, final cut, climax).
 - **Public Stealth:** reads the wearer's current `audibleRisk` and automatically lowers `intensity` to the highest value that stays below `"audible"` for the current Hook D place and Dressr coverage.
 - **Streamr Tip-Vibe:** drives short vibration bursts for viewer tips or goal hits (section 9.3).
 
@@ -267,7 +268,7 @@ Any two paired adult devices worn by different adult characters can pair with `s
   - `transfer`: `"mirror"`
   - `strength`: configurable (`0.5` to `1.5`, default `1.0`)
   - `feel`: `"phantom_touch"`
-  - `scope`: `"genitals_only"` (default) or `"custom"` with `scopeZones` matching the paired zones
+  - `scope`: always `"genitals_only"` (1.6.0: `"custom"` is gone, because Vibes never sent `scopeZones`)
   - `anatomyMap`: `"converted"` (default, editable)
   - `climaxMode`: `"edge_only"` (default) or `"can_climax"`
   - `knowsSource`: `true`
@@ -410,6 +411,7 @@ If Vibes runs on an older host without API `1.13`, Vibes continues running witho
 - **No Hook A writes for concealed toys:** both Dressr and Core replace an empty `v5Tags` with the item name, which causes generated Camera and Messenger images to draw hidden vibrators over clothing. Concealed archetypes (`egg`, `panty`, `wearable_dual`, `ring`, `nipple`, `twin_sync`) therefore never call `addItem` and stay strictly in Vibes context and Pulse `setStimulus.label` (while still reading Hook A coverage, underwear, and chastity state).
 - **Optional outfit/lock sync (`hookAEnabled: true`):** available only for intentionally exposed or lockable toys (`wand`, `chastity_vibe`, or an explicitly exposed `plug`). The UI warns that enabling Hook A sync adds the item's `v5Tags` (or item name) to outfits and images. Equipping sends `naiphone:outfit:addItem` (`action: "wear"`, `slot: "accessory"`, `tier: "intimate"`, Dressr 1.4.0 multi-accessory support).
 - **Core `narrative_sync` fallback and removal:** whenever `addItem` replies `ok: true` — **including when `fallback: true`** (Core placed the item on its own `narrative_sync` layer because no closet app answered) — Vibes sets `inOutfitApp: true` (and `outfitFallback: fallback === true`). On unequip, Vibes **always** sends `removeItem` (`removeOutfitItem`) so the piece clears from Dressr **or** Core's `narrative_sync` layer. Only when `addItem` returns `ok: false` or `blockedBy` does Vibes set `inOutfitApp: false` and show a one-line notice.
+- **Changes to a worn toy (1.5.3):** `outfitItemName` holds the name that the outfit has for the toy. When Save or Load changes the name, the keyholder or `hookAEnabled` of a worn toy, `refreshWornOutfitItem` removes the item with the old values and adds it with the new values.
 - **Lockable devices:** `plug` and `chastity_vibe` can pass `lock: true` with `keyholderId: lockedById`. Unlock-and-remove uses `removeItem` with `byCharacterId: lockedById` via Core. Unlock-only sends `naiphone:outfit:lockItem` (`locked: false`, `byCharacterId`) directly to Dressr (because Core does not relay `lockItem`).
 - **Underwear fit (`panty`):** Vibes reads `queryCoverage` and `naiphone:outfit:coverageUpdated` (ignoring `isBaseline: true`). It warns when `underlayers.bottom` is `"missing"` or `"exempt"` (ignoring `"locked"` and `"unknown"`). If `settings.pantyAutoUnequip` is `true`, stripping underwear mid-scene unequips and stops the `panty` device automatically. Otherwise Vibes warns only.
 
@@ -485,7 +487,7 @@ Rules for `naiphone:vibes:command`:
 
 The guide for players, with all fields and values, is `apps/vibes/Vibes-Lorebook-Data-Format.md`. Change both files together.
 
-Matches NAIPhone's standard `## APP IGNORE` INI-style lorebook format (`docs/naiphone-lorebook-data.md`). Records match by `lorebook_id` first and fall back to case-insensitive name, using `__PROTAGONIST__` for the player persona so exports move cleanly between stories. Lorebook Save/Load arrives in Vibes `1.1.0` (Phase 3) and stays manual (matching Pulse `1.1.0`).
+Matches NAIPhone's standard `## APP IGNORE` INI-style lorebook format (`docs/naiphone-lorebook-data.md`). Records match by `lorebook_id` first and fall back to case-insensitive name, using `__PROTAGONIST__` for the player persona so exports move cleanly between stories. 1.5.1: toys and custom programs match by `device_id` / `program_id` first, then by name and wearer, then by name. One section of an entry never writes over the record of another section. A worn toy whose wearer or zone changes on Load comes off and needs a new Equip with its consent step. 1.6.0: `[SETTINGS]` also has `story_context`, `chat_context`, `chat_status_bar_button` and `integrations` (a list, or `none`). Load changes the app switches with `setIntegration`, as the Settings screen does. Lorebook Save/Load arrives in Vibes `1.1.0` (Phase 3) and stays manual (matching Pulse `1.1.0`).
 
 ## 11. Generic host dependency (API 1.13)
 
@@ -504,15 +506,23 @@ Vibes requires zero new main-script changes beyond the generic Host API `1.13` i
   - Only the holder of the remote changes a toy. While `controllerId` is a contact or `stream`, the card controls are disabled, a line names the holder, and **Take remote** comes first. A `null` holder is free: the first control action sets `controllerId` to the player (`pickUpFreeRemote`), so Stop All and Disconnect lock no card.
   - A worn toy with `paired: false` shows as a short card with **Link to app**, in the Remote and in the Quick Remote.
   - With more than one worn toy, a card shows the slider and presets only, and **More** (`dev_card_more`, per toy) shows the patterns and actions. Cards are grouped by wearer, the player first.
+  - 1.6.0: a card says why the toy cannot run (`The battery is empty.`, or `apartText` for Bluetooth out of range), and shows **Charge** at 15% or less. A change by hand that Stealth lowers gives a notice, and the badge shows the limit (`Stealth: 44% at most`). **Stop All** is gray while `nothingToStop`.
+  - 1.6.0: `handleClockTick` draws an open Remote, Toys or Modes screen again when the phone time moved, with `renderAppIfIdle`.
   - **? Help** (`remote_help`) explains the presets, patterns, Zap, Tease Cut, Edge Cap, Stealth, Noise and Take remote.
   - A manual preset or slider change during a program sets a notice that the program stopped. Tease Cut names a stopped program or Auto-Edge.
-- **In-chat Quick Remote Modal:** opened by tapping the optional `📳` Messenger status bar button when set to **Quick modal**. Shows multi-wearer switcher tabs in group chats and Location Chat, an empty state with **"+ Equip / Pair toy for <Name>"** when no toy is worn, compact controls (presets, patterns, **Zap**, **Tease Cut**, **Edge Cap**, per-device **Disconnect**, and global **Stop All**), chips that put a toy of the chosen wearer or of the player on the wearer (1.2.0, with the usual consent check), a **Mute Vibes for this chat** toggle, and **Open full Vibes app ›**. 1.5.0: each wearer tab shows the highest intensity of that person's toys (or `off`), a large group uses the people picker (below), and the labels are **Auto-send**, **Pause Vibes here** and **Message for the chat**. 1.4.1: the waiting roleplay message has one part per toy for intensity and pattern, which describes the end state from the intensity before the first change.
+- **In-chat Quick Remote Modal:** opened by tapping the optional `📳` Messenger status bar button when set to **Quick modal**. Shows multi-wearer switcher tabs in group chats and Location Chat, an empty state with **"+ Equip / Pair toy for <Name>"** when no toy is worn, compact controls (presets, patterns, **Zap**, **Tease Cut**, **Edge Cap**, per-device **Disconnect**, and global **Stop All**), chips that put a toy of the chosen wearer or of the player on the wearer (1.2.0, with the usual consent check), a **Mute Vibes for this chat** toggle, and **Open full Vibes app ›**. 1.5.0: each wearer tab shows the highest intensity of that person's toys (or `off`), a large group uses the people picker (below), and the labels are **Auto-send**, **Pause Vibes here** and **Message for the chat**. 1.4.1: the waiting roleplay message has one part per toy for intensity and pattern, which describes the end state from the intensity before the first change. 1.6.0: the message waits for its chat (`waitingModalRp` per thread) when the player opens the app or another chat. `restoreModalRp` drops it with a notice when a toy in it changed since (`toySig`). Close by the app, Send and Discard clear it.
 - **Toys** (tab id `devices`; called Devices & Pairing before 1.5.0): add, edit, delete, pair/unpair, equip/unequip, charge, or swap devices. Shows quick-add chips from `## vibes:owns`. **New Device** offers the toys of the chosen wearer and the toys of the player (1.2.0): toys by owner (a worn toy names its wearer, a locked worn toy is no option), and `owns` types with no toy yet. Edit archetype, zone, wearer, controller mode, `knowsController`, `controllerAiOverride`, `powerMax`, `noiseProfile`, `batteryDrainPerHour`, `connectionMode` (`wifi` / `bluetooth`), `syncWithDeviceId` / `syncMode` (`mirror` / `haptic_link`), `hookAEnabled` (exposed/lockable toys only, warns that it adds tags/name to outfits and images), `pushThroughRefractory`, `chastityLockModifier` (1.4.1: shown and saved only for `plug` and `chastity_vibe`, as are the keyholder choices), **Warming gel** timer toggle (default `60` phone minutes, editable `15` to `120`), and lockable keyholder. 1.4.1: the form marks the Devices tab and has **‹ Back**. The remote list shows the player, the wearer, the current holder, Stream and Nobody, and **Someone else ▸** opens the full list. The labels use plain words, without internal names such as Hook A or `orgasm_lock`. 1.5.0:
   - A new toy gets the short name of its type (`TOY_SHORT_NAME`), with a number when another toy has that name. The name follows a type change while the field still shows the given name. A new toy never takes the name of another toy.
   - **Stream tips** shows as a holder only while `integrations.streamr` is on (or the toy already has it).
   - **People picker:** with more than 6 people (3 for the remote holder), a list of people shows the chosen and likely people (at most 5) and **All N ▸**, which opens a scroll list in name order (`picker_toggle`, per list key). This list form is used for the wearer, the remote holder, the keyholder, the Profiles contacts and the Quick Remote tabs.
-- **Profiles:** view and edit per-contact `profiles[contactId].overrides` (`owns`, `style`, `wearAttitude`, `publicPlay`, `reaction`, `limits`, `note`), and view `risk_thrill` conflict warnings. 1.4.1: unsaved changes stay in memory per contact (`profileDrafts`) when the player opens another contact or tab, marked with •, until **Save profile** or **Discard changes**. 1.5.0: the **Default** button names the value it gives (lorebook, else the built-in default), and the field headings use plain words.
-- **Modes:** pick or edit step programs (`Slow Warmup`, `Edge & Drop`, `Public Tease`, `Merciless`, or custom, with `repeat` toggle), configure **Auto-Edge** (`pauseMode`, `pauseValue`, `resumeIntensity`, `resumePattern`, `targetEdges`, `finishAfterTarget` — shows `"Requires Pulse"` when Pulse is absent), toggle **Public Stealth**, and see **Streamr Tip-Vibe** superchat `tipTiers` (`minCredits` thresholds, edited only in the `[TIP_TIERS]` data block) and edit the separate `goalBurst` config. 1.4.1: the stream tip section is closed until the player opens it, a toy has `controllerId === "stream"`, or the goal burst editor is open. `finishAfterTarget` and `pauseMode` are two-choice rows. **Load from Lorebook** asks before it writes the data.
+  - 1.5.3: the host writes `initialValue` back into numbers and checkboxes at each redraw. So `keepOpenForms` stores the drafts of an open form at the start of each action, and background code redraws with `renderAppIfIdle`, which skips an open toy form and the open editors in Modes.
+  - 1.6.0: `alignRows` gives each row `justifyContent: "flex-start"`, and `txt` has no margin, because NovelAI spreads rows and adds margins to texts.
+  - 1.6.0: a tab change parks a changed toy form (`toyFormParked`), and **Continue** (`dev_continue`) on the Toys tab opens it again. **‹ Back** and **Cancel** (`dropForm: true`), Save, a new form and a persona switch drop it.
+  - 1.6.0: a quick-add chip shows only while its owner has no toy of that type. `hiddenContactsNote` gives the number of contacts without an adult age, with no names.
+  - 1.5.3: a delete or load question closes at every other action and at `app:open`. A notice from a tap is cleared at `app:open`. A notice that the player did not see yet (`keepNotice`) stays until one draw while Vibes is on the screen.
+  - 1.5.3: a deleted keyholder opens the lock, and a deleted toy leaves no sync partner, stimulus or modifier.
+- **Profiles:** view and edit per-contact `profiles[contactId].overrides` (`owns`, `style`, `wearAttitude`, `publicPlay`, `reaction`, `limits`, `note`), and view `risk_thrill` conflict warnings. 1.4.1: unsaved changes stay in memory per contact (`profileDrafts`) when the player opens another contact or tab, marked with •, until **Save profile** or **Discard changes**. 1.5.0: the **Default** button names the value it gives (lorebook, else the built-in default), and the field headings use plain words. 1.6.0: lines show the lorebook limits and note, a save says which text does not fit (6 limits, 120 characters), and Enter saves (`submitActionId`).
+- **Modes:** 1.5.2: only worn, linked toys can be chosen, and the holder rule of the Remote cards applies (`heldBySomeoneElse`), except for Stop and Disable Auto-Edge. Delete of a program stops the toys that run it, and a change starts it again from step 1. Pick or edit step programs (`Slow Warmup`, `Edge & Drop`, `Public Tease`, `Merciless`, or custom, with `repeat` toggle), configure **Auto-Edge** (`pauseMode`, `pauseValue`, `resumeIntensity`, `resumePattern`, `targetEdges`, `finishAfterTarget` — shows `"Requires Pulse"` when Pulse is absent), toggle **Public Stealth**, and see **Streamr Tip-Vibe** superchat `tipTiers` (`minCredits` thresholds, edited only in the `[TIP_TIERS]` data block) and edit the separate `goalBurst` config. 1.4.1: the stream tip section is closed until the player opens it, a toy has `controllerId === "stream"`, or the goal burst editor is open. `finishAfterTarget` and `pauseMode` are two-choice rows. **Load from Lorebook** asks before it writes the data.
 - **Settings:**
   - **Contact consent check:** on / off (default `on`).
   - **Battery simulation:** on / off (default `on`).
@@ -522,7 +532,7 @@ Vibes requires zero new main-script changes beyond the generic Host API `1.13` i
   - **Auto-unequip `panty` when underwear removed:** on / off (default `off`, warn-only).
   - **Messenger status bar button:** `Off` / `Quick modal` / `Open Vibes` (default `Off`, matching Pulse).
   - **Integration switches:** Pulse, Dressr, Mapr, Streamr (all default `on`).
-  - **Story / chat context switches** (default `on`) and a collapsible **Preview context** debug panel.
+  - **Story / chat context switches** (default `on`) and a collapsible **Preview context** panel. 1.6.0: `contextPreview` shows one text for each story and chat section, and the true reason when it is empty.
   - **Lorebook Save/Load** (`<<<VIBES_DATA>>>`).
 
 ## 13. Storage shape and `<<<VIBES_DATA>>>` example
@@ -598,8 +608,6 @@ Vibes requires zero new main-script changes beyond the generic Host API `1.13` i
           syncConfig: {
             pairId: string,
             strength: number,                  // 0.5 to 1.5
-            scope: "genitals_only" | "custom",
-            scopeZones?: string[],
             anatomyMap: "vague" | "converted" | "actual",
             climaxMode: "edge_only" | "can_climax"
           } | null,
@@ -639,7 +647,8 @@ Vibes requires zero new main-script changes beyond the generic Host API `1.13` i
             resumePattern: "wave" | "escalate" | "pulse",
             pausedUntilTs: number | null,
             pausedTurnsLeft: number,
-            finishAfterTarget: boolean
+            finishAfterTarget: boolean,
+            edgeCapBefore?: boolean | null       // 1.6.0
           } | null,
           publicStealth: boolean,
           pendingZap: boolean,
@@ -681,6 +690,10 @@ overstim_hold_mode: gentle_hold
 controller_ai_mode: manual
 allow_external_commands: true
 panty_auto_unequip: false
+story_context: true
+chat_context: true
+chat_status_bar_button: modal
+integrations: pulse, dressr, mapr, streamr
 
 [PROFILE: Mira]
 lorebook_id: char_mira
@@ -722,7 +735,6 @@ connection_mode: wifi
 sync_mode: haptic_link
 sync_with: Rose Mini Egg
 sync_strength: 1.0
-sync_scope: genitals_only
 sync_anatomy_map: converted
 sync_climax_mode: edge_only
 note: linked haptic ring
