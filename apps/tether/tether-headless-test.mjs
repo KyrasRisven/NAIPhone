@@ -1,4 +1,4 @@
-// Headless test suite for Tether 1.1.1 (apps/tether/NAIPhone-ExtApp-Tether.naiscript)
+// Headless test suite for Tether 1.2.0 (apps/tether/NAIPhone-ExtApp-Tether.naiscript)
 // Run with: node apps/tether/tether-headless-test.mjs
 
 import fs from "fs";
@@ -470,7 +470,7 @@ async function test(name, fn) {
   console.log(`  PASS: ${name}`);
 }
 
-console.log("Running Tether 1.1.1 headless test suite...");
+console.log("Running Tether 1.2.0 headless test suite...");
 
 // ----------------------------------------------------------------------------
 // 1.1 Adult gate, multi-partner safety, deleted contacts & persona switch
