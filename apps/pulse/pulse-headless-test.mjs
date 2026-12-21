@@ -756,7 +756,7 @@ test("4. Dual-control sexting passage, persona update, and API 1.13 thread-scope
     assert.equal(dynSlot.chatPlacement, "reply_note");
     assert.equal(staticSlot.threadSections[0].threadId, tid);
     assert.equal(staticSlot.header, "## Intimate Profile");
-    assert.match(staticSlot.threadSections[0].body, /never override consent/);
+    assert.match(staticSlot.threadSections[0].body, /Physical arousal colors reactions only\. Characters stay themselves/);
     assert.match(staticSlot.threadSections[0].body, /### Mira\nIn intimate moments, Mira /);
     assert.match(staticSlot.threadSections[0].body, /Over text, flirting makes Mira flustered and hesitant\./);
     assert.doesNotMatch(staticSlot.threadSections[0].body, /Dynamic:|Tendencies:|Familiarity:|sexting:/);
@@ -2493,7 +2493,7 @@ test("40. The places decide between apart and in person", async () => {
     assert.match(bodyOf(h, DM), /^### Alex \(in person\)[\s\S]*Stimulus: remote egg[\s\S]*others only notice outward signs/);
     assert.doesNotMatch(bodyOf(h, DM), /Urge:/, "player dynamic block omits internal urge");
     assert.equal(h.host.contextSlots.chat_dynamic.header, "## Intimate Scene State");
-    assert.match(staticOf(h, DM), /never override consent/, "the agency rule goes in without a profile");
+    assert.match(staticOf(h, DM), /Physical arousal colors reactions only\. Characters stay themselves/, "the agency rule goes in without a profile");
     assert.equal(bodyOf(h, threadIdFor(ME, "char_nyx", false)), "", "another room");
     assert.equal(bodyOf(h, "grp_adults"), "", "a text group");
     assert.match(sectionOf(h, ME), /Alex \(story scene\)[\s\S]*Stimulus: remote egg/);

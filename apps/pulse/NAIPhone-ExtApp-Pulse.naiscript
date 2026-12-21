@@ -209,7 +209,7 @@ const PRESET_NUDGES: { id: string; label: string; text: string }[] = [
   { id: "afterglow", label: "Afterglow", text: "shift gently into warm, close afterglow and slowing breath" }
 ];
 
-const AGENCY_RULE = "Arousal and composure color physical reactions and urges only; they never override consent, boundaries, or free will. Characters stay themselves and may tease, pause, deflect, or refuse.";
+const AGENCY_RULE = "Physical arousal colors reactions only. Characters stay themselves and may tease, pause, deflect, or push back.";
 
 // ============================================================================
 // PART 1: External App Client SDK & Virtual UI Helpers
@@ -3728,7 +3728,6 @@ function buildStaticBlockForContact(state: PulseState, personaId: string, contac
     if (v === "crude") lines.push("Intimate wording: blunt and explicit.");
     else if (v === "sensual") lines.push("Intimate wording: warm and sensual.");
   }
-  lines.push(AGENCY_RULE);
   return lines.join("\n");
 }
 
@@ -3929,12 +3928,13 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
       if (own) dynamics.push(_personaChastityNote ? `${own}\nDevice: ${_personaChastityNote}.` : own);
     }
     // Without a profile block, the agency rule still goes in.
-    return { status: "full", staticBody: statics.join("\n\n") || AGENCY_RULE, dynamicBody: dynamics.join("\n\n") };
+    const staticBody = statics.length ? `${statics.join("\n\n")}\n\n${AGENCY_RULE}` : AGENCY_RULE;
+    return { status: "full", staticBody, dynamicBody: dynamics.join("\n\n") };
   }
 
   if (state.settings.staticProfileTiming === "always") {
     const statics = activeIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode === "sexting"));
-    return { status: "ambient", staticBody: statics.join("\n\n"), dynamicBody: "" };
+    return { status: "ambient", staticBody: statics.length ? `${statics.join("\n\n")}\n\n${AGENCY_RULE}` : "", dynamicBody: "" };
   }
 
   // Brief ambient whisper (tail only, no static block).
@@ -3970,7 +3970,7 @@ function buildStimulusStorySections(state: PulseState, personaId: string, storyB
     if (id === personaId && pData.scenes.story?.personaAbsent) continue;
     const sc = { ...sceneForStimulus(state, personaId, "story", [id], nowTs), nudge: "" };
     sc.byParticipant = { ...sc.byParticipant };
-    const profile = id === personaId ? AGENCY_RULE : buildStaticBlockForContact(state, personaId, id, false);
+    const profile = id === personaId ? AGENCY_RULE : `${buildStaticBlockForContact(state, personaId, id, false)}\n\n${AGENCY_RULE}`;
     out.push({ characterId: id, body: `${profile}\n\n${buildDynamicBlockForEntity(state, personaId, id, sc, nowTs, id !== personaId)}` });
   }
   return out;
