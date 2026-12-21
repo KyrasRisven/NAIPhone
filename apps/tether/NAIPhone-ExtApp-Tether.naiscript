@@ -9916,9 +9916,8 @@ function buildSettingsScreen(): ExtUiNode[] {
         {
           kind: "row",
           style: { flexWrap: "wrap", gap: "4px" },
-          content: (["pulse", "dressr", "mapr", "vibes", "teasr"] as const).map(name => btn(
-            // 1.1.1: "not found" for an app that never answered in this session. One app has no
-            // message of its own, so Tether cannot tell, and it shows no mark for that app.
+          content: (["pulse", "dressr", "mapr", "vibes"] as const).map(name => btn(
+            // 1.1.1: "not found" for an app that never answered in this session.
             `${s.integrations[name] ? "☑" : "☐"} ${cap(name)}${integrationSeen(name) === false ? " (not found)" : ""}`,
             "set:integration",
             { name },
