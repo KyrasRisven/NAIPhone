@@ -1112,9 +1112,11 @@ await test("1.9c Distant keyholder remote note, knowsKeyholder:false, Lock reset
   await h.eval(`pushContext()`);
   const miraTid = threadIdFor("__PROTAGONIST__", "char_mira", false);
   const miraSection = h.host.contextSlots.tether_live.threadSections.find(s => s.threadId === miraTid);
+  assert.equal(h.host.contextSlots.tether_live.header, "## Active Restraints (True Right Now)");
   assert.ok(miraSection && miraSection.body.includes("remote"), "distant keyholder gets remote note");
   assert.ok(miraSection.body.includes("Mira holds the key to:"), "remote keyholder note names keyholder");
   assert.ok(miraSection.body.includes("Mira holds the key in secret") && !miraSection.body.includes("You hold"), "knowsKeyholder:false names secret holder");
+  assert.ok(!miraSection.body.includes(".."), "no double period in remote note");
   assert.ok(!h.host.contextSlots.tether_live.body.includes("Mira's purse"), "keyLocation hidden when knowsKeyholder:false");
 
   // Normal unlock keeps keyholderId (Section 4.5)
@@ -1267,7 +1269,7 @@ await test("1.1 Vibes: synergy line & stopVibesOnReleaseAll", async () => {
     devices: [{ deviceId: "d1", wearerId: "char_mira", name: "remote egg", intensity: 60 }]
   });
   await h.eval(`pushContext()`);
-  assert.ok(h.host.contextSlots.tether_live.body.includes("Synergy:"), "Vibes synergy line emitted when bound");
+  assert.ok(h.host.contextSlots.tether_live.body.includes("Device:"), "Vibes synergy line emitted when bound");
   assert.ok(h.host.contextSlots.tether_live.body.includes("remote egg"));
 
   h.eval(`state.settings.stopVibesOnReleaseAll = true`);
@@ -1479,7 +1481,7 @@ await test("1.0 call: the player in gear, with and without the keyholder", async
   await k.connect();
   await wear(k, "__PROTAGONIST__", { archetype: "gag", gagStyle: "ball", lockMode: "keyholder", keyholderId: "char_mira" });
   await callHook(k, "live");
-  assert.ok(callBody(k).indexOf("remote") >= 0 && callBody(k).indexOf("remote") < callBody(k).indexOf("[ On the call: Alex"), callBody(k));
+  assert.ok(callBody(k).indexOf("remote") >= 0 && callBody(k).indexOf("remote") < callBody(k).indexOf("On the call: Alex"), callBody(k));
   assert.ok(!/does not know why/.test(callBody(k)));
 });
 
@@ -1913,6 +1915,8 @@ await test("plan 1.8 hidden gear: contacts in the same place read the hidden phr
   await h.eval("pushContext()");
   assert.ok(tsec(h, threadIdFor(P, "char_nora", false)).includes("hidden under clothes; others do not know unless told"));
   assert.ok(!tsec(h, MIRA_TID).includes("hidden under clothes"), "the keyholder knows");
+  assert.ok(!tsec(h, MIRA_TID).includes("Reply constraint:"), "player in chat does not get Reply constraint");
+  assert.ok(!tsec(h, MIRA_TID).includes("free hands"), "collar does not forbid free hands");
 });
 
 await test("plan 1.8 phone phrases: dictation, short texts, in person, and enforcePhoneCue off", async () => {
@@ -1982,7 +1986,7 @@ await test("plan 1.8 host with API 1.12: no error, status line and Copy restrain
   assert.ok(txt.includes("Host API 1.12 detected"));
   assert.ok(txt.includes("Copy restraint note"));
   await h.eval("pushContext()");
-  assert.ok(ctxOf(h).body.includes("Restraints: Mira"), "the story gets the body");
+  assert.ok(ctxOf(h).body.includes("### Mira (worn right now)"), "the story gets the body");
 });
 
 await test("plan 1.10 Pulse-muted chat gets the standalone block with Style, Limits and Note", async () => {
@@ -1993,10 +1997,10 @@ await test("plan 1.10 Pulse-muted chat gets the standalone block with Style, Lim
   await equip(h, "char_mira", { archetype: "wrist_cuffs" });
   await h.eval("pushContext()");
   const b = tsec(h, MIRA_TID);
-  assert.match(b, /Style: shy wearing/);
+  assert.match(b, /Reactions: shy about wearing restraints/);
   assert.match(b, /Limits: pain/);
   assert.match(b, /Note: likes silk/);
-  assert.ok(!/Style:/.test(ctxOf(h).sections[0].body), "Pulse mode elsewhere: no Style line");
+  assert.ok(!/Reactions:/.test(ctxOf(h).sections[0].body), "Pulse mode elsewhere: no Reactions line");
 });
 
 // ---- Plan 1.9: held Tier 1 action, Tier 2 timing, undo ----

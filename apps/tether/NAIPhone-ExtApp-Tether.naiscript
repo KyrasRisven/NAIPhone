@@ -5303,15 +5303,15 @@ function buildCallVoiceNote(p: TetherPersonaState, contactId: string, knows: boo
   const name = getCharacterName(contactId);
   const why = knows ? "" : ` ${name} does not know why.`;
   return ws.speechState === "slurred"
-    ? `[ On the call: ${me}'s words are slurred.${why} ${name} understands only part of what ${me} says. ]`
-    : `[ On the call: ${me} makes only muffled sounds.${why} The lines of ${me} are what ${me} tried to say. ${name} does not understand the words. ]`;
+    ? `On the call: ${me}'s words are slurred.${why} ${name} understands only part of what ${me} says.`
+    : `On the call: ${me} makes only muffled sounds.${why} ${me}'s messages show what ${me} tried to say, though ${name} cannot make out the words.`;
 }
 
 function buildWearerContextBody(
   p: TetherPersonaState,
   wearerId: string,
   includePhoneCue: boolean,
-  opts?: { inPerson?: boolean; channel?: TetherChannel; callState?: "ringing" | "live"; viewerIsKeyholder?: boolean; secretKeyholderId?: string | null; forceStandalone?: boolean }
+  opts?: { inPerson?: boolean; channel?: TetherChannel; callState?: "ringing" | "live"; viewerIsKeyholder?: boolean; secretKeyholderId?: string | null; forceStandalone?: boolean; isChat?: boolean }
 ): string {
   const worn = getEquippedRestraints(p, wearerId);
   const ws = deriveWearerState(p, wearerId);
@@ -5320,13 +5320,16 @@ function buildWearerContextBody(
   const inPerson = !onCall && (opts ? opts.inPerson !== false : true);
   const texting = !onCall && !inPerson;
   const viewerIsKh = opts ? opts.viewerIsKeyholder === true : false;
+  const isPlayerInChat = wearerId === activePersonaId && opts?.isChat === true;
   const usePulseMode = pulseConnected && state.settings.integrations.pulse && !(opts && opts.forceStandalone);
   const lines: string[] = [];
 
   // Silent rule with one-turn release cue exception
   if (worn.length === 0) {
     if (ws.pendingCue) {
-      return `[ Restraints: ${name} (released) ]\nEvent: ${ws.pendingCue}\nReply constraint: ${name} is aware they were just released from those bonds and are now free (do not force a specific mood or aftercare).`;
+      return isPlayerInChat
+        ? `### ${name} (just released)\nEvent: ${ws.pendingCue}`
+        : `### ${name} (just released)\nEvent: ${ws.pendingCue}\nReply constraint: ${name} is aware they were just released from those bonds and are now free (do not force a specific mood or aftercare).`;
     }
     return "";
   }
@@ -5336,12 +5339,18 @@ function buildWearerContextBody(
   let lockedSince: number | null = null;
   const keyLocations: string[] = [];
   let secretHeld = false;
+  const lockModeLabels: Record<string, string> = {
+    keyholder: "locked by keyholder",
+    timed: "time-locked",
+    timed_keyholder: "time-locked by keyholder",
+    remote_smart: "remote-locked"
+  };
   for (let i = 0; i < worn.length; i++) {
     const r = worn[i];
     const parts: string[] = [r.name, r.tightness];
-    if (r.effectiveConcealed && inPerson && !viewerIsKh) {
-      parts.push("(hidden under clothes; others do not know unless told)");
-    }
+    const hiddenTag = r.effectiveConcealed && inPerson && !viewerIsKh
+      ? " (hidden under clothes; others do not know unless told)"
+      : "";
     if (r.lockMode !== "none") {
       if (r.timerReady) {
         parts.push("timer ready (needs keyholder)");
@@ -5349,7 +5358,7 @@ function buildWearerContextBody(
         const rem = Math.max(0, r.unlockAtTs - nowTs);
         parts.push(`locked, ${formatDuration(rem)} left`);
       } else {
-        parts.push(`locked (${r.lockMode.replace(/_/g, " ")})`);
+        parts.push(lockModeLabels[r.lockMode] || `locked (${r.lockMode.replace(/_/g, " ")})`);
       }
       if (r.lockedSinceTs !== null && (lockedSince === null || r.lockedSinceTs < lockedSince)) {
         lockedSince = r.lockedSinceTs;
@@ -5362,9 +5371,9 @@ function buildWearerContextBody(
         secretHeld = true;
       }
     }
-    gearSummaries.push(parts.join(", "));
+    gearSummaries.push(`${parts.join(", ")}${hiddenTag}`);
   }
-  lines.push(`[ Restraints: ${name} (worn right now) ]`);
+  lines.push(`### ${name} (worn right now)`);
   lines.push(`Gear: ${gearSummaries.join("; ")}.`);
 
   const lockParts: string[] = [];
@@ -5376,7 +5385,7 @@ function buildWearerContextBody(
   }
   if (secretHeld && opts && opts.secretKeyholderId) {
     const khName = getCharacterName(opts.secretKeyholderId);
-    lockParts.push(`${khName} holds the key in secret; the wearer does not know.`);
+    lockParts.push(`${khName} holds the key in secret; the wearer does not know`);
   }
   if (lockParts.length > 0) {
     lines.push(`Lock: ${lockParts.join(", ")}.`);
@@ -5390,7 +5399,7 @@ function buildWearerContextBody(
       const a = p.restraints[c.fromRestraintId];
       const b = p.restraints[c.toRestraintId];
       if (!a || !b) continue;
-      connTexts.push(`${a.name} <-> ${b.name} (${c.linkType}, ${c.slack})`);
+      connTexts.push(`${a.name} linked to ${b.name} (${c.linkType}, ${c.slack === "none" ? "rigid" : `${c.slack} slack`})`);
     }
     if (connTexts.length > 0) {
       lines.push(`Connections: ${connTexts.join("; ")}.`);
@@ -5413,7 +5422,7 @@ function buildWearerContextBody(
   const venuePrivacy = getCharacterPrivacy(wearerId);
   if (venuePrivacy === "semi_private" || venuePrivacy === "public") {
     const anyExposed = worn.some(r => !r.effectiveConcealed);
-    cues.push(anyExposed ? "exposed in public" : "hidden under clothes in public");
+    cues.push(anyExposed ? "exposed in public" : "in public with gear hidden under clothes");
   }
   if (cues.length > 0) {
     lines.push(`State: ${cues.join("; ")}.`);
@@ -5421,19 +5430,34 @@ function buildWearerContextBody(
 
   const vibesLine = getVibesSynergyLine(p, wearerId);
   if (vibesLine) {
-    lines.push(`Synergy: ${vibesLine}.`);
+    lines.push(`Device: ${vibesLine}.`);
   }
 
   const prof = getEffectiveProfile(wearerId);
-  if (!usePulseMode) {
+  if (!usePulseMode && !isPlayerInChat) {
+    const attitudeMap: Record<string, string> = {
+      enjoys: "enjoys wearing restraints",
+      shy: "shy about wearing restraints",
+      reluctant: "reluctant to wear restraints"
+    };
+    const reactionMap: Record<string, string> = {
+      quiet: "mostly quiet reactions",
+      flustered: "easily flustered",
+      composed: "tries to stay composed",
+      vocal: "vocal reactions"
+    };
+    const publicPlayMap: Record<string, string> = {
+      thrill: "gets a thrill from wearing them in public",
+      cautious: "cautious about wearing them in public",
+      avoids: "avoids wearing them in public"
+    };
     const styleParts: string[] = [];
-    if (prof.wearAttitude && prof.wearAttitude !== "neutral") styleParts.push(`${prof.wearAttitude} wearing`);
-    if (prof.reaction) styleParts.push(`${prof.reaction} reactions`);
-    let styleText = styleParts.join(", ");
+    if (prof.wearAttitude && prof.wearAttitude !== "neutral") styleParts.push(attitudeMap[prof.wearAttitude] || prof.wearAttitude);
+    if (prof.reaction) styleParts.push(reactionMap[prof.reaction] || prof.reaction);
     if (venuePrivacy === "semi_private" || venuePrivacy === "public") {
-      styleText = styleText ? `${styleText} (public play: ${prof.publicPlay})` : `public play: ${prof.publicPlay}`;
+      styleParts.push(publicPlayMap[prof.publicPlay] || prof.publicPlay);
     }
-    if (styleText) lines.push(`Style: ${styleText}.`);
+    if (styleParts.length) lines.push(`Reactions: ${styleParts.join(", ")}.`);
   }
   if (prof.safeword || prof.safeSignal) {
     if (ws.speechState !== "clear") {
@@ -5455,23 +5479,37 @@ function buildWearerContextBody(
   if (displayLimits.length > 0) {
     lines.push(`Limits: ${displayLimits.join(", ")}.`);
   }
-  if (!usePulseMode && prof.note) {
+  if (!usePulseMode && !isPlayerInChat && prof.note) {
     lines.push(`Note: ${prof.note}`);
   }
   if (ws.pendingCue) {
     lines.push(`Event: ${ws.pendingCue}`);
   }
-  let constraint = `Reply constraint: ${name}'s reply MUST match these active physical restraints right now; never claim free hands${onCall ? " or" : ", normal typing, or"} unrestricted movement.`;
-  if (includePhoneCue && texting) {
-    if (ws.phoneAccess === "impossible" && ws.speechState === "clear") {
-      constraint += " Write as a voice-dictated message (no thumbs or normal typing).";
-    } else if (ws.phoneAccess === "impossible" && ws.speechState !== "clear") {
-      constraint += ` Because ${name} is also gagged and cannot dictate clearly, reply ONLY with a very short, garbled text full of clumsy typos.`;
-    } else if (ws.phoneAccess === "clumsy") {
-      constraint += " Show slow, clumsy typing with occasional typos.";
+  if (!isPlayerInChat) {
+    const forbid: string[] = [];
+    if (ws.handsState !== "free") forbid.push("free hands");
+    if (!onCall && includePhoneCue && ws.phoneAccess !== "free") forbid.push("normal typing");
+    if (ws.mobility !== "free" || ws.handsState !== "free") forbid.push("unrestricted movement");
+    if (ws.sightState !== "clear") forbid.push("unobstructed sight");
+    if (forbid.length > 0 || (includePhoneCue && texting && ws.phoneAccess !== "free")) {
+      const forbidText = forbid.length <= 2
+        ? forbid.join(" or ")
+        : `${forbid.slice(0, -1).join(", ")}, or ${forbid[forbid.length - 1]}`;
+      let constraint = forbid.length > 0
+        ? `Reply constraint: ${name}'s reply MUST match these active physical restraints right now; never claim ${forbidText}.`
+        : `Reply constraint: ${name}'s reply MUST match these active physical restraints right now.`;
+      if (includePhoneCue && texting) {
+        if (ws.phoneAccess === "impossible" && ws.speechState === "clear") {
+          constraint += " Write as a voice-dictated message (no thumbs or normal typing).";
+        } else if (ws.phoneAccess === "impossible" && ws.speechState !== "clear") {
+          constraint += ` Because ${name} is also gagged and cannot dictate clearly, reply ONLY with a very short, garbled text full of clumsy typos.`;
+        } else if (ws.phoneAccess === "clumsy") {
+          constraint += " Show slow, clumsy typing with occasional typos.";
+        }
+      }
+      lines.push(constraint);
     }
   }
-  lines.push(constraint);
   return lines.join("\n");
 }
 
@@ -5486,16 +5524,20 @@ function buildRemoteKeyholderNote(p: TetherPersonaState, wearerId: string, keyho
   });
   const khName = getCharacterName(keyholderId);
   const secret = worn.some(r => !r.knowsKeyholder);
-  return `[ Restraints: ${getCharacterName(wearerId)} (remote keyholder) ]\n${khName} holds the key to: ${items.join(", ")}.${secret ? ` ${khName} holds the key in secret; the wearer does not know.` : ""}`;
+  return `### ${getCharacterName(wearerId)} (remote keyholder)\n${khName} holds the key to: ${items.join(", ")}.${secret ? ` ${khName} holds the key in secret; the wearer does not know.` : ""}`;
 }
 
-function isContactKeyholderForPersona(p: TetherPersonaState, contactId: string): boolean {
-  const worn = getEquippedRestraints(p, activePersonaId);
+function isContactKeyholderForWearer(p: TetherPersonaState, wearerId: string, contactId: string): boolean {
+  const worn = getEquippedRestraints(p, wearerId);
   for (let i = 0; i < worn.length; i++) {
     const r = worn[i];
     if (r.lockMode !== "none" && r.keyholderId === contactId) return true;
   }
   return false;
+}
+
+function isContactKeyholderForPersona(p: TetherPersonaState, contactId: string): boolean {
+  return isContactKeyholderForWearer(p, activePersonaId, contactId);
 }
 
 function buildContextMessage(): {
@@ -5515,7 +5557,7 @@ function buildContextMessage(): {
     slot: CONTEXT_SLOT,
     target: "both" as const,
     chatPlacement: "reply_note" as const,
-    header: "[ Tether — Active Restraints (true right now; overrides earlier messages) ]",
+    header: "## Active Restraints (True Right Now)",
     body: "",
     sharedBody: "",
     sections: [] as { characterId: string; body: string }[],
@@ -5604,31 +5646,32 @@ function buildContextMessage(): {
           }
         } else {
           const otherMembers = cand.memberIds.filter(m => m !== activePersonaId && m !== PROTAGONIST_ID && m !== SYSTEM_ID);
-          const khMember = otherMembers.find(m => isContactKeyholderForPersona(p, m));
+          const khMember = otherMembers.find(m => isContactKeyholderForWearer(p, wid, m));
           const b = buildWearerContextBody(p, wid, state.settings.enforcePhoneCue, {
             inPerson: cand.inPerson,
             channel: cand.channel,
             callState: ringingThreads[cand.tid] ? "ringing" : "live",
             viewerIsKeyholder: !!khMember,
             secretKeyholderId: khMember || null,
-            forceStandalone: pulseMutedThreads[cand.tid] === true
+            forceStandalone: pulseMutedThreads[cand.tid] === true,
+            isChat: true
           });
           if (b) tBodies.push(b);
         }
       }
       if (tBodies.length > 0) {
-        threadSections.push({ threadId: cand.tid, body: tBodies.join("\n") });
+        threadSections.push({ threadId: cand.tid, body: tBodies.join("\n\n") });
       }
     }
   }
 
-  const combinedBody = sections.map(s => s.body).join("\n");
+  const combinedBody = sections.map(s => s.body).join("\n\n");
   const enabled = sections.length > 0 || threadSections.length > 0;
   return {
     slot: CONTEXT_SLOT,
     target: "both",
     chatPlacement: "reply_note",
-    header: "[ Tether — Active Restraints (true right now; overrides earlier messages) ]",
+    header: "## Active Restraints (True Right Now)",
     body: combinedBody,
     sharedBody: "", // Always empty on API 1.13 to prevent double injection
     sections,
