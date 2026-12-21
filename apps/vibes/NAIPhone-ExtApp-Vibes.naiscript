@@ -32,7 +32,7 @@ const MAX_APPLIED_CHAT = 40;
 const MAX_EQUIPPED_PER_WEARER = 3;
 const MAX_SEEN_TIP_KEYS = 20;
 const MAX_PENDING_PULSE_EVENTS = 40;
-const AGENCY_RULE = "Physical sensation and distraction never override consent, limits, or free will.";
+const AGENCY_RULE = "Physical sensation colors reactions only. Characters stay themselves and may tease, pause, deflect, or push back.";
 // 1.5.0: the text says where the sheet is, because the lock screen has no button that opens it.
 const LOCK_HELP_TEXT = "Vibes needs an adult player character. Open the phone Settings › You › Character sheet. Set an age of 18 or more, or tick 'Treat as adult'. Save, then tap Re-check.";
 
@@ -2691,20 +2691,30 @@ async function handleClockTick(data: any): Promise<void> {
 // ============================================================================
 
 function buildPulseStimulusLabel(d: VibesDevice): string {
-  const archLabel = d.archetype.replace(/_/g, " ");
+  const archNames: Record<string, string> = {
+    egg: "egg vibrator",
+    panty: "panty vibrator",
+    wearable_dual: "dual vibrator",
+    plug: "vibrating plug",
+    ring: "vibrating ring",
+    nipple: "nipple vibrators",
+    chastity_vibe: "chastity vibrator",
+    wand: "handheld wand",
+    twin_sync: "synced twin vibrator"
+  };
+  const archLabel = archNames[d.archetype] || d.archetype.replace(/_/g, " ");
   let level = "light";
-  if (d.intensity >= 90) level = "full-power";
-  else if (d.intensity >= 75) level = "heavy";
-  else if (d.intensity >= 55) level = "strong";
-  else if (d.intensity >= 30) level = "gentle";
+  if (d.intensity >= 85) level = "intense";
+  else if (d.intensity >= 60) level = "strong";
+  else if (d.intensity >= 30) level = "moderate";
   const ctrlPart = !d.controllerId
     ? ""
     : d.knowsController
-    ? (d.controllerId === d.wearerId ? ", solo" : d.controllerId === "stream" ? ", stream controlled" : `, controlled by ${getContactName(d.controllerId)}`)
+    ? (d.controllerId === d.wearerId ? ", self-controlled" : d.controllerId === "stream" ? ", stream controlled" : `, controlled by ${getContactName(d.controllerId)}`)
     : ", unknown controller";
-  const noisePart = d.audibleRisk === "silent" ? "" : `, ${d.audibleRisk} buzz`;
-  const capPart = d.edgingCap ? ", edge cap" : "";
-  return `remote ${archLabel} ${d.pattern} ${level}${ctrlPart}${noisePart}${capPart}`.replace(/[0-9]+/g, "").replace(/\s+/g, " ").trim().slice(0, 110);
+  const noisePart = d.audibleRisk === "silent" ? "" : d.audibleRisk === "quiet" ? ", faint buzz up close" : ", audible buzz";
+  const capPart = d.edgingCap ? ", stops short of climax" : "";
+  return `remote ${archLabel}, ${d.pattern}, ${level}${ctrlPart}${noisePart}${capPart}`.replace(/\s+/g, " ").trim().slice(0, 110);
 }
 
 function estimateStimulusTtl(d: VibesDevice): number {
@@ -4103,72 +4113,129 @@ async function loadVibesDataFromLorebook(): Promise<void> {
 function formatIntensityPhrase(intensity: number, pattern: VibesPattern): string {
   if (intensity <= 0) return "off";
   let band = "light";
-  if (intensity >= 90) band = "relentless full-power";
-  else if (intensity >= 75) band = "heavy intense";
-  else if (intensity >= 55) band = "strong insistent";
-  else if (intensity >= 30) band = "steady gentle";
-  return pattern === "steady" ? `${band.replace("steady ", "")} steady buzz` : `${band} ${pattern}`;
+  if (intensity >= 90) band = "full-power";
+  else if (intensity >= 75) band = "heavy";
+  else if (intensity >= 55) band = "strong";
+  else if (intensity >= 30) band = "gentle";
+  const patternPhrases: Record<VibesPattern, string> = {
+    steady: "steady buzz",
+    pulse: "pulsing vibration",
+    wave: "rolling wave vibration",
+    random: "unpredictable vibration",
+    escalate: "building vibration",
+    burst: "rhythmic bursts"
+  };
+  return `${band} ${patternPhrases[pattern] || `${pattern} vibration`}`;
 }
 
-function buildStandaloneWearerBlock(p: VibesPersonaState, d: VibesDevice): string {
+function formatAudibleNote(audibleRisk: VibesAudibleRisk, channel: VibesChannel): string {
+  if (channel === "in_person") {
+    if (audibleRisk === "audible") return "audible buzz nearby";
+    if (audibleRisk === "quiet") return "faint buzz only noticeable up close";
+    return "";
+  }
+  if (channel === "call" && audibleRisk === "audible") return "audible buzz over the call";
+  return "";
+}
+
+function buildStandaloneWearerBlock(
+  p: VibesPersonaState,
+  d: VibesDevice,
+  opts: { isPlayerInChat?: boolean; isGroup?: boolean; channel?: VibesChannel } = {}
+): string {
   const wearerName = getContactName(d.wearerId);
   const def = ARCHETYPE_MAP[d.archetype] || ARCHETYPE_DEFS[0];
+  const channel = opts.channel || "in_person";
+  const capText = d.edgingCap ? ", stops short of climax" : "";
+  const audible = formatAudibleNote(d.audibleRisk, channel);
+
+  if (opts.isPlayerInChat) {
+    if (d.intensity <= 0) return "";
+    const audibleClause = audible ? ` or ${audible === "audible buzz nearby" ? "an" : "a"} ${audible}` : "";
+    const lines: string[] = [
+      `### ${wearerName}`,
+      `${wearerName} is wearing a hidden ${d.name} (${formatIntensityPhrase(d.intensity, d.pattern)}${capText}; others only notice outward signs${audibleClause} unless told).`
+    ];
+    if (ensureSession(p, d.deviceId).pendingZap) {
+      lines.push("Event: just hit with a sudden sharp zap.");
+    }
+    return lines.join("\n");
+  }
+
   const lowBatt = state.settings.batterySim && d.battery <= 15 ? " (battery blinking low)" : "";
   const ctrlText = !d.controllerId
     ? "No active controller."
     : d.knowsController
     ? (d.controllerId === d.wearerId ? "Self-controlled." : `Controlled by ${d.controllerId === "stream" ? "live stream" : getContactName(d.controllerId)}.`)
     : "Controlled by an unknown controller.";
+  const groupNote = opts.isGroup && d.archetype !== "wand"
+    ? " Others in the group only notice outward signs or audible buzz unless they control it."
+    : "";
   const lines: string[] = [];
-  lines.push(`[ Remote device: ${wearerName} (worn) ]`);
-  lines.push(`Device: ${d.name} (${def.hiddenDesc}${lowBatt}). ${ctrlText}`);
+  lines.push(`### ${wearerName}`);
+  lines.push(`Wearing: ${d.name} (${def.hiddenDesc}${lowBatt}). ${ctrlText}${groupNote}`);
   if (d.intensity <= 0) {
-    lines.push("Setting: currently off.");
+    lines.push("Setting: off.");
   } else {
-    const capText = d.edgingCap ? ", edge cap on" : "";
-    const noiseText = d.audibleRisk === "silent" ? "silent" : `${d.audibleRisk} buzz`;
-    lines.push(`Setting: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText} (${noiseText}).`);
+    lines.push(`Setting: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText}${audible ? ` (${audible})` : ""}.`);
   }
   const ov = getEffectiveProfile(d.wearerId);
+  const attitudeMap: Record<string, string> = {
+    enjoys: "enjoys wearing it",
+    neutral: "neutral about wearing it",
+    shy: "shy about wearing it",
+    reluctant: "reluctant to wear it"
+  };
+  const reactionMap: Record<string, string> = {
+    quiet: "mostly quiet reactions",
+    flustered: "easily flustered",
+    composed: "tries to stay composed",
+    vocal: "vocal reactions"
+  };
+  const publicPlayMap: Record<string, string> = {
+    thrill: "gets a thrill from wearing it in public",
+    cautious: "cautious about wearing it in public",
+    avoids: "avoids wearing it in public"
+  };
   const styleParts: string[] = [];
-  if (ov.wearAttitude) styleParts.push(`${ov.wearAttitude} wearing`);
-  if (ov.reaction) styleParts.push(`${ov.reaction} reactions`);
-  if (ov.publicPlay) styleParts.push(`public play: ${ov.publicPlay}`);
+  if (ov.wearAttitude) styleParts.push(attitudeMap[ov.wearAttitude] || ov.wearAttitude);
+  if (ov.reaction) styleParts.push(reactionMap[ov.reaction] || ov.reaction);
+  if (ov.publicPlay) styleParts.push(publicPlayMap[ov.publicPlay] || ov.publicPlay);
   if (ov.note) styleParts.push(ov.note);
-  if (styleParts.length) lines.push(`Style: ${styleParts.join(", ")}.`);
+  if (styleParts.length) lines.push(`Reactions: ${styleParts.join(", ")}.`);
   if (Array.isArray(ov.limits) && ov.limits.length) {
     lines.push(`Limits: ${ov.limits.join(", ")}.`);
   }
   if (ensureSession(p, d.deviceId).pendingZap) {
     lines.push("Event: just hit with a sudden sharp zap.");
   }
-  lines.push(`Note: ${AGENCY_RULE}`);
   return lines.join("\n");
 }
 
-function buildEquippedOffNote(d: VibesDevice): string {
+function buildEquippedOffNote(d: VibesDevice, isGroup = false): string {
   const wearerName = getContactName(d.wearerId);
-  const batt = state.settings.batterySim && d.battery <= 15 ? "low" : "normal";
-  return `${wearerName} is wearing a paired ${d.name} (currently off, battery ${batt}).`;
+  const lowBatt = state.settings.batterySim && d.battery <= 15 ? ", low battery" : "";
+  const hiddenNote = isGroup && d.archetype !== "wand" ? " Hidden under clothing; others do not know unless told." : "";
+  return `${wearerName} is wearing a ${d.name} (currently off${lowBatt}).${hiddenNote}`;
 }
 
 function buildContactControllerNote(d: VibesDevice, channel: VibesChannel): string {
   const controllerName = d.controllerId ? getContactName(d.controllerId) : "The controller";
   const wearerName = getContactName(d.wearerId);
+  const secretPart = !d.knowsController ? ` (${wearerName} does not know who controls it)` : "";
+  const verb = !d.knowsController ? "secretly controls" : "controls";
   if (d.intensity <= 0) {
-    return `[ Remote control: ${controllerName} controls ${wearerName}'s ${d.name}. Current setting: currently off. ]`;
+    return `${controllerName} ${verb} ${wearerName}'s ${d.name}${secretPart} (currently off).`;
   }
-  const capText = d.edgingCap ? ", edge cap on" : "";
-  // 1.4.0: a phone microphone hears only an audible device.
-  const audiblePart = channel === "in_person" && d.audibleRisk !== "silent" ? ` (${d.audibleRisk} buzz nearby)`
-    : channel === "call" && d.audibleRisk === "audible" ? " (audible buzz over the call)" : "";
-  return `[ Remote control: ${controllerName} controls ${wearerName}'s ${d.name}. Current setting: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText}${audiblePart}. ]`;
+  const capText = d.edgingCap ? ", stops short of climax" : "";
+  const audible = formatAudibleNote(d.audibleRisk, channel);
+  return `${controllerName} ${verb} ${wearerName}'s ${d.name}${secretPart}: ${formatIntensityPhrase(d.intensity, d.pattern)}${capText}${audible ? ` (${audible})` : ""}.`;
 }
 
 // 1.4.0: the contact hears the player's toy over the phone, but does not learn what it is.
 function buildCallBuzzNote(d: VibesDevice, contactId: string): string {
   if (d.intensity <= 0 || d.audibleRisk !== "audible") return "";
-  return `[ On the call: a low buzz is audible on ${getContactName(d.wearerId)}'s end. ${getContactName(contactId)} does not know what it is. ]`;
+  return `On the call: a low buzz is audible on ${getContactName(d.wearerId)}'s end (${getContactName(contactId)} does not know what it is).`;
 }
 
 // Are the other members of this chat in the player's place? The places from Mapr decide. If Vibes does
@@ -4198,7 +4265,7 @@ function buildContextPayload(): {
   const equipped: VibesDevice[] = [];
   for (const k of Object.keys(p.devices)) {
     const d = p.devices[k];
-    if (d.equipped && d.paired && isDeviceEligible(d)) equipped.push(d);
+    if (d.equipped && d.paired && !d.outOfRange && isDeviceEligible(d)) equipped.push(d);
   }
   if (!equipped.length) {
     return { enabled: false, sections: [], threadSections: [], body: "" };
@@ -4206,9 +4273,12 @@ function buildContextPayload(): {
 
   const usingPulse = pulseConnected && state.settings.integrations.pulse;
   const sectionsMap: Record<string, string[]> = {};
-  const addSection = (cid: string, text: string) => {
+  const sectionHasStandalone: Record<string, boolean> = {};
+  const addSection = (cid: string, text: string, standalone = false) => {
+    if (!text) return;
     if (!sectionsMap[cid]) sectionsMap[cid] = [];
     sectionsMap[cid].push(text);
+    if (standalone) sectionHasStandalone[cid] = true;
   };
   for (let i = 0; i < equipped.length; i++) {
     const d = equipped[i];
@@ -4219,13 +4289,15 @@ function buildContextPayload(): {
       if (contactHolds) addSection(d.controllerId!, buildContactControllerNote(d, "in_person"));
       if (d.intensity === 0) addSection(d.wearerId, buildEquippedOffNote(d));
     } else {
-      addSection(d.wearerId, buildStandaloneWearerBlock(p, d));
+      addSection(d.wearerId, buildStandaloneWearerBlock(p, d), true);
       if (contactHolds) addSection(d.controllerId!, buildContactControllerNote(d, "in_person"));
     }
   }
   const sections = Object.keys(sectionsMap).map(cid => ({
     characterId: cid,
-    body: sectionsMap[cid].join("\n\n")
+    body: sectionHasStandalone[cid]
+      ? `${sectionsMap[cid].join("\n\n")}\n\n${AGENCY_RULE}`
+      : sectionsMap[cid].join("\n\n")
   }));
 
   const threadSections: { threadId: string; body: string }[] = [];
@@ -4241,7 +4313,9 @@ function buildContextPayload(): {
 
       const isLocChat = c.lorebookId === LOCATION_CHAT_ID;
       const channel: VibesChannel = isLocChat ? "in_person" : (channelByThread[tid] || "text");
+      const together = isLocChat || isPlayerWithMembers(tid, members);
       let buzzNoted = false;
+      let hasStandalone = false;
       const pulseMutedHere = usingPulse && pulseMutedThreads.indexOf(tid) >= 0;
       const blocks: string[] = [];
       const coveredByController: Record<string, boolean> = {};
@@ -4252,30 +4326,44 @@ function buildContextPayload(): {
         if (!wearerIn && !ctrlIn) continue;
         // 1.2.1: a contact who is apart does not know about the player's toy, on or off, unless the
         // contact controls it. Pulse has the same rule for a running toy.
-        if (d.wearerId === activePersonaId && !ctrlIn && !isLocChat && !isPlayerWithMembers(tid, members)) {
+        if (d.wearerId === activePersonaId && !ctrlIn && !together) {
           // Vibes writes this line also with Pulse, which has none.
           const buzz = channel === "call" && !buzzNoted ? buildCallBuzzNote(d, c.lorebookId) : "";
           if (buzz) { blocks.push(buzz); buzzNoted = true; }
           continue;
         }
+        // Do not leak a hidden, turned-off player toy to non-controlling NPCs even when together.
+        if (d.wearerId === activePersonaId && !ctrlIn && d.intensity === 0) continue;
         if (usingPulse && !pulseMutedHere) {
+          const pulseCoversRunning = d.intensity > 0 && wearerIn && (d.wearerId !== activePersonaId || together);
           if (ctrlIn && d.controllerId !== activePersonaId) {
-            blocks.push(buildContactControllerNote(d, channel));
+            if (!pulseCoversRunning) blocks.push(buildContactControllerNote(d, channel));
             coveredByController[d.deviceId] = true;
           }
-          if (wearerIn && d.intensity === 0 && !coveredByController[d.deviceId]) {
-            blocks.push(buildEquippedOffNote(d));
+          if (wearerIn && d.intensity === 0 && !coveredByController[d.deviceId] && d.wearerId !== activePersonaId) {
+            blocks.push(buildEquippedOffNote(d, !!c.isGroup));
           }
         } else {
-          if (wearerIn) blocks.push(buildStandaloneWearerBlock(p, d));
+          if (wearerIn) {
+            const wb = buildStandaloneWearerBlock(p, d, {
+              isPlayerInChat: d.wearerId === activePersonaId,
+              isGroup: !!c.isGroup,
+              channel
+            });
+            if (wb) {
+              blocks.push(wb);
+              if (d.wearerId !== activePersonaId) hasStandalone = true;
+            }
+          }
           if (ctrlIn && d.controllerId !== activePersonaId) {
             blocks.push(buildContactControllerNote(d, channel));
           }
         }
         if (channel === "call" && d.wearerId !== activePersonaId && wearerIn && d.intensity > 0) {
-          blocks.push(`On the call, ${getContactName(d.wearerId)} can hide it only as well as the voice allows.`);
+          blocks.push(`On the call: ${getContactName(d.wearerId)} can hide the vibration from ${d.name} only as well as ${getContactName(d.wearerId)}'s voice allows.`);
         }
       }
+      if (hasStandalone) blocks.push(AGENCY_RULE);
       if (blocks.length) {
         threadSections.push({ threadId: tid, body: blocks.join("\n\n") });
       }
@@ -4289,7 +4377,7 @@ function buildContextPayload(): {
           ? buildContactControllerNote(d, "in_person")
           : buildEquippedOffNote(d))
         .join("\n\n")
-    : equipped.map(d => buildStandaloneWearerBlock(p, d)).join("\n\n");
+    : `${equipped.map(d => buildStandaloneWearerBlock(p, d)).join("\n\n")}\n\n${AGENCY_RULE}`;
   const enabled = (state.settings.storyContext && sections.length > 0) || (state.settings.chatContext && threadSections.length > 0);
   return { enabled, sections, threadSections, body: flatBody };
 }
@@ -4572,7 +4660,7 @@ function buildContextMessage() {
     slot: CONTEXT_SLOT,
     target,
     chatPlacement: "reply_note" as const,
-    header: "[ Vibes ]",
+    header: "## Active Devices",
     body: payload.body,
     sharedBody: "",
     sections: state.settings.storyContext ? payload.sections : [],

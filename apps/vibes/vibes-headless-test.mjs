@@ -1444,25 +1444,26 @@ await test("36. The player's toy, on or off: hidden from contacts who are apart,
   const place = (locationId, areaName = "Room") => ({ source: "provider", locationId, locationName: locationId, areaName, placeCategory: "home", isPublic: false });
   const ready = h => h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
   const body = (h, tid) => (h.getCtx()?.threadSections || []).find(s => s.threadId === tid)?.body || "";
-  const note = "Alex is wearing a paired My Egg (currently off";
 
+  // Off, uncontrolled player toy never leaks to non-controlling NPCs (apart OR in the same room).
   for (const pulse of [true, false]) {
     const h = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
     await h.boot();
     await h.open();
     if (pulse) await ready(h);
     await h.addToy("My Egg", ME);
+    assert.equal(h.getCtx().header, "## Active Devices");
     assert.equal(body(h, TID), "", "apart");
     assert.equal(body(h, "grp_adults"), "", "a text group");
     assert.ok(h.getCtx().sections.some(s => s.characterId === ME), "the story keeps it");
 
-    // The same house, but another room. Then the same room.
+    // Same house, different room, then same room.
     h.hostState.locations.char_mira = place("home", "Kitchen");
     await h.deliver("mapr", { type: "naiphone:location:invalidated" });
     assert.equal(body(h, TID), "", "another room");
     h.hostState.locations.char_mira = place("home");
     await h.deliver("mapr", { type: "naiphone:location:invalidated" });
-    assert.ok(body(h, TID).includes(pulse ? note : "My Egg"), "the same room");
+    assert.equal(body(h, TID), "", "off uncontrolled player toy stays hidden in the same room");
   }
 
   // A running toy, when Vibes describes it: without Pulse, and in a chat that is muted in Pulse.
@@ -1478,23 +1479,39 @@ await test("36. The player's toy, on or off: hidden from contacts who are apart,
     assert.equal(body(r, TID), "", "running, apart");
     r.hostState.locations.char_mira = place("home");
     await r.deliver("mapr", { type: "naiphone:location:invalidated" });
-    assert.ok(body(r, TID).includes("My Egg"), "running, the same room");
+    assert.ok(body(r, TID).includes("Alex is wearing a hidden My Egg") && body(r, TID).includes("others only notice outward signs"), "running, outward-only in the same room");
+    assert.ok(!body(r, TID).includes("Reactions:") && !body(r, TID).includes("Limits:"), "player private reactions/limits stay hidden");
   }
+
+  // Standalone, controller apart.
   const rc = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
   await rc.boot();
   await rc.open();
   await rc.addToy("My Egg", ME, {}, 65, "char_mira");
-  assert.ok(body(rc, TID).includes("Mira controls Alex's My Egg.") && !body(rc, TID).includes("You control"), "running, the controller is apart");
+  assert.ok(body(rc, TID).includes("Mira controls Alex's My Egg:") && !body(rc, TID).includes("You control"), "running, the controller is apart");
 
-  // Mira controls the toy, and she is apart.
+  // Pulse-connected, Mira controls Alex's toy:
+  // - OFF toy emits controller note without redundant "Current setting:"
+  // - RUNNING toy in the same room does NOT duplicate Pulse's Stimulus line
   const c = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("office") } });
   await c.boot();
   await c.open();
   await ready(c);
-  await c.addToy("My Egg", ME, {}, 0, "char_mira");
-  assert.ok(body(c, TID).includes("Mira controls Alex's My Egg. Current setting: currently off.") && !body(c, TID).includes("You control"));
+  const cId = await c.addToy("My Egg", ME, {}, 0, "char_mira");
+  assert.ok(body(c, TID).includes("Mira controls Alex's My Egg (currently off).") && !body(c, TID).includes("Current setting:") && !body(c, TID).includes("You control"));
+  c.hostState.locations.char_mira = place("home");
+  await c.deliver("mapr", { type: "naiphone:location:invalidated" });
+  await c.action("dev_preset", { deviceId: cId, value: 65 });
+  assert.equal(body(c, TID), "", "Pulse covers running controlled toy when together");
+  const stim = c.hostState.broadcasts.find(m => m.type === "naiphone:intimacy:setStimulus");
+  assert.ok(stim && stim.label.includes("egg vibrator"), "Pulse stimulus label uses plain archetype name");
 
-  // Places are unknown: the last message decides. The toy of Mira herself always shows.
+  // Edge cap wording uses plain English in stimulus labels.
+  await c.action("dev_edge", { deviceId: cId });
+  const stimEdge = c.hostState.broadcasts.filter(m => m.type === "naiphone:intimacy:setStimulus").pop();
+  assert.ok(stimEdge && stimEdge.label.includes("stops short of climax") && !stimEdge.label.includes("edge cap"), "stimulus label avoids 'edge cap' jargon");
+
+  // Places are unknown: the last message decides. Mira's own OFF toy uses clean wording without "paired" or "battery normal".
   const u = createVibesHarness();
   await u.boot();
   await u.open();
@@ -1502,11 +1519,36 @@ await test("36. The player's toy, on or off: hidden from contacts who are apart,
   await u.addToy("My Egg", ME);
   await u.addToy("Her Egg", "char_mira");
   const say = inPerson => u.passage({ source: "chat", text: "Hello there.", threadId: TID, contactId: "char_mira", memberIds: [ME, "char_mira"], inPerson });
-  assert.ok(!body(u, TID).includes("My Egg") && body(u, TID).includes("Her Egg"));
+  assert.ok(!body(u, TID).includes("My Egg") && body(u, TID).includes("Mira is wearing a Her Egg (currently off)."));
+  assert.ok(!body(u, TID).includes("paired") && !body(u, TID).includes("battery normal"));
   await say(true);
-  assert.ok(body(u, TID).includes(note));
+  assert.ok(!body(u, TID).includes("My Egg"), "uncontrolled off player toy stays hidden even in person");
   await say(false);
   assert.ok(!body(u, TID).includes("My Egg"));
+
+  // Standalone multi-device: natural Reactions grammar, single AGENCY_RULE per thread, and outOfRange filtered out.
+  const multi = createVibesHarness({ locations: { [ME]: place("home"), char_mira: place("home") } });
+  await multi.boot();
+  await multi.open();
+  await multi.action("nav", { screen: "profile" });
+  await multi.action("prof_pick", { contactId: "char_mira" });
+  await multi.action("prof_set", { field: "wearAttitude", value: "neutral" });
+  await multi.action("prof_set", { field: "publicPlay", value: "thrill" });
+  await multi.addToy("Egg A", "char_mira", { dev_noise: "whisper" }, 40);
+  await multi.addToy("Plug B", "char_mira", { dev_arch: "plug", dev_noise: "whisper" }, 40);
+  const mb = body(multi, TID);
+  assert.ok(mb.includes("neutral about wearing it") && mb.includes("cautious about wearing it in public"), mb);
+  assert.ok(!mb.includes("neutral wearing") && !mb.includes("public play:"), mb);
+  const ruleCount = mb.split("Physical sensation colors reactions only.").length - 1;
+  assert.equal(ruleCount, 1, "AGENCY_RULE should appear once per thread, not once per device");
+  const btId = await multi.addToy("BT Toy", "char_mira", { dev_arch: "ring" }, 50, ME);
+  await multi.action("dev_edit", { deviceId: btId });
+  await multi.action("dev_pick_conn", { mode: "bluetooth" });
+  await multi.action("dev_save", {}, { dev_name: "BT Toy", dev_wearer: "char_mira", dev_arch: "ring", dev_noise: "standard", dev_power_max: 100 });
+  multi.hostState.locations.char_mira = place("office");
+  await multi.deliver("mapr", { type: "naiphone:location:invalidated" });
+  assert.equal(multi.dev("BT Toy").outOfRange, true);
+  assert.ok(!body(multi, TID).includes("BT Toy"), "outOfRange device should not appear in context");
 });
 
 await test("37. Advanced stays open, a closed section keeps its values, and no part takes a theme color", async () => {
@@ -1981,7 +2023,7 @@ await test("51. A voice call: what the contact hears, from the remote or without
   const body = (h, tid) => (h.getCtx()?.threadSections || []).find(s => s.threadId === tid)?.body || "";
   const call = (h, channel, extra = {}) => h.deliver("naiphone-core", { type: "naiphone:thread:channelChanged", requestId: "ch1", contactId: "char_mira", threadId: TID, memberIds: ["char_mira", ME], nearbyIds: [], channel, callId: "k1", callState: channel === "call" ? "live" : "ended", ...extra });
   const start = async () => { const h = createVibesHarness({ apiVersion: "1.14" }); await h.boot(); await h.open(); await ready(h); return h; };
-  const buzz = "[ On the call: a low buzz is audible on Alex's end. Mira does not know what it is. ]";
+  const buzz = "On the call: a low buzz is audible on Alex's end (Mira does not know what it is).";
   for (const [level, noise, risk] of [[20, "whisper", "silent"], [40, "standard", "quiet"], [80, "loud", "audible"]]) {
     const h = await start();
     await h.addToy("My Egg", ME, { dev_noise: noise }, level);
@@ -1999,12 +2041,12 @@ await test("51. A voice call: what the contact hears, from the remote or without
   const q = await start();
   await q.addToy("My Egg", ME, { dev_noise: "standard" }, 40, "char_mira");
   await call(q, "call");
-  assert.ok(body(q, TID).includes("Mira controls Alex's My Egg.") && !body(q, TID).includes("You control") && !body(q, TID).includes("buzz nearby") && !body(q, TID).includes("over the call"));
+  assert.ok(body(q, TID).includes("Mira controls Alex's My Egg:") && !body(q, TID).includes("You control") && !body(q, TID).includes("buzz nearby") && !body(q, TID).includes("over the call"));
 
   const w = await start();
   await w.addToy("Her Egg", "char_mira", {}, 60);
   await call(w, "call");
-  assert.ok(body(w, TID).includes("On the call, Mira can hide it only as well as the voice allows."));
+  assert.ok(body(w, TID).includes("On the call: Mira can hide the vibration from Her Egg only as well as Mira's voice allows."));
   assert.ok(w.hostState.broadcasts.some(m => m.type === "naiphone:thread:channelChangedReady" && m.requestId === "ch1"), "the host gets its answer");
   // The command of a spoken line counts. A sound between asterisks does not.
   const say = text => w.passage({ source: "texting", text: "Alex: " + text, threadId: TID, contactId: "char_mira", msgIds: ["s" + text.length], memberIds: [ME, "char_mira"], inPerson: false, channel: "call", callId: "k1", messages: [{ msgId: "s" + text.length, senderId: ME, text }] });
