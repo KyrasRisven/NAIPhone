@@ -3559,12 +3559,19 @@ function handleNarrativePassage(data: any): Promise<void> {
 
 function formatBandLabel(arousal: number): string {
   const b = arousalBand(arousal);
-  if (b === "peak") return "at peak";
-  if (b === "edge") return "on the edge";
+  if (b === "peak") return "at climax";
+  if (b === "edge") return "right on the edge";
   if (b === "high") return "heavily aroused";
-  if (b === "aroused") return "aroused";
-  if (b === "warmed") return "warmed up";
+  if (b === "aroused") return "visibly aroused";
+  if (b === "warmed") return "feeling a growing physical attraction";
   return "calm";
+}
+
+function formatStimulusBand(intensity: number): string {
+  if (intensity >= 85) return "intense";
+  if (intensity >= 60) return "strong";
+  if (intensity >= 30) return "moderate";
+  return "light";
 }
 
 function formatComposureLabel(comp: number): string {
@@ -3574,28 +3581,29 @@ function formatComposureLabel(comp: number): string {
   return "unraveled";
 }
 
-function formatDriveBrakeLine(phy: PulsePhysiology, privacy: string): string {
+function formatDriveBrakeClause(phy: PulsePhysiology, privacy: string): string {
   const brakeLoad = Math.max(phy.focusBrake, phy.riskBrake);
   const reasons = phy.brakeReasons.length ? ` (${phy.brakeReasons.join(", ")})` : "";
   if (phy.justSurged) {
-    return "Drive & brakes: brake just released — built-up tension breaks fast.";
+    return "hesitation just gave way and built-up tension is breaking fast";
   }
   if (phy.overstimulated) {
-    return "Drive & brakes: overstimulated — sensitive and needs gentler pacing.";
+    return "overstimulated and needing gentler pacing";
   }
-  const driveWord = phy.excitation >= 70 ? "strong pull" : phy.excitation >= 40 ? "building pull" : "light pull";
   if (brakeLoad >= 55) {
-    const kind = phy.riskBrake >= phy.focusBrake ? "risk brake" : "focus brake";
-    return `Drive & brakes: ${driveWord}, ${kind} high${reasons} — holds back.`;
+    return phy.riskBrake >= phy.focusBrake
+      ? `strongly held back by privacy or risk${reasons}`
+      : `distracted and holding back${reasons}`;
   }
   if (brakeLoad >= 30) {
-    const kind = phy.riskBrake >= phy.focusBrake ? "risk brake" : "focus brake";
-    return `Drive & brakes: ${driveWord}, mild ${kind}${reasons}.`;
+    return phy.riskBrake >= phy.focusBrake
+      ? `slightly cautious about being noticed${reasons}`
+      : `slightly distracted${reasons}`;
   }
   if (privacy === "private" && phy.excitation >= 40) {
-    return `Drive & brakes: ${driveWord}, brakes clear (private).`;
+    return "relaxed and uninhibited in private";
   }
-  return `Drive & brakes: ${driveWord}.`;
+  return "";
 }
 
 // 1.3.1: over text there is no breath, grip or eye contact to describe, only the words.
@@ -3604,15 +3612,100 @@ function antiClicheLine(vocab: string, voice: string, mode: string): string {
   return `Realism: ${tone}, ${voice} voice; anchor reactions in concrete detail (${mode === "call" ? "breath, pauses, tone, words" : mode === "sexting" ? "word choice, short lines, what they say they do or feel" : "breath, weight, grip, eye contact, pauses"}) and avoid repetitive stock phrases.`;
 }
 
+function joinNaturalList(items: string[]): string {
+  if (items.length <= 1) return items[0] || "";
+  if (items.length === 2) return `${items[0]} and ${items[1]}`;
+  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+}
+
 function buildStaticBlockForContact(state: PulseState, personaId: string, contactId: string, isTexting: boolean): string {
   const prof = getEffectiveProfile(state, contactId, false);
   const pair = ensurePair(state, contactId, personaId);
   const name = getContactName(contactId);
-  const lines: string[] = [`[ Intimate profile: ${name} ]`];
-  const core: string[] = [`Dynamic: ${prof.dynamic}`, `pacing: ${prof.pacing}`, `poise: ${prof.poise}`, `voice: ${prof.voice}`];
-  if (isTexting) core.push(`sexting: ${prof.sexting}`);   // 1.3.0: not on a call. "voice" is there already
-  lines.push(core.join(", ") + ".");
-  lines.push(`Tendencies: drive ${prof.drive}, focus brake ${prof.focusBrakeSens}, risk brake ${prof.riskBrakeSens}${prof.riskThrill ? " (thrill from risk)" : ""}, afterglow ${prof.afterglow}.`);
+  const partnerName = getContactName(personaId);
+  const lines: string[] = [`### ${name}`];
+
+  const dynamicMap: Record<string, string> = {
+    lead: "prefers to take the lead",
+    responsive: "prefers to follow and respond",
+    switch: "switches between leading and following",
+    brat: "acts playful and bratty, pushing back to be handled",
+    shy: "gets shy and hesitant",
+    tease: "likes to tease and draw things out"
+  };
+  const voiceMap: Record<string, string> = {
+    quiet: "stays mostly quiet and restrained",
+    expressive: "is vocal and expressive",
+    talkative: "is talkative and verbal",
+    blunt: "is blunt and direct"
+  };
+  const pacingMap: Record<string, string> = {
+    glacier: "warms up very slowly",
+    slow_burn: "builds arousal slowly",
+    eager: "gets aroused quickly",
+    instant: "arouses almost immediately"
+  };
+  const driveMap: Record<string, string> = {
+    none: "rarely feels physical drive",
+    low: "has a low physical drive",
+    high: "has a strong physical drive",
+    extreme: "has an intense physical drive"
+  };
+  const focusMap: Record<string, string> = {
+    high: "loses focus easily when stressed or distracted",
+    low: "is hard to distract once aroused",
+    immune: "almost never gets distracted once aroused"
+  };
+  const afterglowMap: Record<string, string> = {
+    cuddly: "turns affectionate and cuddly afterward",
+    playful: "turns playful afterward",
+    quiet: "turns quiet and mellow afterward",
+    embarrassed: "gets flustered and shy afterward",
+    hungry: "stays eager for more afterward"
+  };
+
+  const coreClauses: string[] = [dynamicMap[prof.dynamic] || prof.dynamic];
+  if (voiceMap[prof.voice]) coreClauses.push(voiceMap[prof.voice]);
+  if (prof.poise === "low") coreClauses.push("loses composure easily");
+  else if (prof.poise === "high") coreClauses.push("keeps strong composure");
+  if (pacingMap[prof.pacing]) coreClauses.push(pacingMap[prof.pacing]);
+
+  const tendencyClauses: string[] = [];
+  if (driveMap[prof.drive]) tendencyClauses.push(driveMap[prof.drive]);
+  if (focusMap[prof.focusBrakeSens]) tendencyClauses.push(focusMap[prof.focusBrakeSens]);
+  if (prof.riskThrill) {
+    tendencyClauses.push(
+      prof.riskBrakeSens === "high"
+        ? "is cautious about privacy and being noticed yet gets a thrill from the risk"
+        : "gets a thrill from the risk of being caught"
+    );
+  } else if (prof.riskBrakeSens === "high") {
+    tendencyClauses.push("stays cautious about privacy and being noticed");
+  } else if (prof.riskBrakeSens === "low") {
+    tendencyClauses.push("cares little about privacy or risk");
+  } else if (prof.riskBrakeSens === "immune") {
+    tendencyClauses.push("is unfazed by privacy or risk");
+  }
+  if (afterglowMap[prof.afterglow]) tendencyClauses.push(afterglowMap[prof.afterglow]);
+
+  if (coreClauses.length + tendencyClauses.length <= 4) {
+    lines.push(`In intimate moments, ${name} ${joinNaturalList(coreClauses.concat(tendencyClauses))}.`);
+  } else {
+    lines.push(`In intimate moments, ${name} ${joinNaturalList(coreClauses)}.`);
+    if (tendencyClauses.length) lines.push(`${name} ${joinNaturalList(tendencyClauses)}.`);
+  }
+
+  if (isTexting) {
+    const sextingMap: Record<string, string> = {
+      teasing: "Over text, flirting is playful and teasing.",
+      explicit: "Over text, flirting turns direct and explicit.",
+      flustered: `Over text, flirting makes ${name} flustered and hesitant.`,
+      visual: "Over text, flirting leans descriptive and visual.",
+      reluctant: `Over text, ${name} is reluctant to sext and prefers in-person intimacy.`
+    };
+    if (sextingMap[prof.sexting]) lines.push(sextingMap[prof.sexting]);
+  }
+
   if (prof.turnOns.length) lines.push(`Turn-ons: ${prof.turnOns.join(", ")}.`);
   if (prof.erogenous.length) lines.push(`Sensitive zones: ${prof.erogenous.join(", ")}.`);
   if (prof.turnOffs.length) lines.push(`Turn-offs: ${prof.turnOffs.join(", ")}.`);
@@ -3620,9 +3713,21 @@ function buildStaticBlockForContact(state: PulseState, personaId: string, contac
   if (prof.traits.length) lines.push(`Traits: ${prof.traits.map(id => TRAIT_PROMPT_PHRASES[id] || id.replace(/_/g, " ")).join("; ")}.`);
   if (prof.anatomy) lines.push(`Anatomy: ${prof.anatomy}`);
   if (prof.fantasyNote) lines.push(`Note: ${prof.fantasyNote}`);
-  if (pair.familiarity >= 60) lines.push("Familiarity: comfortable, learned rhythm.");
-  else if (pair.familiarity < 20) lines.push("Familiarity: new, cautious novelty.");
-  if (pair.learned.length) lines.push(`Learned: ${pair.learned.slice(-4).join("; ")}.`);
+  if (pair.familiarity >= 60) {
+    lines.push(partnerName && partnerName !== "You"
+      ? `With ${partnerName}: comfortable together, with an easy, learned rhythm.`
+      : "Together: comfortable, with an easy, learned rhythm.");
+  } else if (pair.familiarity < 20) {
+    lines.push(partnerName && partnerName !== "You"
+      ? `With ${partnerName}: still new and cautious together.`
+      : "Together: still new and cautious.");
+  }
+  if (pair.learned.length) lines.push(`Remembers: ${pair.learned.slice(-4).join("; ")}.`);
+  if (state.settings.antiCliche) {
+    const v = prof.vocab && prof.vocab !== "inherit" ? prof.vocab : state.settings.vocab;
+    if (v === "crude") lines.push("Intimate wording: blunt and explicit.");
+    else if (v === "sensual") lines.push("Intimate wording: warm and sensual.");
+  }
   lines.push(AGENCY_RULE);
   return lines.join("\n");
 }
@@ -3636,21 +3741,38 @@ function buildDynamicBlockForEntity(
   includeMarks: boolean
 ): string {
   const phy = ensurePhysiology(state, personaId, entityId);
-  const prof = getEffectiveProfile(state, entityId, entityId === personaId);
   const bp = ensureParticipant(state, personaId, scene, entityId);
   const name = getContactName(entityId);
-  const modeLabel = scene.mode === "call" ? "voice call, apart" : scene.mode === "sexting" ? "sexting, apart" : (scene.mode === "story" ? "story scene" : "in person");
-  const lines: string[] = [`[ Intimate state: ${name} (${modeLabel}) ]`];
-  let mood = `${formatBandLabel(phy.arousal)}, ${formatComposureLabel(phy.composure)}`;
-  if (phy.sensitivity >= 70) mood += ", sensitive";
-  if (phy.stamina < 30) mood += ", tired";
-  if (phy.justPeaked) mood += ", just peaked";
-  if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) mood += ", in afterglow";
-  let stageTxt = scene.stage.replace(/_/g, " ");
-  if (scene.paceLock === "build_slow") stageTxt += " (hold near edge)";
-  lines.push(`Mood: ${mood}. Stage: ${stageTxt}.`);
+  const isPlayerInChat = entityId === personaId && scene.mode !== "story";
+  const modeLabel = scene.mode === "call" ? "voice call, apart" : scene.mode === "sexting" ? "texting, apart" : (scene.mode === "story" ? "story scene" : "in person");
+  const lines: string[] = [`### ${name} (${modeLabel})`];
+
+  const extraFlags: string[] = [];
+  if (phy.sensitivity >= 70) extraFlags.push("sensitive");
+  if (phy.stamina < 30) extraFlags.push("tired");
+  if (phy.justPeaked) extraFlags.push("just peaked");
+  if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) extraFlags.push("in afterglow");
+
+  if (isPlayerInChat) {
+    const outward: string[] = [];
+    if (phy.arousal >= 50) outward.push("flushed");
+    if (phy.composure < 50) outward.push("visibly distracted");
+    else outward.push(formatComposureLabel(phy.composure));
+    if (phy.stamina < 30) outward.push("tired");
+    if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) outward.push("in afterglow");
+    lines.push(`${name} looks ${outward.join(", ")}.`);
+  } else {
+    const arousalPhrase = formatBandLabel(phy.arousal);
+    const compPhrase = formatComposureLabel(phy.composure);
+    const pullClause = formatDriveBrakeClause(phy, bp.privacy);
+    const tail = [compPhrase, ...extraFlags].join(", ");
+    lines.push(`${name} is ${arousalPhrase}, ${tail}${pullClause ? `, and ${pullClause}` : ""}.`);
+  }
+
+  if (scene.paceLock === "build_slow") {
+    lines.push("Pacing: lingers near the edge instead of rushing.");
+  }
   if (scene.nudge && entityId !== personaId) lines.push(`Beat: ${scene.nudge}.`);
-  lines.push(formatDriveBrakeLine(phy, bp.privacy));
   if (scene.mode === "call") {
     // 1.3.0: cues for the words. The player reads the call, so a sound alone tells nothing.
     const cs: string[] = [];
@@ -3665,28 +3787,27 @@ function buildDynamicBlockForEntity(
     else if (bp.selfTouch === "open") sx.push("touching self openly (one-hand typing)");
     if (bp.privacy !== "private") sx.push("discreet screen tension");
     if (phy.composure <= 40) sx.push("shorter texts, hesitations");
-    if (sx.length) lines.push(`Sexting: ${sx.join("; ")}.`);
+    if (sx.length) lines.push(`Over text: ${sx.join("; ")}.`);
   } else {
     if (bp.position) lines.push(`Position: ${bp.position}.`);
     if (bp.displaced.length) lines.push(`Displaced: ${bp.displaced.join("; ")}.`);
     if (bp.selfTouch === "open") lines.push("Self-touch: using own hand openly.");
     else if (bp.selfTouch === "hidden") lines.push("Self-touch: discreetly touching self.");
   }
-  if (bp.selfTouch === "none" && phy.arousal >= 55 && !(entityId === personaId && _personaChastityNote) && _needrCache[entityId]?.soloOutlet !== "never") {
-    lines.push("Urge: tempted to touch self for relief.");
+  if (!isPlayerInChat && bp.selfTouch === "none" && phy.arousal >= 55 && !(entityId === personaId && _personaChastityNote) && _needrCache[entityId]?.soloOutlet !== "never") {
+    lines.push(bp.privacy === "private"
+      ? "Urge: tempted to touch self for relief."
+      : "Urge: restless and shifting, trying not to show it.");
   }
   if (includeMarks && phy.marks.length) {
     lines.push(`Marks: ${phy.marks.map(m => m.text).join("; ")}.`);
-  }
-  if (state.settings.antiCliche && entityId !== personaId) {
-    const v = prof.vocab && prof.vocab !== "inherit" ? prof.vocab : state.settings.vocab;
-    lines.push(antiClicheLine(v, prof.voice, scene.mode));
   }
   if (bp.bodyCues.length) lines.push(`Cues: ${bp.bodyCues.join(", ")}.`);
   // Phase 3: merge active stimuli, external modifier notes, chastity, recent link echo, and off-screen link hits.
   const stimuli = activeStimuli(phy, nowTs);
   if (stimuli.length) {
-    lines.push(`Stimulus: ${stimuli.map((s: any) => `${s.label || "active"} (${s.pattern || "steady"}, ${Math.round(Number(s.intensity) || 0)}%)`).join("; ")}.`);
+    const suffix = isPlayerInChat ? ` (worn by ${name}; others only notice outward signs unless they control it)` : "";
+    lines.push(`Stimulus: ${stimuli.map((s: any) => `${s.label || "active"} (${s.pattern || "steady"}, ${formatStimulusBand(Number(s.intensity) || 0)})`).join("; ")}${suffix}.`);
   }
   const modNotes = (phy.modifiers || []).map((m: any) => String(m.note || "").trim()).filter(Boolean).slice(0, 2);
   if (modNotes.length) lines.push(`Effects: ${modNotes.join("; ")}.`);
@@ -3800,11 +3921,11 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
   // get a block here. Only for a scene in the same place: a contact who is apart does not see them.
   const together = !isApartMode(sc.mode) && !sc.personaAbsent;
   if (heatedIds.length > 0 || (ownStimulus && together)) {
-    const statics = heatedIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story" && sc.mode !== "call"));
+    const statics = heatedIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode === "sexting"));
     const dynamics = heatedIds.map(id => buildDynamicBlockForEntity(state, personaId, id, sc, nowTs, includeMarks));
     if (together) {
       const own = ownStimulus ? buildDynamicBlockForEntity(state, personaId, personaId, sc, nowTs, false)
-        : (_personaChastityNote ? `[ Intimate state: ${getContactName(personaId)} ]` : "");
+        : (_personaChastityNote ? `### ${getContactName(personaId)}` : "");
       if (own) dynamics.push(_personaChastityNote ? `${own}\nDevice: ${_personaChastityNote}.` : own);
     }
     // Without a profile block, the agency rule still goes in.
@@ -3812,7 +3933,7 @@ function buildThreadContext(state: PulseState, personaId: string, sceneKey: stri
   }
 
   if (state.settings.staticProfileTiming === "always") {
-    const statics = activeIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode !== "story" && sc.mode !== "call"));
+    const statics = activeIds.map(id => buildStaticBlockForContact(state, personaId, id, sc.mode === "sexting"));
     return { status: "ambient", staticBody: statics.join("\n\n"), dynamicBody: "" };
   }
 
@@ -3844,7 +3965,7 @@ function buildStimulusStorySections(state: PulseState, personaId: string, storyB
   const out: { characterId: string; body: string }[] = [];
   for (const id of Object.keys(pData.physiology)) {
     if (!activeStimuli(pData.physiology[id], nowTs).length || !isEntityAdult(id) || isDeletedContact(id)) continue;
-    if (storyBody.indexOf(`[ Intimate state: ${getContactName(id)} (`) !== -1) continue;
+    if (storyBody.indexOf(`### ${getContactName(id)} (`) !== -1) continue;
     // The host counts the player as always in the scene.
     if (id === personaId && pData.scenes.story?.personaAbsent) continue;
     const sc = { ...sceneForStimulus(state, personaId, "story", [id], nowTs), nudge: "" };
@@ -3932,7 +4053,7 @@ async function pushAllContexts(state: PulseState, skipVisualTags: boolean = fals
     slot: "chat_static",
     target: "chat",
     chatPlacement: "system",
-    header: "[ 💓 Pulse profile ]",
+    header: "## Intimate Profile",
     sharedBody: "",
     threadSections: staticThreadSections,
     enabled: staticThreadSections.length > 0,
@@ -3943,7 +4064,7 @@ async function pushAllContexts(state: PulseState, skipVisualTags: boolean = fals
     slot: "chat_dynamic",
     target: "chat",
     chatPlacement: "reply_note",
-    header: "[ 💓 Pulse scene ]",
+    header: "## Intimate Scene State",
     sharedBody: "",
     threadSections: dynamicThreadSections,
     enabled: dynamicThreadSections.length > 0,

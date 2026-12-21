@@ -755,10 +755,13 @@ test("4. Dual-control sexting passage, persona update, and API 1.13 thread-scope
     assert.equal(staticSlot.chatPlacement, "system");
     assert.equal(dynSlot.chatPlacement, "reply_note");
     assert.equal(staticSlot.threadSections[0].threadId, tid);
+    assert.equal(staticSlot.header, "## Intimate Profile");
     assert.match(staticSlot.threadSections[0].body, /never override consent/);
-    assert.match(staticSlot.threadSections[0].body, /sexting: flustered/);
+    assert.match(staticSlot.threadSections[0].body, /### Mira\nIn intimate moments, Mira /);
+    assert.match(staticSlot.threadSections[0].body, /Over text, flirting makes Mira flustered and hesitant\./);
+    assert.doesNotMatch(staticSlot.threadSections[0].body, /Dynamic:|Tendencies:|Familiarity:|sexting:/);
     assert.doesNotMatch(staticSlot.threadSections[0].body, /Hard limits: none/);
-    assert.match(dynSlot.threadSections[0].body, /sexting, apart/);
+    assert.match(dynSlot.threadSections[0].body, /texting, apart/);
   } finally {
     h.dispose();
   }
@@ -820,7 +823,8 @@ test("5. Brake-release surge and coiled-spring tension", async () => {
       assert.equal(mira.justSurged, true, "locking door should trigger brake-release surge");
       assert.ok(mira.arousal >= 10, "surge should raise arousal");
       assert.ok(stAfter.pairs["char_mira|__PROTAGONIST__"].tension >= beforeTension);
-      assert.match(h2.host.contextSlots.chat_dynamic.threadSections[0].body, /brake just released/);
+      assert.match(h2.host.contextSlots.chat_dynamic.threadSections[0].body, /hesitation just gave way and built-up tension is breaking fast/);
+      assert.doesNotMatch(h2.host.contextSlots.chat_static.threadSections[0].body, /Over text,/, "in-person chat_static omits Over text line");
     } finally {
       h2.dispose();
     }
@@ -1339,7 +1343,7 @@ test("13. Redo: the prompt, the player's part, the nudge, and the new reply", as
     assert.equal(h.host.rewriteReady.requestId, "rq1");
     assert.match(JSON.stringify(h.host.rewriteReady.slots), /Beat: hold back/);
     assert.doesNotMatch(JSON.stringify(h.host.rewriteReady.slots), /just peaked/);
-    const band = playerOnly.phy.char_mira.arousal >= 40 ? "Mood: aroused" : "Mood: warmed up";
+    const band = playerOnly.phy.char_mira.arousal >= 40 ? "visibly aroused" : "feeling a growing physical attraction";
     assert.ok(JSON.stringify(h.host.rewriteReady.slots).includes(band), "the prompt must hold the heat of the player's message");
     assert.deepEqual(h.getState(), withOld, "the start signal must not change the saved state");
 
@@ -2325,7 +2329,7 @@ test("34. A person who left a group is not in its prompt", async () => {
 
 test("35. The locked device of the player reaches an in-person prompt", async () => {
   const h = createPulseHarness({ outfitState: { v5Tags: "chastity belt", proseSummary: "" } });
-  const line = /Intimate state: Alex \]\nDevice: locked in chastity device\./;
+  const line = /### Alex\nDevice: locked in chastity device\./;
   try {
     await h.boot();
     await h.sendHook(dm([P1, R1], { inPerson: true }));
@@ -2418,13 +2422,14 @@ test("38. A running vibe shows in the chats of its wearer and in the story, with
     assert.equal(bodyOf(h, DM), "");
     await h.sendHook(vibe("char_mira"));
     for (const thread of [DM, "grp_adults"]) {
-      assert.match(bodyOf(h, thread), /Intimate state: Mira \(sexting, apart\)[\s\S]*Stimulus: remote egg wave strong/, thread);
-      assert.match(staticOf(h, thread), /Intimate profile: Mira/, thread);
+      assert.match(bodyOf(h, thread), /### Mira \(texting, apart\)[\s\S]*Stimulus: remote egg wave strong/, thread);
+      assert.doesNotMatch(bodyOf(h, thread), /Drive & brakes:|Realism:|Stage:|%/, thread);
+      assert.match(staticOf(h, thread), /### Mira\nIn intimate moments, Mira /, thread);
       assert.doesNotMatch(bodyOf(h, thread), /Nyx/, thread);
     }
     assert.equal(bodyOf(h, "grp_mixed"), "", "a group with somebody who is not a known adult");
     assert.equal(bodyOf(h, threadIdFor(ME, "char_nyx", false)), "", "the chat of another contact");
-    assert.match(sectionOf(h, "char_mira"), /Intimate profile: Mira[\s\S]*story scene[\s\S]*Stimulus: remote egg/);
+    assert.match(sectionOf(h, "char_mira"), /### Mira\nIn intimate moments, Mira [\s\S]*story scene[\s\S]*Stimulus: remote egg/);
     assert.equal(storyOf(h).sharedBody, "", "only while Mira is in the story scene");
     assert.deepEqual(Object.keys(h.getState().personas[ME].scenes), [], "no scene is made for the text");
     // Off, and at level 0.
@@ -2485,7 +2490,9 @@ test("40. The places decide between apart and in person", async () => {
     await h.sendHook(vibeOff("char_mira"));
     // The player wears it: only who is in the same room sees it.
     await h.sendHook(vibe(ME));
-    assert.match(bodyOf(h, DM), /^\[ Intimate state: Alex \(in person\) \][\s\S]*Stimulus: remote egg/);
+    assert.match(bodyOf(h, DM), /^### Alex \(in person\)[\s\S]*Stimulus: remote egg[\s\S]*others only notice outward signs/);
+    assert.doesNotMatch(bodyOf(h, DM), /Urge:/, "player dynamic block omits internal urge");
+    assert.equal(h.host.contextSlots.chat_dynamic.header, "## Intimate Scene State");
     assert.match(staticOf(h, DM), /never override consent/, "the agency rule goes in without a profile");
     assert.equal(bodyOf(h, threadIdFor(ME, "char_nyx", false)), "", "another room");
     assert.equal(bodyOf(h, "grp_adults"), "", "a text group");
@@ -3225,16 +3232,16 @@ test("61. A voice call is apart, with cues for the words and not for typing", as
     await h.sendHook(turn("call", { callId: "k1" }));
     assert.equal(scene().mode, "call");
     assert.ok(["banter", "flirting", "suggestive", "explicit_tease", "mutual_play", "wind_down"].includes(scene().stage), scene().stage);
-    assert.match(bodyOf(h, DM), /Intimate state: Mira \(voice call, apart\)/);
+    assert.match(bodyOf(h, DM), /### Mira \(voice call, apart\)/);
     assert.doesNotMatch(bodyOf(h, DM), /typing|Sexting:|Position:|Displaced:/);
-    assert.doesNotMatch(staticOf(h, DM), /sexting:/);
-    assert.match(staticOf(h, DM), /voice: /);
+    assert.doesNotMatch(staticOf(h, DM), /Over text,/);
+    assert.match(staticOf(h, DM), /vocal and expressive|mostly quiet and restrained|talkative and verbal|blunt and direct/);
     // The host sends this one too when the scene card changes. Both must agree.
     await h.sendHook({ type: "naiphone:scene:switched", characterId: "char_mira", threadId: DM, inPerson: false, personaId: ME });
     assert.equal(scene().mode, "call");
     await h.sendHook(change("text", "ended"));
     assert.equal(scene().mode, "sexting");
-    assert.match(bodyOf(h, DM), /sexting, apart/);
+    assert.match(bodyOf(h, DM), /texting, apart/);
   } finally { h.dispose(); }
 });
 
@@ -3250,7 +3257,7 @@ test("62. The cues of a call, and a running toy of the player", async () => {
     await h.sendHook(vibe(ME));
     const b = bodyOf(h, DM);
     assert.match(b, /On the call: touching self secretly \(uneven breath, short answers\); keeps the voice low, afraid that someone hears; voice unsteady, loses the thread\./);
-    assert.doesNotMatch(b, /on the bed|bite on the neck|Intimate state: Alex|Device:/);
+    assert.doesNotMatch(b, /on the bed|bite on the neck|### Alex|Device:/);
   } finally { h.dispose(); }
 });
 
