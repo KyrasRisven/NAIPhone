@@ -79,7 +79,7 @@
       "id": "tether",
       "name": "Tether",
       "emoji": "⛓️",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "file": "apps/tether/NAIPhone-ExtApp-Tether.naiscript",
       "about": "Virtual restraints and sensory deprivation for adult characters: track gear, locks, timers, connections, hard limits, and consent.",
       "adultOnly": true

@@ -2735,7 +2735,7 @@ await test("plan 2.4 chips, badges, and buttons use plain words, and each lock m
   assert.ok(t.includes("Hands: tied behind back"), t.slice(0, 400));
   assert.ok(t.includes("Key lock") && t.includes("Key: Nora"), "lock badge names the lock and the keyholder");
   assert.ok(!/\b(dex|mob|hear): /.test(t) && !t.includes("Locked 0m"), "no code words, no Locked 0m");
-  assert.ok(btnTexts(h).includes("Default"), "AI buttons");
+  assert.ok(btnTexts(h).includes("Default (Manual)"), "AI buttons");
   await h.act("nav:tab", { tab: "gear" });
   await h.act("form:lock", { val: "timed_keyholder" });
   assert.ok(btnTexts(h).includes("Timer + key"));
@@ -2867,7 +2867,11 @@ await test("plan 2.3 text and buttons meet the size floors on every tab and in t
   };
   for (const tab of ["home", "gear", "profiles", "settings"]) {
     await h.act("nav:tab", { tab });
-    if (tab === "gear") { await h.act("toggle:quicksets"); await h.act("form:more"); await h.act("form:lock", { val: "timed" }); }
+    if (tab === "gear") {
+      if (!findAll(h.host.lastRender.root, x => x.fieldKey === "custom_set_name").length) await h.act("toggle:quicksets");
+      await h.act("form:more");
+      await h.act("form:lock", { val: "timed" });
+    }
     check(h.host.lastRender.root, tab);
   }
   await h.command("chat_status_bar", { contactId: "char_mira", threadId: MIRA_TID, isGroup: false, memberIds: [] });
@@ -3047,7 +3051,7 @@ await test("tier 1 #1 & #2: resetDrafts clears saved inputs, form:arch preserves
   await h.open();
   await h.act("nav:tab", { tab: "gear" });
   await h.act("gear:wearer", { wearerId: "char_mira" });
-  await h.act("toggle:quicksets");
+  await h.act("toggle:quicksets"); // Mira already has a worn collar, so Quick Sets defaults closed
   h.type("custom_set_name", "Evening Set");
   await h.act("set:save_current");
   assert.equal(h.getHostDrafts().custom_set_name, "", "custom_set_name cleared in host drafts");
@@ -3154,6 +3158,164 @@ await test("tier 2 #10 & tier 3 #13/#14: submitActionId wired, Gear tab flex 1.2
   assert.ok(!screenText(h).includes(MIRA_TID) && screenText(h).includes("[Mira]"), "Preview context resolves threadId to contact name");
   assert.equal(h.eval(`resolveThreadDisplayName("location-chat")`), "Location Chat");
   assert.equal(h.eval(`resolveThreadDisplayName("nonexistent")`), "Unknown chat");
+});
+
+// ---- 1.2.0: Release 1.2.0 (Tiers 4-5) ----
+await test("1.2.0 #15 & #19: empty Active quick-starts, released pendingCue before empty state, and Clear cue", async () => {
+  const h = createHarness();
+  await h.connect();
+  const id = await equip(h, "char_mira", { archetype: "wrist_cuffs" });
+  await h.act("act:release_wearer", { wearerId: "char_mira" });
+  await h.open();
+  const t = screenText(h);
+  assert.ok(t.includes("Queued for next reply:"), "released wearer cue shown even with no active gear");
+  assert.ok(t.includes("Light Tease") && t.includes("Collar & Leash"), "quick-start sets shown on empty Active");
+  await h.act("act:clear_cue", { wearerId: "char_mira" });
+  assert.equal(h.eval(`ensureWearerState(ensurePersona(activePersonaId), "char_mira").pendingCue`), null);
+  await h.act("home:quick_wearer", { wearerId: "char_mira" });
+  await h.act("set:open_confirm", { setId: "builtin_light_tease", wearerId: "char_mira", openGear: true });
+  assert.equal(h.eval("currentTab"), "gear");
+  assert.equal(h.eval("selectedWearerId"), "char_mira");
+  assert.equal(h.eval("quickSetConfirmId"), "builtin_light_tease");
+  assert.ok(collectText(h.host.lastRender.root.content[1].content[0]).join(" ").includes(`Apply "Light Tease" to Mira`), "confirm panel renders at top");
+});
+
+await test("1.2.0 #16: Active card Posture and Clear Anchor target only that card's wearer", async () => {
+  const h = createHarness();
+  await h.connect();
+  await equip(h, "char_mira", { archetype: "collar" });
+  await equip(h, P, { archetype: "collar" });
+  h.eval(`setWearerAnchor(ensurePersona(activePersonaId), "char_mira", { kind: "furniture", label: "bed frame", slack: "short", attachedRestraintId: null, holderId: null })`);
+  await h.eval("saveState()");
+  await h.open();
+  await h.act("gear:wearer", { wearerId: P }); // Gear tab targets player
+  await h.act("nav:tab", { tab: "home" });
+  await h.act("act:toggle_posture", { wearerId: "char_mira" });
+  await h.act("anchor:posture", { wearerId: "char_mira", val: "kneeling" });
+  assert.equal(h.eval(`ensureWearerState(ensurePersona(activePersonaId), "char_mira").posture`), "kneeling");
+  assert.equal(h.eval(`ensureWearerState(ensurePersona(activePersonaId), ${JSON.stringify(P)}).posture`), "standing");
+  await h.act("anchor:clear", { wearerId: "char_mira" });
+  assert.equal(h.eval(`ensureWearerState(ensurePersona(activePersonaId), "char_mira").anchor`), null);
+});
+
+await test("1.2.0 #17: Quick Modal shows limit chips, + Wrist Cuffs toggle, and Quick Set shortcut", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.command("chat_status_bar", { contactId: "char_mira", threadId: MIRA_TID, isGroup: false, memberIds: [] });
+  await h.flush(20);
+  assert.ok(hasAction({ content: h.host.modals.tether_quick.content }, "modal:open_quickset"));
+  await h.act("modal:toggle_wrist_cuffs", { wearerId: "char_mira" });
+  const cuffs = Object.values(persona(h).restraints).find(r => r.equipped && r.wearerId === "char_mira" && r.archetype === "wrist_cuffs");
+  assert.ok(cuffs, "+ Wrist Cuffs equipped cuffs");
+  const mt = collectText({ content: h.host.modals.tether_quick.content }).join(" ");
+  assert.ok(mt.includes("Hands:"), "limit chips shown in Quick Modal");
+
+  // Lock cuffs and verify two-tap remove in modal
+  await h.eval(`{ const r = ensurePersona(activePersonaId).restraints[${JSON.stringify(cuffs.restraintId)}]; r.lockMode = "keyholder"; r.keyholderId = "char_nora"; }`);
+  await h.eval("saveState()");
+  await h.act("modal:toggle_wrist_cuffs", { wearerId: "char_mira" });
+  assert.equal(rec(h, cuffs.restraintId).equipped, true, "first tap keeps locked cuffs on");
+  await h.act("modal:toggle_wrist_cuffs", { wearerId: "char_mira" });
+  assert.equal(rec(h, cuffs.restraintId).equipped, false, "second tap removes locked cuffs");
+
+  // Quick Set shortcut closes modal and opens Gear confirm panel
+  await h.act("modal:open_quickset", { setId: "builtin_sensory_focus", wearerId: "char_mira" });
+  assert.equal(h.host.modals.tether_quick, undefined, "modal closed");
+  assert.equal(h.eval("currentTab"), "gear");
+  assert.equal(h.eval("quickSetConfirmId"), "builtin_sensory_focus");
+});
+
+await test("1.2.0 #18, #20, #22: muted chats on Active/Settings, Struggle helper line, concealment badges", async () => {
+  const h = createHarness();
+  await h.connect();
+  h.eval(`ensurePersona(activePersonaId).mutedThreads.push(${JSON.stringify(MIRA_TID)})`);
+  await h.eval("saveState()");
+  await equip(h, "char_mira", { archetype: "harness", concealment: "under_clothes" });
+  await equip(h, "char_mira", { archetype: "collar", concealment: "exposed" });
+  await h.open();
+  const ht = screenText(h);
+  assert.ok(ht.includes("Muted chats: Mira"), "muted chat visible on Active");
+  assert.ok(ht.includes("Hidden under clothes") && ht.includes("Visible"), "concealment badges shown");
+  assert.ok(ht.includes("Struggle queues a story beat"), "Struggle/Reassure helper line shown");
+  await h.act("nav:tab", { tab: "settings" });
+  assert.ok(screenText(h).includes("Muted chats") && btnTexts(h).includes("Unmute"));
+  await h.act("set:unmute_thread", { threadId: MIRA_TID });
+  assert.equal(persona(h).mutedThreads.length, 0);
+});
+
+await test("1.2.0 #21, #23, #24, #25: effect preview without mutation, connection presets, Quick Set defaults/keyholder hiding, stocks posture", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.open();
+  await h.act("nav:tab", { tab: "gear" });
+  await h.act("gear:wearer", { wearerId: "char_mira" });
+  // Quick Sets defaults open when Mira wears nothing
+  assert.ok(findAll(h.host.lastRender.root, n => n.fieldKey === "custom_set_name").length === 1, "Quick Sets open by default when unbound");
+  assert.ok(screenText(h).includes("2 pieces: Wrist Cuffs, Blindfold"), "Quick Set summary shown");
+  // Light Tease & Timed Self-Bondage hide Keyholder role
+  await h.act("set:open_confirm", { setId: "builtin_light_tease" });
+  assert.ok(!screenText(h).includes("Keyholder role:"), "Light Tease hides Keyholder role");
+  await h.act("set:open_confirm", { setId: "builtin_timed_self" });
+  assert.ok(!screenText(h).includes("Keyholder role:"), "Timed Self-Bondage hides Keyholder role");
+  // Collar & Leash shows Keyholder role
+  await h.act("set:open_confirm", { setId: "builtin_collar_leash" });
+  assert.ok(screenText(h).includes("Keyholder role:"), "Collar & Leash shows Keyholder role");
+  await h.act("set:cancel_confirm");
+
+  // Effect preview runs without mutating live wearerState
+  await h.act("form:arch", { archetype: "wrist_cuffs" });
+  await h.act("form:hand_pos", { val: "behind_back" });
+  assert.ok(screenText(h).includes("Effect preview:") && screenText(h).includes("tied behind back"));
+  assert.equal(h.eval(`ensureWearerState(ensurePersona(activePersonaId), "char_mira").handsState`), "free", "preview did not mutate live state");
+
+  // Equip cuffs + ankles + collar + belt and test Connection presets
+  await equip(h, "char_mira", { archetype: "wrist_cuffs", handPosition: "behind_back" });
+  await equip(h, "char_mira", { archetype: "ankle_cuffs" });
+  await equip(h, "char_mira", { archetype: "collar" });
+  await equip(h, "char_mira", { archetype: "belt_anchor" });
+  await h.act("toggle:connections");
+  const gt = screenText(h);
+  assert.ok(gt.includes("Hogtie (rope, short)") && gt.includes("Yoke (bar, short)") && gt.includes("Wrists to waist (strap, short)"));
+  await h.act("conn:preset", { presetId: "hogtie" });
+  assert.equal(persona(h).connections.length, 1);
+  assert.equal(h.eval(`ensureWearerState(ensurePersona(activePersonaId), "char_mira").mobility`), "immobilized");
+
+  // Furniture presets capitalized with slack, stocks sets bent_over posture & keeps lowercase label
+  await h.act("toggle:anchor");
+  assert.ok(btnTexts(h).includes("Wooden stocks / pillory (no slack)"));
+  await h.act("anchor:preset", { idx: 0 });
+  const ws = h.eval(`ensureWearerState(ensurePersona(activePersonaId), "char_mira")`);
+  assert.equal(ws.anchor.label, "wooden stocks / pillory");
+  assert.equal(ws.posture, "bent_over");
+});
+
+await test("1.2.0 #26, #27, #28: Profiles hints/edited/persona-scope/reset, Keyholder AI cost note, Settings helper lines", async () => {
+  const h = createHarness();
+  await h.connect();
+  await h.open();
+  await h.act("nav:tab", { tab: "profiles" });
+  const pt = screenText(h);
+  assert.ok(!pt.includes("Pulse limits (read-only):"), "persona hides Pulse limits");
+  assert.ok(!pt.includes("Keyholder style"), "persona hides Keyholder style");
+  assert.ok(pt.includes("Wear attitude") && pt.includes("Public play"), "persona keeps Wear attitude & Public play");
+  assert.ok(pt.includes("Affects offline consent refusals"), "trait hint present");
+
+  await h.act("prof:select", { charId: "char_mira" });
+  assert.ok(screenText(h).includes("Keyholder style") && screenText(h).includes("Pulse limits (read-only):"));
+  await h.act("prof:role", { val: "sub" });
+  assert.ok(screenText(h).includes("Role (edited)"), "edited marker shown");
+  assert.ok(btnTexts(h).includes("Reset overrides to lorebook"));
+  await h.act("prof:reset_overrides");
+  assert.ok(h.eval("statusNotice").includes("safeword and hard limits"), "reset warns about safeword/limits");
+  await h.act("prof:reset_overrides");
+  assert.equal(Object.keys(h.eval(`getProfileOverrides("char_mira")`)).length, 0, "overrides cleared");
+
+  await h.act("nav:tab", { tab: "settings" });
+  const st = screenText(h);
+  assert.ok(st.includes("Auto-unequip gear when unlocked"), "renamed autoDropOnUnlock toggle");
+  assert.ok(st.includes("Auto runs an extra AI call after each exchange."));
+  assert.ok(st.includes("edge_addict") && st.includes("mind_fog"));
+  assert.ok(st.includes("Safety releases always work"));
 });
 
 if (failed.length > 0) {
