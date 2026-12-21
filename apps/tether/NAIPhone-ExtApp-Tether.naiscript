@@ -1251,10 +1251,18 @@ let pendingDeleteInvId: string | null = null;
 // key. Load Backup asks twice and shows what the backup holds. A profile switch asks twice when typed
 // profile text is not saved.
 let pendingUnlockRestraintId: string | null = null;
+let pendingModalRemoveId: string | null = null;
 let pendingLoadBackup = false;
 let pendingLoadBackupSummary = "";
 let pendingProfileSwitchId: string | null = null;
-let pendingSwap: { conflictId: string; conflictName: string; candidateOpts: any } | null = null;
+let pendingSwap: {
+  wearerId: string;
+  conflictIds: string[];
+  conflictNames: string[];
+  hasLockedConflict: boolean;
+  candidateOpts: any;
+  sourceInvId?: string;
+} | null = null;
 let lastModalParams: { contactId: string; threadId: string; isGroup: boolean; memberIds: string[]; nearbyIds?: string[]; inPerson?: boolean } | null = null;
 let modalActiveWearerId = "";
 let modalSelectedRestraintId = "";
@@ -2194,9 +2202,9 @@ function checkZoneCollisions(
   wearerId: string,
   candidate: Partial<TetherRestraint> & { archetype: TetherArchetype },
   ignoreIds: string[] = []
-): { ok: boolean; reason: string; conflictId?: string } {
+): { ok: boolean; reason: string; conflictId?: string; conflictIds: string[] } {
   const cDef = ARCHETYPE_MAP[candidate.archetype];
-  if (!cDef) return { ok: false, reason: `Unknown archetype: ${candidate.archetype}` };
+  if (!cDef) return { ok: false, reason: `Unknown archetype: ${candidate.archetype}`, conflictIds: [] };
   const cZone = cDef.zone;
   const worn = getEquippedRestraints(p, wearerId);
 
@@ -2240,14 +2248,22 @@ function checkZoneCollisions(
     return "";
   };
 
+  const conflictIds: string[] = [];
+  let firstMsg = "";
   for (let i = 0; i < worn.length; i++) {
     const existing = worn[i];
     if (ignoreIds.indexOf(existing.restraintId) >= 0) continue;
     const msg = pairBlocks(candidate, existing) || pairBlocks(existing, candidate);
-    if (msg) return { ok: false, reason: msg, conflictId: existing.restraintId };
+    if (msg) {
+      if (!firstMsg) firstMsg = msg;
+      conflictIds.push(existing.restraintId);
+    }
   }
-  if (!cZone) return { ok: false, reason: "Invalid zone" };
-  return { ok: true, reason: "" };
+  if (conflictIds.length > 0) {
+    return { ok: false, reason: firstMsg, conflictId: conflictIds[0], conflictIds };
+  }
+  if (!cZone) return { ok: false, reason: "Invalid zone", conflictIds: [] };
+  return { ok: true, reason: "", conflictIds: [] };
 }
 
 function getEffectiveConcealed(r: TetherRestraint): boolean {
@@ -3232,7 +3248,8 @@ async function ensureFreshPulseLimitsForContact(wearerId: string): Promise<void>
 async function equipNewRestraint(
   wearerId: string,
   opts: Partial<TetherRestraint> & { archetype: TetherArchetype },
-  skipConsent = false
+  skipConsent = false,
+  ignoreCollisionIds: string[] = []
 ): Promise<{ ok: boolean; reason: string; restraint?: TetherRestraint; reply?: string }> {
   if (!passesAdultGate()) return { ok: false, reason: LOCK_HELP_TEXT };
   if (!isValidKnownAdultEntity(wearerId)) return { ok: false, reason: "Selected wearer must be an adult." };
@@ -3253,7 +3270,7 @@ async function equipNewRestraint(
     return { ok: false, reason: `${getCharacterName(wearerId)} has a hard limit: "${lim.term}".` };
   }
   // 2. Zone & compound collision check
-  const col = checkZoneCollisions(p, wearerId, candidate);
+  const col = checkZoneCollisions(p, wearerId, candidate, ignoreCollisionIds);
   if (!col.ok) {
     return { ok: false, reason: col.reason };
   }
@@ -3271,8 +3288,15 @@ async function equipNewRestraint(
     consentReply = consent.reply || "";
     if (activePersonaId !== personaAtStart || !passesAdultGate()) return { ok: false, reason: "The persona changed during the consent check." };
     p = ensurePersona(activePersonaId);
-    const col2 = checkZoneCollisions(p, wearerId, candidate);
+    const col2 = checkZoneCollisions(p, wearerId, candidate, ignoreCollisionIds);
     if (!col2.ok) return { ok: false, reason: col2.reason };
+  }
+  // 4. Remove swapped-out conflicting pieces only after all checks pass (Tier 0, C)
+  for (let i = 0; i < ignoreCollisionIds.length; i++) {
+    const oldR = p.restraints[ignoreCollisionIds[i]];
+    if (oldR && oldR.equipped && oldR.wearerId === wearerId) {
+      await performUnequip(p, oldR, false);
+    }
   }
   p.restraints[candidate.restraintId] = candidate;
   const ws = ensureWearerState(p, wearerId);
@@ -3736,6 +3760,22 @@ async function performUnequip(p: TetherPersonaState, tr: TetherRestraint, neutra
   dropHeldTier1ForWearer(tr.wearerId);
 }
 
+async function performUnlockRestraint(p: TetherPersonaState, tr: TetherRestraint, forceDressr = false): Promise<{ ok: boolean; reason: string }> {
+  const lockedMin = tr.lockedSinceTs !== null ? Math.max(0, currentNowTs() - tr.lockedSinceTs) : 0;
+  const r = unlockRestraint(p, tr);
+  if (r.ok) {
+    dropHeldTier1ForWearer(tr.wearerId);
+    if (!tr.equipped) {
+      await syncRestraintRemoveFromDressr(tr, { force: true, restoreReplaced: true });
+    } else {
+      await syncRestraintLockToDressr(tr, false, forceDressr);
+    }
+    await emitTimerExpiryPulseRelease(p, tr, lockedMin);
+    await syncPulseModifierForWearer(p, tr.wearerId);
+  }
+  return r;
+}
+
 async function performReleaseWearer(p: TetherPersonaState, wid: string): Promise<number> {
   const worn = getEquippedRestraints(p, wid);
   for (let wi = 0; wi < worn.length; wi++) {
@@ -3912,14 +3952,31 @@ async function editExistingRestraint(
     ws.controlEpoch++;
     dropHeldTier1ForWearer(candidate.wearerId);
     deriveWearerState(p, candidate.wearerId);
+    const prevSlot = getDressrSlotForRestraint(current);
+    const nextSlot = getDressrSlotForRestraint(candidate);
+    const slotChanged = prevSlot.slot !== nextSlot.slot || (prevSlot.accessorySlot || "") !== (nextSlot.accessorySlot || "");
+    const visualChanged = current.archetype !== candidate.archetype || current.name !== candidate.name || current.v5Tags !== candidate.v5Tags || slotChanged;
+    const actorChanged = getRestraintDressrLockActor(current).keyholderId !== getRestraintDressrLockActor(candidate).keyholderId;
     if (candidate.hookAEnabled && !candidate.effectiveConcealed) {
       if (!candidate.inOutfitApp || prevConcealed || !prevHookA) {
         await syncRestraintAddToDressr(candidate);
-      } else if (prevLocked !== (candidate.lockMode !== "none")) {
-        await syncRestraintLockToDressr(candidate, candidate.lockMode !== "none", false);
+      } else if (visualChanged) {
+        await syncRestraintRemoveFromDressr(current, { force: true, restoreReplaced: slotChanged });
+        candidate.inOutfitApp = false;
+        candidate.outfitItemId = null;
+        candidate.outfitFallback = false;
+        if (slotChanged) candidate.replacedItems = [];
+        await syncRestraintAddToDressr(candidate);
+      } else if (prevLocked !== (candidate.lockMode !== "none") || (candidate.lockMode !== "none" && actorChanged)) {
+        await syncRestraintLockToDressr(candidate, candidate.lockMode !== "none", actorChanged);
       }
-    } else if (candidate.inOutfitApp) {
-      await syncRestraintRemoveFromDressr(candidate, { force: true, restoreReplaced: !candidate.effectiveConcealed || !candidate.hookAEnabled });
+    } else if (current.inOutfitApp || candidate.inOutfitApp) {
+      const restoreRep = !candidate.effectiveConcealed || !candidate.hookAEnabled;
+      await syncRestraintRemoveFromDressr(current, { force: true, restoreReplaced: restoreRep });
+      candidate.inOutfitApp = false;
+      candidate.outfitItemId = null;
+      candidate.outfitFallback = false;
+      if (restoreRep) candidate.replacedItems = [];
     }
     await syncPulseModifierForWearer(p, candidate.wearerId);
     scheduleRealTimer();
@@ -6276,10 +6333,14 @@ async function applyTier2Action(
     return { ok: true, summary: `${getCharacterName(keyholderId)} locked ${target.name}.` };
   }
   if (action === "unlock" && target && target.equipped && target.lockMode !== "none") {
-    const before = snapshotRestraintFields(target, ["lockMode", "keyholderId", "lockedSinceTs", "unlockAtTs", "timerDurationMin", "timerReady"]);
+    const before = snapshotRestraintFields(target, ["equipped", "lockMode", "keyholderId", "lockedSinceTs", "unlockAtTs", "timerDurationMin", "timerReady"]);
     unlockRestraint(p, target);
-    deltasOut.push({ kind: "restraint", id: target.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: { lockMode: "none" } });
-    await syncRestraintLockToDressr(target, false, false);
+    deltasOut.push({ kind: "restraint", id: target.restraintId, wearerId, controlEpoch: ws.controlEpoch, before, after: { equipped: target.equipped, lockMode: "none" } });
+    if (!target.equipped) {
+      await syncRestraintRemoveFromDressr(target, { force: true, restoreReplaced: true });
+    } else {
+      await syncRestraintLockToDressr(target, false, false);
+    }
     await syncPulseModifierForWearer(p, wearerId);
     return { ok: true, summary: `${getCharacterName(keyholderId)} unlocked ${target.name}.` };
   }
@@ -7138,7 +7199,7 @@ async function saveTetherDataToLorebook(): Promise<void> {
     const existing = entries.find((e: any) => e && String(e.displayName || "").trim() === "Tether Data");
     if (existing) await api.v1.lorebook.updateEntry(existing.id, { text });
     else await api.v1.lorebook.createEntry({ displayName: "Tether Data", text, enabled: false, keys: [] });
-    setNotice("Saved <<<TETHER_DATA>>> to Lorebook.", "ok");
+    setNotice("Saved the backup to the lorebook.", "ok");
   } catch {
     setNotice("Could not write Lorebook entry (check permission).", "warn");
   }
@@ -7218,11 +7279,13 @@ async function loadTetherDataFromLorebook(): Promise<void> {
   await pushContext();
   await syncChatButton();
   if (res.sectionsLoaded === 0) {
-    setNotice("No <<<TETHER_DATA>>> blocks found.", "info");
+    setNotice("No Tether backup found in the lorebook.", "info");
   } else if (res.warnings.length > 0) {
-    setNotice(`Loaded ${res.sectionsLoaded} section(s). ${res.warnings[0]}`, "warn");
+    const summary = describeTetherDataCounts(countTetherDataSections(list));
+    setNotice(`Loaded ${summary || "the backup"} from the lorebook. ${res.warnings[0]}`, "warn");
   } else {
-    setNotice(`Loaded ${res.sectionsLoaded} section(s) from <<<TETHER_DATA>>>.`, "ok");
+    const summary = describeTetherDataCounts(countTetherDataSections(list));
+    setNotice(`Loaded ${summary || "the backup"} from the lorebook.`, "ok");
   }
 }
 
@@ -7376,7 +7439,11 @@ async function handleTetherBusMessage(type: string, data: any, fromId: string): 
         if (!isAuthorized(r) || r.outOfRange) continue;
         if (action === "unlock") {
           unlockRestraint(p, r);
-          await syncRestraintLockToDressr(r, false, false);
+          if (!r.equipped) {
+            await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+          } else {
+            await syncRestraintLockToDressr(r, false, false);
+          }
           affectedIds.push(r.restraintId);
         } else {
           addTimeToRestraint(p, r, mins);
@@ -7872,6 +7939,66 @@ function foldSection(title: string, open: boolean, actionId: string, content: Ex
   };
 }
 
+function autoRestraintName(material: string, archetype: TetherArchetype): string {
+  const mat = material || (ARCHETYPE_MAP[archetype] ? ARCHETYPE_MAP[archetype].defaultMaterial : "leather");
+  return `${mat.charAt(0).toUpperCase() + mat.slice(1)} ${archLabel(archetype)}`;
+}
+
+function stripRestraintRuntimeFields(r: TetherRestraint): Partial<TetherRestraint> & { archetype: TetherArchetype } {
+  return {
+    archetype: r.archetype,
+    name: r.name,
+    material: r.material,
+    tightness: r.tightness,
+    handPosition: r.handPosition,
+    selfLink: r.selfLink,
+    visionLevel: r.visionLevel,
+    hearingLevel: r.hearingLevel,
+    gagStyle: r.gagStyle,
+    collarStyle: r.collarStyle,
+    beltStyle: r.beltStyle,
+    hoodStyle: r.hoodStyle,
+    hoodCoversMouth: r.hoodCoversMouth,
+    hoodCoversEars: r.hoodCoversEars,
+    leashAttached: r.leashAttached,
+    orgasmLockModifier: r.orgasmLockModifier,
+    concealment: r.concealment,
+    lockMode: r.lockMode,
+    keyholderId: r.keyholderId,
+    knowsKeyholder: r.knowsKeyholder,
+    keyLocation: r.keyLocation,
+    timerDurationMin: r.timerDurationMin,
+    connectionMode: r.connectionMode,
+    hookAEnabled: r.hookAEnabled,
+    accessorySlot: r.accessorySlot,
+    v5Tags: r.v5Tags,
+    note: r.note
+  };
+}
+
+function resolveThreadDisplayName(tid: string): string {
+  const id = String(tid || "").trim();
+  if (!id) return "Unknown chat";
+  if (id === LOCATION_CHAT_ID) return "Location Chat";
+  for (let i = 0; i < contactsCache.length; i++) {
+    const c = contactsCache[i];
+    if (!c || !c.lorebookId) continue;
+    if (getThreadId(activePersonaId, c.lorebookId, c.isGroup) === id) {
+      return c.displayName || c.lorebookId;
+    }
+  }
+  const pfx = `${activePersonaId}_`;
+  const sfx = `_${activePersonaId}`;
+  let other = "";
+  if (id.indexOf(pfx) === 0) other = id.slice(pfx.length);
+  else if (id.length > sfx.length && id.slice(-sfx.length) === sfx) other = id.slice(0, -sfx.length);
+  if (other) {
+    const name = getCharacterName(other);
+    if (name && name !== other) return name;
+  }
+  return "Unknown chat";
+}
+
 function navBar(): ExtUiNode {
   const tabs: { id: "home" | "gear" | "profiles" | "settings"; label: string }[] = [
     { id: "home", label: "Active" },
@@ -7887,8 +8014,8 @@ function navBar(): ExtUiNode {
       "nav:tab",
       { tab: t.id },
       currentTab === t.id
-        ? { flex: "1", padding: "6px 3px", whiteSpace: "nowrap", background: C.accent, border: `1px solid ${C.accentBright}`, color: "#ffffff", fontSize: "11px", fontWeight: "700" }
-        : { flex: "1", padding: "6px 3px", whiteSpace: "nowrap", background: C.card, color: C.subtext, fontSize: "11px" }
+        ? { flex: t.id === "gear" ? "1.25" : "1", padding: "6px 3px", whiteSpace: "nowrap", background: C.accent, border: `1px solid ${C.accentBright}`, color: "#ffffff", fontSize: "11px", fontWeight: "700" }
+        : { flex: t.id === "gear" ? "1.25" : "1", padding: "6px 3px", whiteSpace: "nowrap", background: C.card, color: C.subtext, fontSize: "11px" }
     ))
   };
 }
@@ -8246,8 +8373,8 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
         // 1.1.1: no "Locked 0m" right after a lock.
         if (r.lockedSinceTs !== null && nowTs - r.lockedSinceTs >= 1) badges.push(`Locked ${formatDuration(Math.max(0, nowTs - r.lockedSinceTs))}`);
         if (!r.knowsKeyholder) badges.push("Wearer does not know who has the key");
+        if (r.keyLocation && r.knowsKeyholder) badges.push(`Key kept: ${r.keyLocation}`);
       }
-      if (r.keyLocation && r.knowsKeyholder) badges.push(`Key kept: ${r.keyLocation}`);
 
       // 1.1.1: two fixed rows of equal buttons, in place of one row of up to six that wrapped at random
       // places. The first row changes the fit, and the second row manages the piece.
@@ -8365,6 +8492,8 @@ function buildHomeScreen(p: TetherPersonaState): ExtUiNode[] {
           label: "Time",
           initialValue: customTimeText !== null ? customTimeText : durationInputText(customTimeMinutesDraft > 0 ? customTimeMinutesDraft : 60),
           placeholder: "e.g. 30m, 2h, 1d",
+          submitActionId: "act:add_time_custom",
+          payload: { id: target.restraintId },
           keepTyped: true,
           style: inputStyle({ width: "110px" })
         },
@@ -8415,9 +8544,10 @@ function initFormDraftForArchetype(arch: TetherArchetype, subtype?: string, mate
 function loadRestraintIntoFormDraft(r: TetherRestraint): void {
   selectedWearerId = r.wearerId;
   editingRestraintId = r.restraintId;
+  const autoName = autoRestraintName(r.material, r.archetype);
   formDraft = {
     archetype: r.archetype,
-    name: r.name || "",
+    name: (!r.name || r.name === autoName) ? "" : r.name,
     material: r.material,
     tightness: r.tightness,
     handPosition: r.handPosition || "front",
@@ -8541,6 +8671,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
         label: "Save current as set",
         initialValue: customSetNameDraft,
         placeholder: "Set name",
+        submitActionId: "set:save_current",
         keepTyped: true,
         style: inputStyle({ flex: "1" })
       },
@@ -8663,7 +8794,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
       fieldKey: "form_name",
       label: "Custom name (optional)",
       initialValue: formDraft.name || "",
-      placeholder: "e.g. Black Leather Cuffs",
+      placeholder: editingRestraintId ? `Default: ${autoRestraintName(formDraft.material || "leather", formArch)}` : "e.g. Black Leather Cuffs",
       keepTyped: true,
       style: inputStyle()
     },
@@ -8876,13 +9007,15 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
       ...(formMoreOpen ? more : [])
     ]
   });
-  // 1.1.1: the swap prompt sits above the Equip button, where the player looks after the tap.
-  if (pendingSwap) {
-    formContent.push({
+  // 1.1.1: the swap prompt sits above the Equip button (or inside the Saved Inventory row when re-equipping).
+  const swapPromptBox = (sw: NonNullable<typeof pendingSwap>): ExtUiNode => {
+    const namesText = sw.conflictNames.join(", ");
+    const lockNote = sw.hasLockedConflict ? " Includes locked gear." : "";
+    return {
       kind: "column",
       style: { background: "rgba(245,158,11,0.14)", border: `1px solid ${C.warn}`, borderRadius: "8px", padding: "7px", gap: "5px" },
       content: [
-        txt(`Zone occupied by ${pendingSwap.conflictName}. Swap it out?`, { color: C.warn, fontSize: "11px" }),
+        txt(`Zone occupied by ${namesText}.${lockNote} Swap ${sw.conflictNames.length > 1 ? "them" : "it"} out?`, { color: C.warn, fontSize: "11px" }),
         {
           kind: "row",
           style: { gap: "6px" },
@@ -8892,10 +9025,18 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
           ]
         }
       ]
-    });
+    };
+  };
+  if (pendingSwap && !pendingSwap.sourceInvId) {
+    formContent.push(swapPromptBox(pendingSwap));
   }
   formContent.push(btn(editingRestraintId ? "Save Changes" : "Equip Restraint", "form:equip", {}, { background: C.accent, color: "#fff", width: "100%", fontWeight: "700", padding: "8px" }));
-  nodes.push({ kind: "column", style: sectionStyle(), content: formContent });
+  const formCardNode: ExtUiNode = { kind: "column", style: sectionStyle(), content: formContent };
+  if (editingRestraintId) {
+    nodes.unshift(formCardNode);
+  } else {
+    nodes.push(formCardNode);
+  }
 
   // Saved / Unequipped Inventory fold
   const invItems = Object.keys(p.restraints)
@@ -8913,7 +9054,8 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
         style: { background: C.surfaceAlt, padding: "6px", borderRadius: "7px", gap: "4px" },
         content: [
           txt(ir.name, { fontSize: "11.5px", fontWeight: "600", color: C.text }),
-          txt(`${ir.archetype.replace(/_/g, " ")} • ${ir.material} • ${ir.tightness}`, { fontSize: "10px", color: C.muted }),
+          txt(`${archLabel(ir.archetype)} • ${cap(ir.material)} • ${cap(ir.tightness)}`, { fontSize: "10px", color: C.muted }),
+          ...(pendingSwap && pendingSwap.sourceInvId === ir.restraintId ? [swapPromptBox(pendingSwap)] : []),
           {
             kind: "row",
             style: { gap: "4px", flexWrap: "wrap" },
@@ -8974,6 +9116,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
         label: "Connection note",
         initialValue: connDraft.note || "",
         placeholder: "e.g. clipped behind back",
+        submitActionId: "conn:add",
         keepTyped: true,
         style: inputStyle()
       },
@@ -9047,6 +9190,7 @@ function buildGearScreen(p: TetherPersonaState): ExtUiNode[] {
       label: "Custom anchor label",
       initialValue: anchorDraft.label || "",
       placeholder: "e.g. bedpost, oak beam, held leash",
+      submitActionId: "anchor:apply",
       keepTyped: true,
       style: inputStyle()
     },
@@ -9214,6 +9358,7 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         label: "Safeword",
         initialValue: profileDraft.safeword !== undefined ? profileDraft.safeword : prof.safeword,
         placeholder: "e.g. red",
+        submitActionId: "prof:save",
         keepTyped: true,
         style: inputStyle()
       },
@@ -9224,6 +9369,7 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         label: "Safe signal (when gagged; 'none' disables)",
         initialValue: profileDraft.safeSignal !== undefined ? profileDraft.safeSignal : prof.safeSignal,
         placeholder: DEFAULT_SAFE_SIGNAL,
+        submitActionId: "prof:save",
         keepTyped: true,
         style: inputStyle()
       },
@@ -9234,6 +9380,7 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         label: "Hard limits",
         initialValue: profileDraft.limits !== undefined ? profileDraft.limits : prof.limits.join(", "),
         placeholder: "e.g. neck pressure, pain",
+        submitActionId: "prof:save",
         keepTyped: true,
         style: inputStyle()
       },
@@ -9249,6 +9396,7 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         label: "Owned gear",
         initialValue: profileDraft.owns !== undefined ? profileDraft.owns : ownsText,
         placeholder: "e.g. leather collar, steel wrist cuffs",
+        submitActionId: "prof:save",
         keepTyped: true,
         style: inputStyle()
       },
@@ -9259,6 +9407,7 @@ function buildProfilesScreen(p: TetherPersonaState): ExtUiNode[] {
         label: "Note",
         initialValue: profileDraft.note !== undefined ? profileDraft.note : prof.note,
         placeholder: "Short flavor note",
+        submitActionId: "prof:save",
         keepTyped: true,
         style: inputStyle()
       },
@@ -9463,7 +9612,7 @@ function buildSettingsScreen(): ExtUiNode[] {
         style: { background: C.bg, border: `1px solid ${C.hairlineSoft}`, borderRadius: "7px", padding: "7px" },
         content: [txt(
           previewMsg.enabled
-            ? `Story:\n${previewMsg.body || "(none)"}\n\nChat threads (${previewMsg.threadSections.length}):\n${previewMsg.threadSections.map(s => `[${s.threadId}] ${s.body}`).join("\n") || "(none)"}`
+            ? `Story:\n${previewMsg.body || "(none)"}\n\nChat threads (${previewMsg.threadSections.length}):\n${previewMsg.threadSections.map(s => `[${resolveThreadDisplayName(s.threadId)}] ${s.body}`).join("\n") || "(none)"}`
             : "(context inactive / silent)",
           { fontSize: "10px", color: C.subtext }
         )]
@@ -9479,11 +9628,12 @@ function buildSettingsScreen(): ExtUiNode[] {
   ];
 }
 
-async function renderApp(forceOpen = false): Promise<void> {
+async function renderApp(forceOpen = false, resetDrafts = false): Promise<void> {
   if (!passesAdultGate()) {
     await extClient.render({
       windowTitle: "Tether",
       forceOpen,
+      resetDrafts: resetDrafts === true,
       containerStyle: { background: C.bg, color: C.text },
       bodyStyle: { background: C.bg, color: C.text },
       root: buildLockScreen()
@@ -9499,11 +9649,14 @@ async function renderApp(forceOpen = false): Promise<void> {
   else body = buildSettingsScreen();
 
   // 1.1.1: the tab bar and the notice stay at the top, and only the tab body scrolls. The body has
-  // a new id for each tab, so the host builds a new scroll area, which starts at the top. Before, the
-  // whole window scrolled and kept the old position, so a tab could open at its bottom.
+  // a new id for each tab (and for each edited piece), so the host builds a new scroll area starting at the top.
+  const bodyId = (currentTab === "gear" && editingRestraintId)
+    ? `tether-body-gear-edit-${editingRestraintId}`
+    : `tether-body-${currentTab}`;
   await extClient.render({
     windowTitle: "Tether",
     forceOpen,
+    resetDrafts: resetDrafts === true,
     containerStyle: { background: C.bg, color: C.text },
     bodyStyle: { background: C.bg, color: C.text, flexGrow: "1", minHeight: "0", overflowY: "hidden", overflowX: "hidden", display: "flex", flexDirection: "column", width: "100%" },
     root: {
@@ -9511,7 +9664,7 @@ async function renderApp(forceOpen = false): Promise<void> {
       style: { background: C.bg, color: C.text, height: "100%", minHeight: "0", display: "flex", flexDirection: "column" },
       content: [
         { kind: "column", style: { flexShrink: "0", gap: "6px", padding: "8px 8px 6px", background: C.bg, borderBottom: `1px solid ${C.hairlineSoft}` }, content: [navBar(), ...(banner ? [banner] : [])] },
-        { kind: "column", id: `tether-body-${currentTab}`, style: { flex: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", gap: "8px", padding: "8px", display: "flex", flexDirection: "column" }, content: body }
+        { kind: "column", id: bodyId, style: { flex: "1", minHeight: "0", overflowY: "auto", overflowX: "hidden", gap: "8px", padding: "8px", display: "flex", flexDirection: "column" }, content: body }
       ]
     }
   });
@@ -9589,9 +9742,12 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
     });
   }
 
-  const hasBlindfold = worn.some(r => r.archetype === "blindfold");
-  const hasGag = worn.some(r => r.archetype === "gag");
+  const blindfoldRec = worn.find(r => r.archetype === "blindfold");
+  const gagRec = worn.find(r => r.archetype === "gag");
+  const hasBlindfold = !!blindfoldRec;
+  const hasGag = !!gagRec;
   const hasLeash = worn.some(r => r.archetype === "collar" && r.leashAttached) || Boolean(ws.anchor && ws.anchor.kind === "leash");
+  const totalWorn = Object.keys(p.restraints).reduce((acc, k) => acc + (p.restraints[k] && p.restraints[k].equipped ? 1 : 0), 0);
 
   if (worn.length === 0) {
     content.push({
@@ -9607,7 +9763,7 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
             btn("+ Gag", "modal:toggle_gag", { wearerId: modalActiveWearerId }, { fontSize: "11px" })
           ]
         },
-        btn(`+ Apply Quick Set / Equip gear for ${getCharacterName(modalActiveWearerId)}`, "modal:open_app", { wearerId: modalActiveWearerId }, { background: C.accent, color: "#fff", width: "100%", fontSize: "11px", fontWeight: "600" })
+        btn(`+ Apply Quick Set / Equip gear for ${getCharacterName(modalActiveWearerId)}`, "modal:open_app", { wearerId: modalActiveWearerId, tab: "gear" }, { background: C.accent, color: "#fff", width: "100%", fontSize: "11px", fontWeight: "600" })
       ]
     });
   } else {
@@ -9630,11 +9786,11 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
         ))
       });
     }
-    const statusParts: string[] = [target.name, target.tightness];
+    const statusParts: string[] = [target.name, cap(target.tightness)];
     if (target.lockMode !== "none") {
-      if (target.timerReady) statusParts.push("timer ready");
+      if (target.timerReady) statusParts.push("Timer over");
       else if (target.unlockAtTs !== null) statusParts.push(`${formatDuration(Math.max(0, target.unlockAtTs - currentNowTs()))} left`);
-      else statusParts.push(target.lockMode.replace(/_/g, " "));
+      else statusParts.push(`${plainLabel("lock", target.lockMode)} lock`);
     }
     targetCard.push(txt(statusParts.join(" • "), { fontSize: "10.5px", color: C.subtext }));
     const actionBtns: ExtUiNode[] = [
@@ -9642,17 +9798,54 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
       btn("Loosen", "modal:loosen", { id: target.restraintId }, { fontSize: "11px" }, target.tightness === "light"),
       btn("Reassure", "modal:reassure", { wearerId: modalActiveWearerId }, { fontSize: "11px" })
     ];
+    if (target.lockMode !== "none") {
+      const unlockArmed = pendingUnlockRestraintId === target.restraintId;
+      actionBtns.push(btn(
+        unlockArmed ? "Confirm Unlock?" : "Unlock",
+        "modal:unlock",
+        { id: target.restraintId },
+        unlockArmed
+          ? { fontSize: "11px", background: C.ok, color: "#0f172a", fontWeight: "700" }
+          : { fontSize: "11px", color: C.ok }
+      ));
+    }
     if (hasLeash) actionBtns.push(btn("Tug Leash", "modal:tug_leash", { wearerId: modalActiveWearerId }, { fontSize: "11px", color: C.accentBright }));
     if (target.lockMode === "timed" || target.lockMode === "timed_keyholder") {
       actionBtns.push(btn("+1h", "modal:add_hour", { id: target.restraintId }, { fontSize: "11px" }));
     }
     targetCard.push({ kind: "row", style: { gap: "4px", flexWrap: "wrap" }, content: actionBtns });
+    const khIds = getWearerKeyholderIds(p, modalActiveWearerId);
+    if (khIds.length > 0) {
+      const activeKh = pickKeyholderForWearer(p, modalActiveWearerId) || khIds[0];
+      targetCard.push(btn(
+        `Let ${getCharacterName(activeKh)} act now`,
+        "modal:keyholder_act",
+        { wearerId: modalActiveWearerId },
+        { background: C.accent, color: "#fff", width: "100%", fontSize: "11px" }
+      ));
+    }
+    const bfRemoveArmed = blindfoldRec && pendingModalRemoveId === blindfoldRec.restraintId;
+    const gagRemoveArmed = gagRec && pendingModalRemoveId === gagRec.restraintId;
     targetCard.push({
       kind: "row",
       style: { gap: "4px", flexWrap: "wrap" },
       content: [
-        btn(hasBlindfold ? "Remove Blindfold" : "+ Blindfold", "modal:toggle_blindfold", { wearerId: modalActiveWearerId }, hasBlindfold ? { fontSize: "10.5px", background: C.accent, color: "#fff" } : { fontSize: "10.5px" }),
-        btn(hasGag ? "Remove Gag" : "+ Gag", "modal:toggle_gag", { wearerId: modalActiveWearerId }, hasGag ? { fontSize: "10.5px", background: C.accent, color: "#fff" } : { fontSize: "10.5px" })
+        btn(
+          bfRemoveArmed ? "Confirm Remove?" : (hasBlindfold ? "Remove Blindfold" : "+ Blindfold"),
+          "modal:toggle_blindfold",
+          { wearerId: modalActiveWearerId },
+          bfRemoveArmed
+            ? { fontSize: "10.5px", background: C.danger, color: "#fff", border: `1px solid ${C.dangerText}`, fontWeight: "700" }
+            : (hasBlindfold ? { fontSize: "10.5px", background: C.accent, color: "#fff" } : { fontSize: "10.5px" })
+        ),
+        btn(
+          gagRemoveArmed ? "Confirm Remove?" : (hasGag ? "Remove Gag" : "+ Gag"),
+          "modal:toggle_gag",
+          { wearerId: modalActiveWearerId },
+          gagRemoveArmed
+            ? { fontSize: "10.5px", background: C.danger, color: "#fff", border: `1px solid ${C.dangerText}`, fontWeight: "700" }
+            : (hasGag ? { fontSize: "10.5px", background: C.accent, color: "#fff" } : { fontSize: "10.5px" })
+        )
       ]
     });
     content.push({ kind: "column", style: sectionStyle(), content: targetCard });
@@ -9662,9 +9855,9 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
     kind: "row",
     style: { gap: "5px", width: "100%", flexWrap: "wrap" },
     content: [
-      btn("🛑 Release All", "modal:release_all", {}, { background: C.danger, border: `1px solid ${C.dangerText}`, color: "#fff", fontSize: "10.5px", fontWeight: "700" }),
+      btn(totalWorn > 0 ? `🛑 Release All (${totalWorn})` : "🛑 Release All", "modal:release_all", {}, { background: C.danger, border: `1px solid ${C.dangerText}`, color: "#fff", fontSize: "10.5px", fontWeight: "700" }),
       btn(isMuted ? "Unmute chat" : "Mute chat", "modal:toggle_mute", {}, { flex: "1", fontSize: "10.5px" }),
-      btn("Open full Tether app ›", "modal:open_app", { wearerId: modalActiveWearerId }, { flex: "1", fontSize: "10.5px", background: C.surfaceAlt })
+      btn("Open full Tether app ›", "modal:open_app", { wearerId: modalActiveWearerId, tab: worn.length > 0 ? "home" : "gear" }, { flex: "1", fontSize: "10.5px", background: C.surfaceAlt })
     ]
   });
 
@@ -9684,7 +9877,7 @@ async function renderQuickModal(updateOnly = false): Promise<void> {
     await extClient.openModal({
       modalId: "tether_quick",
       title: "⛓️ Quick Restraints",
-      size: "small",
+      size: "medium",
       replaceExisting: true,
       content: [wrapped]
     });
@@ -9742,7 +9935,8 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id !== "act:unequip") pendingDeleteRestraintId = null;
   if (id !== "set:delete") pendingDeleteSetId = null;
   if (id !== "inv:delete") pendingDeleteInvId = null;
-  if (id !== "act:unlock") pendingUnlockRestraintId = null;
+  if (id !== "act:unlock" && id !== "modal:unlock") pendingUnlockRestraintId = null;
+  if (id !== "modal:toggle_blindfold" && id !== "modal:toggle_gag") pendingModalRemoveId = null;
   if (id !== "data:load") { pendingLoadBackup = false; pendingLoadBackupSummary = ""; }
   if (id !== "prof:select") pendingProfileSwitchId = null;
 
@@ -9821,10 +10015,11 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
   if (id === "act:edit_restraint" && p.restraints[pl.id]) {
+    pendingSwap = null;
     loadRestraintIntoFormDraft(p.restraints[pl.id]);
     currentTab = "gear";
     statusNotice = "";
-    await renderApp(); return;
+    await renderApp(false, true); return;
   }
   if (id === "act:add_time" && p.restraints[pl.id]) {
     const r = addTimeToRestraint(p, p.restraints[pl.id], Number(pl.minutes) || 0);
@@ -9853,14 +10048,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       return;
     }
     pendingUnlockRestraintId = null;
-    const lockedMin = tr.lockedSinceTs !== null ? Math.max(0, currentNowTs() - tr.lockedSinceTs) : 0;
-    const r = unlockRestraint(p, tr);
-    if (r.ok) {
-      dropHeldTier1ForWearer(tr.wearerId);
-      await syncRestraintLockToDressr(tr, false, false);
-      await emitTimerExpiryPulseRelease(p, tr, lockedMin);
-      await syncPulseModifierForWearer(p, tr.wearerId);
-    }
+    const r = await performUnlockRestraint(p, tr, false);
     setNotice(r.reason, r.ok ? "ok" : "warn");
     await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
   }
@@ -9890,7 +10078,17 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   // Inventory actions
   if (id === "inv:reequip" && p.restraints[pl.id]) {
     const ir = p.restraints[pl.id];
-    const res = await equipNewRestraint(ir.wearerId, { ...ir, equipped: true }, false);
+    const cleanOpts = stripRestraintRuntimeFields(ir);
+    const col = checkZoneCollisions(p, ir.wearerId, makeRestraintRecord(ir.wearerId, { ...cleanOpts, equipped: true }));
+    if (!col.ok && col.conflictIds.length > 0) {
+      const conflictNames = col.conflictIds.map(cid => (p.restraints[cid] ? p.restraints[cid].name : cid));
+      const hasLockedConflict = col.conflictIds.some(cid => p.restraints[cid] && p.restraints[cid].lockMode !== "none");
+      pendingSwap = { wearerId: ir.wearerId, conflictIds: col.conflictIds, conflictNames, hasLockedConflict, candidateOpts: cleanOpts, sourceInvId: ir.restraintId };
+      setNotice(col.reason, "warn");
+      await renderApp(); return;
+    }
+    pendingSwap = null;
+    const res = await equipNewRestraint(ir.wearerId, cleanOpts, false);
     if (res.ok) {
       delete (p.restraints[ir.restraintId]);
       setNotice(`Equipped ${res.restraint!.name}.${res.reply ? " — " + res.reply : ""}`, "ok");
@@ -9916,24 +10114,69 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   // Gear form actions
   if (id === "gear:wearer") {
     selectedWearerId = String(pl.wearerId || activePersonaId);
-    editingRestraintId = null;
+    pendingSwap = null;
+    if (editingRestraintId !== null) {
+      editingRestraintId = null;
+      initFormDraftForArchetype("wrist_cuffs");
+      await renderApp(false, true); return;
+    }
     await renderApp(); return;
   }
   if (id === "gear:pick_own") {
     const owns = getEffectiveProfile(selectedWearerId).owns;
     const entry = owns[pl.idx];
     editingRestraintId = null;
+    pendingSwap = null;
     if (entry) initFormDraftForArchetype(entry.archetype, entry.subtype, entry.material);
-    await renderApp(); return;
+    await renderApp(false, true); return;
   }
   if (id === "form:cancel_edit") {
     editingRestraintId = null;
+    pendingSwap = null;
     initFormDraftForArchetype("wrist_cuffs");
     setNotice("Cancelled edit.", "info");
-    await renderApp(); return;
+    await renderApp(false, true); return;
   }
-  if (id === "form:arch") { initFormDraftForArchetype(pl.archetype); await renderApp(); return; }
-  if (id === "form:mat") { formDraft.material = pl.material; await renderApp(); return; }
+  if (id === "form:arch") {
+    pendingSwap = null;
+    const prevArch = (formDraft.archetype || "wrist_cuffs") as TetherArchetype;
+    const prevDef = ARCHETYPE_MAP[prevArch] || ARCHETYPE_CATALOG[0];
+    const prevMat = formDraft.material || prevDef.defaultMaterial;
+    const keepName = formDraft.name && formDraft.name !== autoRestraintName(prevMat, prevArch) ? formDraft.name : "";
+    const keepTight = formDraft.tightness;
+    const keepLock = formDraft.lockMode;
+    const keepKh = formDraft.keyholderId;
+    const keepKnowsKh = formDraft.knowsKeyholder;
+    const keepKeyLoc = formDraft.keyLocation;
+    const keepTimerMin = formDraft.timerMinutes;
+    const keepTimerText = formDraft.timerText;
+    const keepTimerBad = formDraft.timerBad;
+    const keepConnMode = formDraft.connectionMode;
+    const keepHookA = formDraft.hookAEnabled;
+    const keepNote = formDraft.note;
+    const keepCustomMat = prevMat !== prevDef.defaultMaterial ? (prevMat as TetherMaterial) : undefined;
+    initFormDraftForArchetype(pl.archetype, undefined, keepCustomMat);
+    formDraft.name = keepName;
+    if (keepTight !== undefined) formDraft.tightness = keepTight;
+    if (keepLock !== undefined) formDraft.lockMode = keepLock;
+    if (keepKh !== undefined) formDraft.keyholderId = keepKh;
+    if (keepKnowsKh !== undefined) formDraft.knowsKeyholder = keepKnowsKh;
+    if (keepKeyLoc !== undefined) formDraft.keyLocation = keepKeyLoc;
+    if (keepTimerMin !== undefined) formDraft.timerMinutes = keepTimerMin;
+    if (keepTimerText !== undefined) formDraft.timerText = keepTimerText;
+    if (keepTimerBad !== undefined) formDraft.timerBad = keepTimerBad;
+    if (keepConnMode !== undefined) formDraft.connectionMode = keepConnMode;
+    if (keepHookA !== undefined) formDraft.hookAEnabled = keepHookA;
+    if (keepNote !== undefined) formDraft.note = keepNote;
+    await renderApp(false, true); return;
+  }
+  if (id === "form:mat") {
+    const prevMat = formDraft.material || (ARCHETYPE_MAP[formDraft.archetype] ? ARCHETYPE_MAP[formDraft.archetype].defaultMaterial : "leather");
+    const clearedAuto = !!(formDraft.name && formDraft.name === autoRestraintName(prevMat, formDraft.archetype));
+    if (clearedAuto) formDraft.name = "";
+    formDraft.material = pl.material;
+    await renderApp(false, clearedAuto); return;
+  }
   if (id === "form:tight") { formDraft.tightness = pl.tightness; await renderApp(); return; }
   if (id === "form:hand_pos") { formDraft.handPosition = pl.val; await renderApp(); return; }
   if (id === "form:self_link") { formDraft.selfLink = pl.val; await renderApp(); return; }
@@ -10001,27 +10244,34 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         initFormDraftForArchetype("wrist_cuffs");
       }
       setNotice(editRes.reason, editRes.ok ? "ok" : "error");
-      await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
+      await saveState(); await pushContext(); await syncChatButton(); await renderApp(false, editRes.ok); return;
     }
     const col = checkZoneCollisions(p, selectedWearerId, makeRestraintRecord(selectedWearerId, { ...opts, equipped: true }));
-    if (!col.ok && col.conflictId && p.restraints[col.conflictId]) {
-      pendingSwap = { conflictId: col.conflictId, conflictName: p.restraints[col.conflictId].name, candidateOpts: opts };
+    if (!col.ok && col.conflictIds.length > 0) {
+      const conflictNames = col.conflictIds.map(cid => (p.restraints[cid] ? p.restraints[cid].name : cid));
+      const hasLockedConflict = col.conflictIds.some(cid => p.restraints[cid] && p.restraints[cid].lockMode !== "none");
+      pendingSwap = { wearerId: selectedWearerId, conflictIds: col.conflictIds, conflictNames, hasLockedConflict, candidateOpts: opts };
       setNotice(col.reason, "warn");
       await renderApp(); return;
     }
     pendingSwap = null;
     const res = await equipNewRestraint(selectedWearerId, opts);
+    if (res.ok) initFormDraftForArchetype("wrist_cuffs");
     setNotice(res.ok ? `Equipped ${res.restraint!.name}.${res.reply ? " — " + res.reply : ""}` : res.reason, res.ok ? "ok" : "error");
-    await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
+    await saveState(); await pushContext(); await syncChatButton(); await renderApp(false, res.ok); return;
   }
   if (id === "form:confirm_swap" && pendingSwap) {
     const sw = pendingSwap;
     pendingSwap = null;
-    const oldR = p.restraints[sw.conflictId];
-    if (oldR) await performUnequip(p, oldR, false);
-    const res = await equipNewRestraint(selectedWearerId, sw.candidateOpts);
+    const res = await equipNewRestraint(sw.wearerId, sw.candidateOpts, false, sw.conflictIds);
+    if (res.ok) {
+      if (sw.sourceInvId && p.restraints[sw.sourceInvId] && !p.restraints[sw.sourceInvId].equipped) {
+        delete (p.restraints[sw.sourceInvId]);
+      }
+      if (!sw.sourceInvId) initFormDraftForArchetype("wrist_cuffs");
+    }
     setNotice(res.ok ? `Swapped for ${res.restraint!.name}.` : res.reason, res.ok ? "ok" : "error");
-    await saveState(); await pushContext(); await syncChatButton(); await renderApp(); return;
+    await saveState(); await pushContext(); await syncChatButton(); await renderApp(false, res.ok && !sw.sourceInvId); return;
   }
   if (id === "form:cancel_swap") {
     pendingSwap = null;
@@ -10041,7 +10291,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       await syncPulseModifierForWearer(p, selectedWearerId);
     }
     setNotice(res.reason, res.ok ? "ok" : "error");
-    await saveState(); await pushContext(); await renderApp(); return;
+    await saveState(); await pushContext(); await renderApp(false, res.ok); return;
   }
   if (id === "conn:delete") {
     const targetConn = p.connections.find(c => c.connectionId === pl.id);
@@ -10151,7 +10401,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     };
     customSetNameDraft = "";
     setNotice(`Saved custom set "${nm}".`, "ok");
-    await saveState(); await renderApp(); return;
+    await saveState(); await renderApp(false, true); return;
   }
   if (id === "set:delete" && p.sets[pl.setId] && !p.sets[pl.setId].builtIn) {
     if (pendingDeleteSetId !== pl.setId) {
@@ -10178,7 +10428,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     pendingProfileSwitchId = null;
     selectedProfileId = target;
     profileDraft = {};
-    await renderApp(); return;
+    await renderApp(false, true); return;
   }
   if (id === "prof:role") {
     getProfileOverrides(selectedProfileId).role = pl.val;
@@ -10259,7 +10509,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       if (unclear.length > 0) setNotice(`Saved profile. Note: ${unclear.join(". ")}.`, "warn");
       else setNotice("Saved profile overrides.", "ok");
     }
-    await saveState(); await pushContext(); await renderApp(); return;
+    await saveState(); await pushContext(); await renderApp(false, true); return;
   }
   if (id === "prof:remove_conflicts") {
     const wid = String(pl.wearerId || limitConflictWearerId || selectedProfileId);
@@ -10319,7 +10569,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
       const counts = countTetherDataSections(await fetchTetherDataEntries());
       const summary = describeTetherDataCounts(counts);
       if (!summary) {
-        setNotice("No <<<TETHER_DATA>>> blocks found.", "info");
+        setNotice("No Tether backup found in the lorebook.", "info");
       } else {
         pendingLoadBackup = true;
         pendingLoadBackupSummary = `The backup holds ${summary}. Pieces, sets, and profiles with the same name get the values from the backup. Tap Confirm Load to load it.`;
@@ -10330,7 +10580,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     pendingLoadBackup = false;
     pendingLoadBackupSummary = "";
     await loadTetherDataFromLorebook();
-    await renderApp(); return;
+    await renderApp(false, true); return;
   }
   // Phase 3 Home chips & keyholder actions
   if (id === "pulse:dismiss_overstim" && pl.wearerId) {
@@ -10372,7 +10622,11 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "dressr:unlock_here" && pl.id) {
     const r = p.restraints[pl.id];
-    if (r) { unlockRestraint(p, r); await syncPulseModifierForWearer(p, r.wearerId); }
+    if (r) {
+      unlockRestraint(p, r);
+      if (!r.equipped) await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+      await syncPulseModifierForWearer(p, r.wearerId);
+    }
     dressrUnlockedChips = dressrUnlockedChips.filter(c => c.restraintId !== pl.id);
     await saveState(); await pushContext(); await renderApp(); return;
   }
@@ -10407,7 +10661,11 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     if (ch && p.restraints[ch.restraintId]) {
       const r = p.restraints[ch.restraintId];
       unlockRestraint(p, r);
-      await syncRestraintLockToDressr(r, false, true);
+      if (!r.equipped) {
+        await syncRestraintRemoveFromDressr(r, { force: true, restoreReplaced: true });
+      } else {
+        await syncRestraintLockToDressr(r, false, true);
+      }
       await syncPulseModifierForWearer(p, r.wearerId);
     }
     await saveState(); await pushContext(); await renderApp(); return;
@@ -10450,6 +10708,8 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   if (id === "modal:wearer") {
     modalActiveWearerId = String(pl.wearerId || activePersonaId);
     modalSelectedRestraintId = "";
+    pendingModalRemoveId = null;
+    pendingUnlockRestraintId = null;
     statusNotice = "";
     await renderQuickModal(true); return;
   }
@@ -10482,14 +10742,44 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     setNotice(r.reason, r.ok ? "ok" : "error");
     await saveState(); await pushContext(); await renderQuickModal(true); return;
   }
+  if (id === "modal:unlock" && p.restraints[pl.id]) {
+    const tr = p.restraints[pl.id];
+    const why = unlockNeedsConfirm(tr);
+    if (why && pendingUnlockRestraintId !== tr.restraintId) {
+      pendingUnlockRestraintId = tr.restraintId;
+      setNotice(`${why} Tap Unlock again to open ${tr.name}.`, "warn");
+      await renderQuickModal(true);
+      return;
+    }
+    pendingUnlockRestraintId = null;
+    const r = await performUnlockRestraint(p, tr, false);
+    setNotice(r.reason, r.ok ? "ok" : "warn");
+    await saveState(); await pushContext(); await syncChatButton(); await renderQuickModal(true); return;
+  }
+  if (id === "modal:keyholder_act" && pl.wearerId) {
+    const wid = String(pl.wearerId);
+    const activeKh = pickKeyholderForWearer(p, wid);
+    setNotice(`Asking ${activeKh ? getCharacterName(activeKh) : "the keyholder"} to act... Please wait.`, "info");
+    await renderQuickModal(true);
+    const res = await runKeyholderTurnForWearer(wid, { manual: true });
+    setNotice(res.summary, res.ok ? "ok" : "warn");
+    await renderQuickModal(true); return;
+  }
   if (id === "modal:toggle_blindfold" || id === "modal:toggle_gag") {
     const wid = String(pl.wearerId || modalActiveWearerId || activePersonaId);
     const arch: TetherArchetype = id === "modal:toggle_blindfold" ? "blindfold" : "gag";
     const existing = getEquippedRestraints(p, wid).find(r => r.archetype === arch);
     if (existing) {
+      if (existing.lockMode !== "none" && pendingModalRemoveId !== existing.restraintId) {
+        pendingModalRemoveId = existing.restraintId;
+        setNotice(`${existing.name} is locked. Tap again to remove it.`, "warn");
+        await renderQuickModal(true); return;
+      }
+      pendingModalRemoveId = null;
       await performUnequip(p, existing, true);
       setNotice(`Removed ${existing.name}.`, "ok");
     } else {
+      pendingModalRemoveId = null;
       const res = await equipNewRestraint(wid, { archetype: arch }, false);
       setNotice(res.ok ? `Equipped ${res.restraint!.name}.${res.reply ? " — " + res.reply : ""}` : res.reason, res.ok ? "ok" : "error");
     }
@@ -10514,7 +10804,8 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
   }
   if (id === "modal:open_app") {
     if (pl.wearerId) selectedWearerId = String(pl.wearerId);
-    currentTab = "gear";
+    currentTab = (pl.tab === "home" || pl.tab === "gear" || pl.tab === "profiles" || pl.tab === "settings") ? pl.tab : "gear";
+    statusNotice = "";
     await extClient.closeModal("tether_quick");
     await renderApp(true);
     return;
@@ -10592,6 +10883,9 @@ extClient.onCommand(async (command, params, hostCtx) => {
   await loadState();
   if (await refreshHostContext(hostCtx)) await saveState();
   if (command === "chat_status_bar" && params) {
+    statusNotice = "";
+    pendingModalRemoveId = null;
+    pendingUnlockRestraintId = null;
     if (!lastModalParams || lastModalParams.threadId !== String(params.threadId || "")) {
       modalActiveWearerId = "";
     }
