@@ -101,6 +101,8 @@ function createVibesHarness(opts = {}) {
     loreEntries: opts.loreEntries ? JSON.parse(JSON.stringify(opts.loreEntries)) : [],
     locations: opts.locations ? JSON.parse(JSON.stringify(opts.locations)) : {},
     wardrobes: opts.wardrobes ? JSON.parse(JSON.stringify(opts.wardrobes)) : {},
+    outfits: opts.outfits ? JSON.parse(JSON.stringify(opts.outfits)) : {},
+    relationshipLines: opts.relationshipLines || [],
     outfitAdds: [],
     outfitRemoves: [],
     addOutfitFallback: opts.addOutfitFallback === true,
@@ -263,6 +265,11 @@ function createVibesHarness(opts = {}) {
         reply(true, { entries: hostState.loreEntries });
       } else if (m === "getEffectiveLocation") {
         reply(true, hostState.locations[p.characterId] || { source: "base", locationId: "", locationName: "", areaName: "", placeCategory: "", isPublic: false, locationProvider: { running: false } });
+      } else if (m === "getOutfitStack") {
+        const eff = hostState.outfits[p.characterId];
+        reply(true, { characterId: p.characterId, effective: eff || { source: "base", v5Tags: "", proseSummary: "" }, layers: [] });
+      } else if (m === "getRoleplayContextBundle") {
+        reply(true, { relationshipLines: hostState.relationshipLines });
       } else if (m === "getWardrobe") {
         reply(true, hostState.wardrobes[p.characterId] || { worn: [], items: [] });
       } else if (m === "addOutfitItem") {
@@ -524,7 +531,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.6.0");
+  assert.equal(h.hostState.manifest.version, "1.7.0");
   assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
@@ -3199,6 +3206,68 @@ await test("89. 1.6.0: the answer of a contact has a name and a result, and rows
   }
   await openQuickIn(h, "char_mira");
   h.hostState.modals.vibes_quick.content.forEach(walk);
+});
+
+await test("90. 1.7.0: the consent question has the character, place, clothes and Pulse state", async () => {
+  const h = createVibesHarness({
+    loreEntries: [
+      { id: "char_nora", displayName: "Nora", text: "Nora sells boats." },
+      { id: "char_mira", displayName: "Mira", text: "Mira is a careful librarian.\n## vibes:wear_attitude=shy\n## streamr: never_lewd\n## Past: She grew up here.\nShe trusts Alex. She costs $& and ${CHAR_NAME}." }
+    ],
+    locations: { char_mira: { source: "provider", locationId: "loc1", locationName: "City Library", areaName: "Reading Room", placeCategory: "work_school", isPublic: true } },
+    outfits: { char_mira: { source: "provider", proseSummary: "a long green dress and boots", v5Tags: "green dress" } },
+    relationshipLines: ["[ Mira has the following relation to Alex: girlfriend ]"]
+  });
+  await h.boot();
+  await h.open();
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:result", snapshots: { char_mira: { arousal: 62, arousalBand: "aroused", composure: 35, sensitivity: 10, brakeReasons: ["public place"], profileSummary: { limits: ["wax"] } } }, mutedThreadIds: [] });
+  await h.addToy("Egg", "char_mira");
+  const text = h.hostState.generateCalls[0].messages[0].content;
+  for (const part of [
+    "Alex asks Mira to wear a Egg",
+    "Mira is a careful librarian.",
+    "She trusts Alex. She costs $& and ${CHAR_NAME}.",
+    "Relationship: Mira has the following relation to Alex: girlfriend",
+    "Current location: City Library, Reading Room (work school, public, strangers can be there)",
+    "Current clothing: a long green dress and boots",
+    "arousal 62 of 100 (aroused), composure 35 of 100 (close to losing self-control), held back by: public place",
+    "Attitude to toys: shy",
+    "Limits: wax."
+  ]) assert.ok(text.includes(part), part + "\n---\n" + text);
+  assert.ok(!text.includes("## vibes:") && !text.includes("never_lewd") && text.includes("## Past: She grew up here.") && !text.includes("Nora"), "No tag lines and no other character");
+});
+
+await test("91. 1.7.0: a new Pulse answer wins over the last snapshot, and an app switch that is off keeps its part out", async () => {
+  const h = createVibesHarness({
+    locations: { char_mira: { source: "provider", locationId: "loc1", locationName: "City Library", isPublic: true } },
+    outfits: { char_mira: { source: "provider", proseSummary: "a green dress" } }
+  });
+  await h.boot();
+  await h.open();
+  await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:result", snapshots: { char_mira: { arousal: 10, composure: 90 } }, mutedThreadIds: [] });
+  const send = h.hostState.broadcasts.push.bind(h.hostState.broadcasts);
+  let asked = 0;
+  h.hostState.broadcasts.push = m => {
+    const n = send(m);
+    if (m.type === "naiphone:intimacy:query" && m.characterIds.length === 1) {
+      asked++;
+      void h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:result", requestId: m.requestId, snapshots: { char_mira: { arousal: 80, composure: 20 } } });
+    }
+    return n;
+  };
+  await h.addToy("Egg", "char_mira");
+  const last = () => h.hostState.generateCalls[h.hostState.generateCalls.length - 1].messages[0].content;
+  assert.ok(asked > 0 && last().includes("arousal 80 of 100, composure 20 of 100"), last());
+
+  for (const key of ["pulse", "dressr", "mapr"]) await h.action("set_integ_toggle", { key });
+  await h.addToy("Ring", "char_mira", { dev_arch: "ring" });
+  assert.equal(h.hostState.generateCalls.length, 2);
+  assert.ok(last().includes("Character details:\nnot known"));
+  assert.ok(last().includes("Current location: not known"));
+  assert.ok(last().includes("Current clothing: not known"));
+  assert.ok(last().includes("Current body and mind: not known"));
+  assert.ok(!/arousal \d|green dress|City Library/.test(last()), last());
+  assert.equal(h.dev("Ring").equipped, true);
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

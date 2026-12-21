@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797820784224
-version: 1.6.0
+updatedAt: 1797863470017
+version: 1.7.0
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.6.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.7.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.7.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -1358,7 +1358,22 @@ function pruneDeletedContacts(): boolean {
 }
 
 const CONSENT_INSTRUCTION_KEY = "vibes_consent_check";
-const CONSENT_INSTRUCTION = "Decide in character whether ${CHAR_NAME} accepts or refuses wearing a ${DEVICE_NAME} (${ARCHETYPE}, zone: ${ZONE}). Attitude: ${ATTITUDE}. Public play: ${PUBLIC_PLAY}. Limits: ${LIMITS}. Reply strictly with JSON: {\"accepted\": true|false, \"reply\": \"one short in-character sentence\"}";
+// 1.7.0: the character, place, clothes and Pulse state come from getConsentDetails. A part that nobody knows says so.
+const CONSENT_INSTRUCTION = [
+  "Decide in character whether ${CHAR_NAME} accepts or refuses. ${ASKER_NAME} asks ${CHAR_NAME} to wear a ${DEVICE_NAME} (${ARCHETYPE}, zone: ${ZONE}) right now.",
+  "",
+  "Character details:",
+  "${CHARACTER}",
+  "",
+  "Relationship: ${RELATIONSHIP}",
+  "Current location: ${LOCATION}",
+  "Current clothing: ${CLOTHING}",
+  "Current body and mind: ${PULSE_STATE}",
+  "Attitude to toys: ${ATTITUDE}. Public play: ${PUBLIC_PLAY}. Limits: ${LIMITS}.",
+  "",
+  "Base the answer on who ${CHAR_NAME} is, on the relationship, on the place and who can be there, on whether the clothing hides the toy, and on the current body and mind. High arousal can make the idea more tempting, and low composure can make the answer less guarded. Neither one replaces consent, limits or free will.",
+  "Reply strictly with JSON: {\"accepted\": true|false, \"reply\": \"one short in-character sentence\"}"
+].join("\n");
 const CONTROLLER_TURN_KEY = "vibes_controller_turn";
 const CONTROLLER_TURN_INSTRUCTION = "You are ${CONTROLLER_NAME}, controlling ${WEARER_NAME}'s remote vibrator (${DEVICE_NAME}, max ${POWER_MAX}%, current ${INTENSITY}% ${PATTERN}, edge cap ${EDGING_CAP}). Style: ${STYLE}. Note: ${NOTE}. Privacy: ${PRIVACY}. Pulse telemetry: ${TELEMETRY}. Recent exchange: ${EXCHANGE}. Choose your next remote action. Reply strictly with JSON: {\"intensity\": 0-${POWER_MAX}, \"pattern\": \"steady|pulse|wave|random|escalate|burst\", \"edgingCap\": true|false, \"action\": \"set|zap|tease_cut|hold\", \"reason\": \"short phrase\"}";
 const MISCHIEF_INSTRUCTION_KEY = "vibes_background_mischief";
@@ -2004,6 +2019,129 @@ function matchesLimit(device: VibesDevice, limits: string[]): boolean {
   return false;
 }
 
+const MAX_CONSENT_CHARACTER = 4000;
+
+// The lorebook text (or the character sheet) of a contact, without the tag lines for apps.
+async function getCharacterDetails(charId: string): Promise<string> {
+  try {
+    const res = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: true }, 6000);
+    const list: any[] = Array.isArray(res && res.entries) ? res.entries : (Array.isArray(res) ? res : []);
+    const name = getContactName(charId).trim().toLowerCase();
+    const entry = list.find(e => e && String(e.lorebookId || e.id || "") === charId)
+      || list.find(e => e && String(e.displayName || e.name || "").trim().toLowerCase() === name);
+    let text = String((entry && entry.text) || "")
+      .split(/\r?\n/)
+      // A tag line starts with a small letter ("## streamr: never_lewd"). A heading ("## Background: ...") stays.
+      .filter(line => !/^\s*##\s*[a-z]+:/.test(line))
+      .join("\n")
+      .trim();
+    if (text.length > MAX_CONSENT_CHARACTER) {
+      text = text.slice(0, MAX_CONSENT_CHARACTER);
+      const end = Math.max(text.lastIndexOf("\n"), text.lastIndexOf(". ") + 1);
+      if (end > MAX_CONSENT_CHARACTER / 2) text = text.slice(0, end).trim();
+    }
+    return text;
+  } catch {
+    return "";
+  }
+}
+
+async function getRelationshipDetails(charId: string): Promise<string> {
+  try {
+    const res = await extClient.rpc<any>("getRoleplayContextBundle", {
+      participantIds: [charId, activePersonaId],
+      appId: APP_ID,
+      includeLore: false,
+      includeEnvironment: false,
+      includePersonaPrompt: false,
+      includeBloomr: false,
+      includeLocations: false
+    }, 6000);
+    const lines = Array.isArray(res && res.relationshipLines) ? res.relationshipLines : [];
+    return lines.map((x: any) => String(x || "").replace(/^\s*\[\s*|\s*\]\s*$/g, "")).filter(Boolean).join(". ");
+  } catch {
+    return "";
+  }
+}
+
+function describeConsentLocation(loc: any): string {
+  if (!loc || loc.source === "base" || loc.enabledForApp === false || (loc.locationProvider && loc.locationProvider.running === false)) return "";
+  const names: string[] = [];
+  for (const x of [loc.locationName, loc.areaName, loc.districtName]) {
+    const n = String(x || "").trim();
+    if (n && names.indexOf(n) < 0) names.push(n);
+  }
+  if (!names.length) return "";
+  const facts: string[] = [];
+  if (loc.isHome === true) facts.push("home");
+  else if (loc.placeCategory) facts.push(String(loc.placeCategory).replace(/_/g, " "));
+  if (loc.isPublic === true) facts.push("public, strangers can be there");
+  else if (loc.isPublic === false) facts.push("private");
+  return `${names.join(", ")}${facts.length ? ` (${facts.join(", ")})` : ""}`;
+}
+
+async function getClothingDetails(charId: string): Promise<string> {
+  if (!state.settings.integrations.dressr) return "";
+  try {
+    const res = await extClient.rpc<any>("getOutfitStack", { characterId: charId, appId: APP_ID, allowIntimate: true }, 3000);
+    const eff = res && res.effective;
+    return String((eff && (eff.proseSummary || eff.v5Tags)) || "").trim().slice(0, 600);
+  } catch {
+    return "";
+  }
+}
+
+function describeConsentPulse(snap: any): string {
+  if (!snap || typeof snap !== "object") return "";
+  const parts: string[] = [];
+  if (typeof snap.arousal === "number") parts.push(`arousal ${Math.round(snap.arousal)} of 100${snap.arousalBand ? ` (${snap.arousalBand})` : ""}`);
+  else if (snap.arousalBand) parts.push(`arousal: ${snap.arousalBand}`);
+  if (typeof snap.composure === "number") {
+    const c = Math.round(snap.composure);
+    parts.push(`composure ${c} of 100 (${c >= 70 ? "calm and in control" : c >= 40 ? "a little flustered" : "close to losing self-control"})`);
+  }
+  if (typeof snap.sensitivity === "number" && snap.sensitivity >= 50) parts.push(`sensitivity ${Math.round(snap.sensitivity)} of 100`);
+  if (snap.overstimulated) parts.push("overstimulated");
+  if (snap.inRefractory) parts.push("just had a climax and needs a pause");
+  else if (snap.inAfterglow) parts.push("in the afterglow of a climax");
+  const brakes = Array.isArray(snap.brakeReasons) ? snap.brakeReasons.map(String).filter(Boolean) : [];
+  if (brakes.length) parts.push(`held back by: ${brakes.join(", ")}`);
+  return parts.join(", ");
+}
+
+// 1.7.0: a new answer from Pulse, or else the last snapshot. The wait is under one second, because a longer
+// queryPulse without an answer marks Pulse as gone.
+async function getConsentPulseSnapshot(charId: string): Promise<any | null> {
+  if (!pulseConnected || !state.settings.integrations.pulse) return null;
+  const res = await queryPulse([charId], 500);
+  return (res && res.snapshots && res.snapshots[charId]) || pulseSnapshots[charId] || null;
+}
+
+// 1.7.0: all that the AI needs to answer as this contact. Each part has its own time limit, and a part that
+// fails does not stop the question.
+async function getConsentDetails(charId: string): Promise<{ vars: Record<string, string>; pulseLimits: string[] }> {
+  const [character, relationship, clothing, snap] = await Promise.all([
+    getCharacterDetails(charId),
+    getRelationshipDetails(charId),
+    getClothingDetails(charId),
+    getConsentPulseSnapshot(charId),
+    refreshLocations([charId])
+  ]);
+  const note = String(getEffectiveProfile(charId).note || "").trim();
+  const summary = snap && snap.profileSummary;
+  return {
+    vars: {
+      ASKER_NAME: activePersonaName || "The player",
+      CHARACTER: [character, note ? `Note about toys: ${note}` : ""].filter(Boolean).join("\n") || "not known",
+      RELATIONSHIP: relationship || "see the character details",
+      LOCATION: (state.settings.integrations.mapr && describeConsentLocation(locationCache[charId])) || "not known",
+      CLOTHING: clothing || "not known, so use the usual clothes from the character details",
+      PULSE_STATE: describeConsentPulse(snap) || "not known"
+    },
+    pulseLimits: summary && Array.isArray(summary.limits) ? summary.limits.map(String).filter(Boolean) : []
+  };
+}
+
 async function checkContactConsent(device: VibesDevice): Promise<{ accepted: boolean; reply: string }> {
   if (!state.settings.consentCheck) return { accepted: true, reply: "" };
   if (device.wearerId === activePersonaId || device.wearerId === PROTAGONIST_ID) {
@@ -2018,14 +2156,17 @@ async function checkContactConsent(device: VibesDevice): Promise<{ accepted: boo
   const attitude = ov.wearAttitude || "neutral";
   const publicPlay = ov.publicPlay || "cautious";
   try {
+    const details = await getConsentDetails(device.wearerId);
+    const allLimits = limits.concat(details.pulseLimits.filter(x => !limits.some(y => y.toLowerCase() === x.toLowerCase())));
     const prompt = await getConsentPrompt({
+      ...details.vars,
       CHAR_NAME: charName,
       DEVICE_NAME: device.name,
       ARCHETYPE: device.archetype,
       ZONE: device.zone.replace(/_/g, " "),
       ATTITUDE: attitude,
       PUBLIC_PLAY: publicPlay,
-      LIMITS: limits.length ? limits.join(", ") : "none"
+      LIMITS: allLimits.length ? allLimits.join(", ") : "none"
     });
     const raw = await extClient.rpc("budgetGenerate", {
       messages: [{ role: "user", content: prompt }],

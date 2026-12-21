@@ -2,6 +2,11 @@
 
 Newest first. These notes are for players: new features, changes and fixes in the Vibes app. The NAIPhone changelog does not list Vibes.
 
+## 1.7.0
+- When you ask a contact to wear a toy, the AI now knows much more about the contact. It gets the character details, the relationship with you, the current location (Mapr), the current clothing (Dressr) and the state in Pulse, such as arousal and composure. So the answer fits the character and the moment better.
+- The limits that you typed in Pulse are now part of the question too.
+- If you changed the text of this AI instruction yourself, reset it to get the new details.
+
 ## 1.6.0
 - A toy card says why it does nothing: the battery is empty, or a Bluetooth toy is too far away. A toy with a low battery has a Charge button on its card.
 - When Stealth lowers the power, Vibes tells you, and the card shows the highest power that Stealth allows.
