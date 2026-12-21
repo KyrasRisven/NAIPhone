@@ -2,6 +2,21 @@
 
 Newest first. These notes are for players: new features, changes and fixes in the Pulse app. The NAIPhone changelog does not list Pulse.
 
+## 1.4.0
+- New: manual `-15` / `+15` buttons for Arousal and Poise on active Scene cards to fix missed keyword cues in one tap without extra AI calls.
+- New: a Recent changes log inside the expanded Gas/Brake panel showing why meters moved, slowed, or hit a cap (cleared on Undo/Redo/Delete).
+- New: one-tap presets on the Links tab (`Shared touch`, `Delayed echo`, `Tease lock`), pending delayed-echo list with Cancel, and remaining time on expiring links.
+- New: a compact `You` live strip on Scene and in the 💓 chat window whenever your character has active heat, modifiers, stimuli, link echoes, or a locked device.
+- New: a `Hints: On/Off` toggle on Profile, Body, and Links, plus a `Fine-tune response` section on Profile so the core settings stay at the top.
+- Change: Pulse sends short plain-language trait descriptions to the AI instead of internal IDs.
+- Change: Pulse no longer redirects to the Body tab on open when Your body is unset (it prompts only when linking your character).
+- Change: the 💓 chat window now opens at medium size, shows any queued beat with a Clear button, applies Stop / Pull back to all adults in a group, and shows toast confirmations.
+- Change: the nav bar shows compact active counts (`Scene 2`, `Links 2`), meters use a shared 2x2 grid, Save buttons name their section, and hidden underage/unset-age contacts show a count.
+- Fixed: collapsible sections (`Continuity & marks`, `Fine-tune response`, `Fantasy / Unrealistic`, `More link options`, `Preview context`, `Connected apps`) stay open across taps.
+- Fixed: Enter now saves in all text inputs without double-saving, custom beat notes clear after Set/Enter, and muted chats show a single working Unmute button in the 💓 window.
+- Fixed: opening Pulse from a calm or muted chat keeps that chat selected, ending or cooling down a scene clears it from the view, and both modals use a dark background for light NovelAI themes.
+- Fixed: opening Links from a contact sets From/To cleanly, picking the opposite character swaps them, and overlapping links show a warning. Armed two-tap buttons reset automatically when you tap another control.
+
 ## 1.3.2
 - Change: Log climax asks for a second tap, in the app and in the 💓 chat window, because a climax cannot be undone.
 - Change: the 💓 button in Messenger chats is on by default in a new story. Taps in the 💓 chat window respond faster.

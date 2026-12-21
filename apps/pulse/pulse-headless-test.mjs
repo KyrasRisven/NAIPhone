@@ -584,7 +584,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.3.2");
+    assert.equal(h.host.manifest.version, "1.4.0");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -1295,7 +1295,13 @@ const QUIET = { msgId: "q", senderId: "char_mira", text: "Okay." };
 const R2 = { msgId: "r2", senderId: "char_mira", text: "I smile and caress your hand." };
 const removed = (msgIds, reason) => ({ type: "naiphone:thread:messagesRemoved", contactId: "char_mira", threadId: DM, msgIds, reason });
 const rewrite = (phase, msgIds, reason) => ({ type: "naiphone:thread:replyRewrite", requestId: "rq1", phase, contactId: "char_mira", threadId: DM, msgIds, reason });
-const meters = st => JSON.parse(JSON.stringify({ phy: st.personas[ME].physiology, sc: st.personas[ME].scenes[DM], pairs: st.pairs }));
+const meters = st => {
+  const raw = JSON.parse(JSON.stringify({ phy: st.personas[ME].physiology, sc: st.personas[ME].scenes[DM], pairs: st.pairs }));
+  for (const k of Object.keys(raw.phy || {})) {
+    if (raw.phy[k] && typeof raw.phy[k] === "object") delete raw.phy[k].recentLog;
+  }
+  return raw;
+};
 async function warm(h, nudge = "hold back") {
   // One earlier heated turn, then a queued nudge.
   await h.boot();
@@ -3301,7 +3307,8 @@ test("63. UI/UX fixes: speed slider, Body conflicts, Quick Modal group switch, L
     // 2. Anatomy note appears in static context and round-trips through <<<PULSE_DATA>>>
     assert.match(staticOf(h, DM), /Anatomy: slim waist, faint freckles/);
 
-    // 3. Marks edit preserves existing aftermath kind and clearsOnBathe
+    // 3. Marks edit preserves existing aftermath kind and clearsOnBathe (open Continuity & marks first)
+    await h.clickButton(h.host.lastRender.root, /Continuity & marks/);
     const marksInp = findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira");
     assert.ok(marksInp, "marks input should exist");
     assert.equal(marksInp.immediate, undefined, "text inputs should not fire immediate IPC by default");
@@ -3318,8 +3325,9 @@ test("63. UI/UX fixes: speed slider, Body conflicts, Quick Modal group switch, L
     await h.clickButton(h.host.lastRender.root, /Tap again: delete scene/);
     assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM], undefined, "second tap should delete scene");
 
-    // 5. Body screen displays conflict warnings and Traits (2/6)
+    // 5. Body screen displays conflict warnings and Traits (2/6) inside Fantasy / Unrealistic
     await h.clickButton(h.host.lastRender.root, "Body");
+    await h.clickButton(h.host.lastRender.root, /Fantasy \/ Unrealistic/);
     const bodyText = collectText(h.host.lastRender.root).join("\n");
     assert.match(bodyText, /orgasm_lock overrides quick_peak/);
     assert.match(bodyText, /orgasm_lock overrides refractory=cascade/);
@@ -3410,6 +3418,7 @@ test("64. Trait conflict warning flags next to checkboxes without disabling them
     await h.boot();
     await h.openApp();
     await h.clickButton(h.host.lastRender?.root, "Body");
+    await h.clickButton(h.host.lastRender?.root, /Fantasy \/ Unrealistic/);
     const root = h.host.lastRender?.root;
 
     const getChk = (id) => findNode(root, n => n.kind === "checkboxInput" && n.fieldKey === `ptr_${id}`);
@@ -3496,7 +3505,8 @@ test("65. 1.3.2 UI: Links tab from a scene, name pickers, typed link text, and a
     assert.match(text, /[→↔]/);
     assert.doesNotMatch(text, /<->|->/);
 
-    // A typed note applies on any tap, without its Save button
+    // A typed note applies on any tap, without its Save button (open More link options first)
+    await h.clickButton(h.host.lastRender?.root, /More link options/);
     await h.sendUiEvent({ actionId: "noop", eventKind: "click", drafts: { [`lnote_${lnk.linkId}`]: "twin rings" } });
     assert.equal(h.getState().personas.__PROTAGONIST__.links[0].note, "twin rings");
 
@@ -3506,6 +3516,263 @@ test("65. 1.3.2 UI: Links tab from a scene, name pickers, typed link text, and a
     const qm = { kind: "column", content: h.host.modals.pulse_quick.content };
     await h.clickButton(qm, "Hold back", "pulse_quick");
     assert.equal(h.host.rpcCounts.getContacts || 0, before, "a tap in the Quick modal makes no host call");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("66. 1.4.0 UI: handoff, manual nudge, confirm reset, presets, hints toggle, recentLog, and modals", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {
+      char_mira: { overrides: { traits: ["quick_peak"] }, learned: [], sourceHash: "" }
+    },
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_mira: { arousal: 40, excitation: 40, composure: 80, sensitivity: 100, stamina: 90, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] },
+          __PROTAGONIST__: { arousal: 25, excitation: 25, composure: 90, sensitivity: 100, stamina: 95, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] }
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {
+          [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "warm", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 40, counted: false } } }
+        }
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    await h.openApp();
+
+    // 1. No unset-bodyWords redirect on open; lands on Scene
+    const openText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(openText, /Scene 1/, "nav bar shows compact Scene count");
+    assert.match(openText, /You \(/, "persona live strip shown on active Scene");
+
+    // 2. Nav buttons keep nowrap style
+    const sceneNav = findButton(h.host.lastRender.root, /Scene 1/);
+    assert.equal(sceneNav.style.whiteSpace, "nowrap");
+
+    // 3. Manual +15 / -15 Arousal & Poise buttons update meters and log recentLog
+    const arousalPlus = findNode(h.host.lastRender.root, n => n.kind === "button" && n.text === "+15" && String(n.actionId || "").includes("arousal"));
+    assert.ok(arousalPlus || findButton(h.host.lastRender.root, "+15"), "manual +15 button exists");
+    await h.clickButton(h.host.lastRender.root, "+15");
+    const phyAfter = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+    assert.equal(phyAfter.arousal, 55, "manual +15 increases arousal by 15");
+    assert.ok((phyAfter.recentLog || []).some(e => /Manual:/.test(e.text)), "manual adjustment logged in recentLog");
+
+    // 4. Plain trait phrase in static block (no raw trait id)
+    assert.match(staticOf(h, DM), /reaches climax quickly once close/i);
+    assert.doesNotMatch(staticOf(h, DM), /quick_peak/);
+
+    // 5. Confirm state auto-resets when clicking a different button
+    await h.clickButton(h.host.lastRender.root, "Cool down");
+    assert.ok(findButton(h.host.lastRender.root, /Tap again: reset meters/), "first tap arms Cool down confirm");
+    await h.clickButton(h.host.lastRender.root, "Log climax");
+    assert.ok(findButton(h.host.lastRender.root, /Tap again: log climax/), "tapping Log climax resets Cool down and arms Log climax");
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].active, true, "Cool down was not executed");
+
+    // 6. Toggle section stays open across redraws; Hints toggle works
+    await h.clickButton(h.host.lastRender.root, /Continuity & marks/);
+    assert.ok(findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira"));
+    await h.clickButton(h.host.lastRender.root, "Preview context");
+    assert.ok(findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira"), "Continuity & marks remains open after redraw");
+
+    // 7. Quick modal uses dark bg wrapper and medium size
+    await h.sendCommand("chat_status_bar", { contactId: "char_mira", threadId: DM, isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"] });
+    const qmModal = h.host.modals.pulse_quick;
+    assert.equal(qmModal.size, "medium", "Quick modal uses medium size");
+    assert.ok(qmModal.content && qmModal.content.length > 0 && qmModal.content[0].style?.background, "Quick modal wraps content in dark background column");
+    const qmRoot = { kind: "column", content: qmModal.content };
+    await h.clickButton(qmRoot, "Hold back", "pulse_quick");
+    const qmText2 = collectText({ kind: "column", content: h.host.modals.pulse_quick.content }).join(" | ");
+    assert.match(qmText2, /Queued beat:/);
+    assert.match(qmText2, /Clear/);
+    await h.clickButton({ kind: "column", content: h.host.modals.pulse_quick.content }, "Clear", "pulse_quick");
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].nudge, "");
+
+    // 8. Links presets and hints toggle
+    await h.clickButton(h.host.lastRender.root, "Links");
+    const linksText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(linksText, /Shared touch/);
+    assert.match(linksText, /Delayed echo/);
+    assert.match(linksText, /Tease lock/);
+    assert.match(linksText, /Hints: On/);
+    await h.clickButton(h.host.lastRender.root, /Hints: On/);
+    assert.match(collectText(h.host.lastRender.root).join(" | "), /Hints: Off/);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("67. 1.4.0 UI: calm handoff, muted modal, group stop, submit/nudge, story empty state, links, log, and non-adult count", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const findAllButtons = (node, pred, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (node.kind === "button" && pred(node)) out.push(node);
+    for (const c of node.content || []) findAllButtons(c, pred, out);
+    return out;
+  };
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {
+      char_mira: { overrides: { traits: ["heat_cycle"] }, learned: [], sourceHash: "" }
+    },
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_mira: { arousal: 50, excitation: 50, composure: 80, sensitivity: 100, stamina: 90, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] },
+          char_nyx: { arousal: 55, excitation: 55, composure: 75, sensitivity: 100, stamina: 90, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] }
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+
+    // 1. Calm-chat handoff with unset bodyWords -> Start tracking -> Cool down returns to idle Scene & shows non-adult count
+    await h.openApp("deep_link", { threadId: DM, contactId: "char_mira", isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"] });
+    const handoffText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(handoffText, /Start tracking this chat/, "calm handoff card is shown");
+    await h.clickButton(h.host.lastRender.root, "Start tracking this chat");
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].active, true, "Start tracking activates scene");
+
+    // 2. Manual -15 on heat_cycle contact clamps at 45 floor; Gas/Brake shows Recent changes log
+    await h.clickButton(h.host.lastRender.root, "-15");
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal, 45, "heat_cycle floor clamps manual -15 at 45");
+    await h.clickButton(h.host.lastRender.root, /Gas \d+ · Focus/);
+    assert.match(collectText(h.host.lastRender.root).join(" | "), /Recent changes/, "Recent changes log visible inside expanded Gas/Brake");
+
+    // 3. Continuity text input onSubmit saves value
+    await h.clickButton(h.host.lastRender.root, /Continuity & marks/);
+    const marksInp = findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira");
+    assert.ok(marksInp && marksInp.submitActionId, "marks input exposes submitActionId for Enter-to-save");
+    await h.sendUiEvent({ actionId: marksInp.submitActionId, eventKind: "submit", value: "red blush", drafts: { marks_char_mira: "red blush" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.marks[0]?.text, "red blush");
+
+    // 4. custom_nudge fieldKey rotation on Set and Scene Clear chip
+    const nudgeInp1 = findNode(h.host.lastRender.root, n => String(n.fieldKey || "").startsWith("custom_nudge_"));
+    assert.ok(nudgeInp1, "custom_nudge input has sequence fieldKey");
+    await h.sendUiEvent({ actionId: nudgeInp1.submitActionId, eventKind: "submit", value: "tease slowly", drafts: { [nudgeInp1.fieldKey]: "tease slowly" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].nudge, "tease slowly");
+    const nudgeInp2 = findNode(h.host.lastRender.root, n => String(n.fieldKey || "").startsWith("custom_nudge_"));
+    assert.notEqual(nudgeInp2.fieldKey, nudgeInp1.fieldKey, "custom_nudge fieldKey rotates after submit");
+    await h.clickButton(h.host.lastRender.root, /^Clear$/);
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].nudge, "", "Scene Clear chip clears queued beat");
+
+    // 5. Cool down clears _selectedSceneKey and returns to idle Scene screen with hidden non-adult count
+    await h.clickButton(h.host.lastRender.root, "Cool down");
+    await h.clickButton(h.host.lastRender.root, /Tap again: reset meters/);
+    const idleText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(idleText, /hidden \(age under 18 or unset\)/, "idle Scene shows hidden non-adult contact count");
+    assert.doesNotMatch(idleText, /Tap again: reset meters/, "ended scene is no longer stuck on screen");
+
+    // 6. Story scene empty-state guide and quick contact adder
+    await h.clickButton(h.host.lastRender.root, /Start Story scene/);
+    const storyText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(storyText, /No characters in this Story scene yet|add a contact|next story passage/i, "empty Story scene shows guide");
+    await h.clickButton(h.host.lastRender.root, /\+ Mira/);
+    const stStory = h.getState().personas.__PROTAGONIST__.scenes.story;
+    assert.ok(stStory && stStory.participantIds.includes("char_mira"), "quick contact adder adds Mira to Story scene");
+
+    // 7. Quick Modal muted view shows exactly one Unmute button and refreshes out of muted view
+    const mutedSeed = h.getState();
+    mutedSeed.personas.__PROTAGONIST__.mutedThreads = [DM];
+    const hMuted = createPulseHarness({ initialState: mutedSeed });
+    try {
+      await hMuted.boot();
+      await hMuted.sendCommand("chat_status_bar", { contactId: "char_mira", threadId: DM, isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"] });
+      const mutedModalRoot = { kind: "column", content: hMuted.host.modals.pulse_quick.content };
+      const unmuteBtns = findAllButtons(mutedModalRoot, b => /Unmute/i.test(b.text || ""));
+      assert.equal(unmuteBtns.length, 1, "muted Quick Modal shows exactly one Unmute button");
+      await hMuted.clickButton(mutedModalRoot, /Unmute/i, "pulse_quick");
+      assert.equal(hMuted.getState().personas.__PROTAGONIST__.mutedThreads.includes(DM), false, "clicking Unmute unmutes thread");
+      const unmutedModalText = collectText({ kind: "column", content: hMuted.host.modals.pulse_quick.content }).join(" | ");
+      assert.match(unmutedModalText, /Stop \/ Pull back/, "Quick Modal refreshes immediately out of muted view");
+    } finally {
+      hMuted.dispose();
+    }
+
+    // 8. Quick Modal group Stop / Pull back hits all adult members and emits toast
+    const toastsBefore = h.host.toasts.length;
+    await h.sendCommand("chat_status_bar", { contactId: "grp_adults", threadId: "grp_adults", isGroup: true, memberIds: ["char_mira", "char_nyx", "__PROTAGONIST__"] });
+    const grpRoot = { kind: "column", content: h.host.modals.pulse_quick.content };
+    const nyxBefore = h.getState().personas.__PROTAGONIST__.physiology.char_nyx.arousal;
+    await h.clickButton(grpRoot, "Stop / Pull back", "pulse_quick");
+    assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_nyx.arousal < nyxBefore, "group Stop / Pull back lowers Nyx's arousal too");
+    assert.ok(h.host.toasts.length > toastsBefore, "Quick Modal Stop / Pull back emits toast feedback");
+
+    // 9. Links: swap on same-character pick, overlapping-link warning, TTL display, and Pending Echoes
+    await h.clickButton(h.host.lastRender.root, "Links");
+    await h.clickButton(h.host.lastRender.root, /^\+ Link/);
+    const linksAfterAdd = h.getState().personas.__PROTAGONIST__.links;
+    assert.equal(linksAfterAdd.length, 1, "first link created");
+    const linksWarnText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(linksWarnText, /already|overlap/i, "overlapping-link warning banner shown after creating link");
+    const addBtnAgain = findButton(h.host.lastRender.root, /^\+ Link/);
+    assert.ok(addBtnAgain && !addBtnAgain.disabled, "+ Link remains enabled when warning is shown");
+
+    // Inject TTL and a pending delayed echo in a seeded harness and open Links
+    const linksSeed = h.getState();
+    linksSeed.personas.__PROTAGONIST__.links[0].expiresAt = 1000 + 25 * 60 * 1000;
+    linksSeed.personas.__PROTAGONIST__.pendingLinkEchoes = [{
+      echoId: "echo_1", linkId: linksSeed.personas.__PROTAGONIST__.links[0].linkId, fromId: "char_mira", toId: "char_nyx",
+      delta: 10, deliverAtTs: 1015, label: "phantom touch"
+    }];
+    const hLinks = createPulseHarness({ initialState: linksSeed });
+    try {
+      await hLinks.boot();
+      await hLinks.openApp();
+      await hLinks.clickButton(hLinks.host.lastRender.root, "Links");
+      const linksDetailText = collectText(hLinks.host.lastRender.root).join(" | ");
+      assert.match(linksDetailText, /Expires in/i, "link TTL displayed");
+      assert.match(linksDetailText, /Pending Echoes/i, "Pending Echoes section displayed");
+    } finally {
+      hLinks.dispose();
+    }
   } finally {
     h.dispose();
   }

@@ -1,4 +1,4 @@
-# Pulse 1.3.2 — Live Test Checklist (NovelAI)
+# Pulse 1.4.0 — Live Test Checklist (NovelAI)
 
 Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.full.naiscript`) and `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` into a NovelAI story.
 
@@ -7,7 +7,7 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] Paste the built NAIPhone script and `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` into the story script settings.
 - [ ] Open the browser console and confirm zero QuickJS errors or parse errors during script load.
 - [ ] Open the phone home screen and confirm the `💓 Pulse` icon appears when adult content is on.
-- [ ] Open **Settings › Debug info** and confirm Pulse reports version `1.3.0` and Host API reports `1.14`.
+- [ ] Open **Settings › Debug info** and confirm Pulse reports version `1.4.0` and Host API reports `1.14`.
 
 ## 2. Adult Gate and Live Lock Screen
 
@@ -18,13 +18,15 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] Open Pulse and confirm the lock screen shows the exact help text: `Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Pulse.`
 - [ ] Tick **Treat as adult** on the persona sheet (or set age to 18+) and tap **Re-check** to confirm Pulse unlocks.
 
-## 3. First-Run Persona Body and UI Layout
+## 3. First-Run Onboarding, Collapsible Sections, and UI Layout
 
-- [ ] Open Pulse for the first time with an adult persona and confirm it opens on the **Body** tab.
-- [ ] Select **Your body** (`penis`, `vulva`, or `both`) and confirm the prompt line disappears.
-- [ ] Open **Profiles**, pick an adult contact, type into **Turn-ons**, and toggle a chip to confirm `keepTyped` keeps unsaved text across redraws.
-- [ ] Expand **Fantasy / Unrealistic** and confirm all 19 trait checkboxes and the 6-trait cap toast work cleanly.
-- [ ] Resize the phone window around `380x600` and confirm tabs, meter bars, sliders, and collapsible sections scroll without clipping.
+- [ ] Open Pulse for the first time with an adult persona and `bodyWords` unset; confirm it stays on the **Scene** tab instead of redirecting to **Body**.
+- [ ] Open **Profiles**, pick an adult contact, expand **Fine-tune response** and **Fantasy / Unrealistic**, and toggle a checkbox or chip; confirm both sections stay open across redraws.
+- [ ] Open **Continuity & marks** on **Scene** and **More link options** on **Links**; confirm they stay open across taps and pressing **Enter** saves text inputs without requiring a button tap.
+- [ ] Type a custom beat nudge, tap **Set** (or press **Enter**), and confirm the text input clears and a **Clear** button appears next to `Queued beat:`.
+- [ ] Test `-15` / `+15` buttons for **Arousal** and **Poise** on a partner card and expand **Gas / Brake** to confirm the **Recent changes** log displays entries.
+- [ ] Open **💓** Quick Modal and **Suggest profile from lorebook** under a light NovelAI theme and confirm both modals keep a readable dark background.
+- [ ] Resize the phone window around `380x600` and confirm nav tabs (`Scene`, `Profiles`, `Links`, `Body`, `Settings`, with active counts) do not wrap unevenly and scroll cleanly.
 
 ## 4. Messenger and Roleplay Context Injection (API 1.13)
 
