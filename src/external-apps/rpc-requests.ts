@@ -505,12 +505,15 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const contact = st.contacts.find(c => c.lorebookId === contactId && !c.isGroup);
             const list = Array.isArray(params.messages) ? params.messages.slice(0, 6) : [];
             if (!contact || !list.length) { await reply(false, undefined, "Unknown contact or no messages"); return; }
+            // 9.1.12 (API 1.17): locationChat puts the lines into the Location Chat while the character
+            // is in it with the player. In each other case they go to the private thread, as before.
+            const target = params.locationChat === true && await canAppUseLocationChat(fromScriptId, params, contact.lorebookId) ? LOCATION_CHAT_ID : contact.lorebookId;
             let added = 0;
             for (const m of list) {
                 const text = String(m?.text || "").trim().slice(0, 1000);
                 if (!text) continue;
                 const sender = m?.from === "persona" ? st.currentPersonaId : contact.lorebookId;
-                await insertMessageAs(contact.lorebookId, sender, text);
+                await insertMessageAs(target, sender, text);
                 added++;
             }
             // 9.1.12 (API 1.16): triggerReply asks the character for a reply after the
@@ -523,17 +526,17 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 const appId = extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId);
                 const manifest = appId ? _externalApps.get(appId) : null;
                 let allowed = true;
-                if (manifest?.adultOnly === true) {
+                if (manifest?.adultOnly === true && target !== LOCATION_CHAT_ID) {
                     const threadId = getThreadId(st.currentPersonaId, contact.lorebookId, false);
                     allowed = (await readAdultContentEnabled()) && (await isExternalChatAllAdult(contact.lorebookId, threadId, [contact.lorebookId], st.currentPersonaId));
                 }
                 if (allowed) {
                     const note = String(params.replyNote || "").replace(/[\[\]]/g, "").trim().slice(0, 600);
-                    void generateChatReply(contact.lorebookId, null, false, false, undefined, undefined, note ? `[ ${note} ]` : undefined);
+                    void generateChatReply(target, null, false, false, undefined, undefined, note ? `[ ${note} ]` : undefined);
                     triggered = true;
                 }
             }
-            await reply(true, { added, triggered });
+            await reply(true, { added, triggered, contactId: target });
             return;
         }
         if (method === "sendThreadRoleplay") {

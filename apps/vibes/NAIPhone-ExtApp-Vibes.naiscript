@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
-updatedAt: 1797863470017
-version: 1.7.0
+updatedAt: 1797864123633
+version: 1.8.0
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Vibes 1.7.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Vibes 1.8.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.8.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -1372,7 +1372,8 @@ const CONSENT_INSTRUCTION = [
   "Attitude to toys: ${ATTITUDE}. Public play: ${PUBLIC_PLAY}. Limits: ${LIMITS}.",
   "",
   "Base the answer on who ${CHAR_NAME} is, on the relationship, on the place and who can be there, on whether the clothing hides the toy, and on the current body and mind. High arousal can make the idea more tempting, and low composure can make the answer less guarded. Neither one replaces consent, limits or free will.",
-  "Reply strictly with JSON: {\"accepted\": true|false, \"reply\": \"one short in-character sentence\"}"
+  "The reply is ${DELIVERY}. It goes into the chat without the question, so its words must make clear what ${CHAR_NAME} agrees to or refuses.",
+  "Reply strictly with JSON: {\"accepted\": true|false, \"reply\": \"one or two short in-character sentences\"}"
 ].join("\n");
 const CONTROLLER_TURN_KEY = "vibes_controller_turn";
 const CONTROLLER_TURN_INSTRUCTION = "You are ${CONTROLLER_NAME}, controlling ${WEARER_NAME}'s remote vibrator (${DEVICE_NAME}, max ${POWER_MAX}%, current ${INTENSITY}% ${PATTERN}, edge cap ${EDGING_CAP}). Style: ${STYLE}. Note: ${NOTE}. Privacy: ${PRIVACY}. Pulse telemetry: ${TELEMETRY}. Recent exchange: ${EXCHANGE}. Choose your next remote action. Reply strictly with JSON: {\"intensity\": 0-${POWER_MAX}, \"pattern\": \"steady|pulse|wave|random|escalate|burst\", \"edgingCap\": true|false, \"action\": \"set|zap|tease_cut|hold\", \"reason\": \"short phrase\"}";
@@ -1968,8 +1969,12 @@ async function equipDevice(p: VibesPersonaState, d: VibesDevice, wearerId: strin
     return false;
   }
   const known = !!p.devices[d.deviceId];
+  const askedAs = activePersonaId;
   const consent = await checkContactConsent(tryOn);
+  // 1.8.0: the player can switch to another persona in that time. The answer is not for that persona.
+  if (activePersonaId !== askedAs) consent.words = "";
   if (!consent.accepted) {
+    await postConsentReply(p, wearerId, consent);
     setNotice(consent.reply, "error");
     return false;
   }
@@ -1999,6 +2004,7 @@ async function equipDevice(p: VibesPersonaState, d: VibesDevice, wearerId: strin
   await syncHookAOnEquip(d);
   await syncDeviceModifiers(p, d, currentNowTs());
   if (d.syncMode === "haptic_link") await syncHapticLinkToPulse(p, d);
+  await postConsentReply(p, wearerId, consent);
   setNotice(`${consent.reply || `Equipped ${d.name}.`}${conflict ? ` ${conflict.name} came off, because both use the same place.` : ""}`, "ok");
   return true;
 }
@@ -2119,30 +2125,66 @@ async function getConsentPulseSnapshot(charId: string): Promise<any | null> {
 
 // 1.7.0: all that the AI needs to answer as this contact. Each part has its own time limit, and a part that
 // fails does not stop the question.
-async function getConsentDetails(charId: string): Promise<{ vars: Record<string, string>; pulseLimits: string[] }> {
+async function getConsentDetails(charId: string): Promise<{ vars: Record<string, string>; pulseLimits: string[]; together: boolean }> {
   const [character, relationship, clothing, snap] = await Promise.all([
     getCharacterDetails(charId),
     getRelationshipDetails(charId),
     getClothingDetails(charId),
     getConsentPulseSnapshot(charId),
-    refreshLocations([charId])
+    refreshLocations([charId, activePersonaId])
   ]);
+  const together = isPlayerAtPlaceOf(charId);
+  const asker = activePersonaName || "The player";
   const note = String(getEffectiveProfile(charId).note || "").trim();
   const summary = snap && snap.profileSummary;
   return {
     vars: {
-      ASKER_NAME: activePersonaName || "The player",
+      ASKER_NAME: asker,
+      DELIVERY: together ? `spoken out loud to ${asker}, who is at the same place` : `a text message to ${asker}, who is somewhere else`,
       CHARACTER: [character, note ? `Note about toys: ${note}` : ""].filter(Boolean).join("\n") || "not known",
       RELATIONSHIP: relationship || "see the character details",
       LOCATION: (state.settings.integrations.mapr && describeConsentLocation(locationCache[charId])) || "not known",
       CLOTHING: clothing || "not known, so use the usual clothes from the character details",
       PULSE_STATE: describeConsentPulse(snap) || "not known"
     },
-    pulseLimits: summary && Array.isArray(summary.limits) ? summary.limits.map(String).filter(Boolean) : []
+    pulseLimits: summary && Array.isArray(summary.limits) ? summary.limits.map(String).filter(Boolean) : [],
+    together
   };
 }
 
-async function checkContactConsent(device: VibesDevice): Promise<{ accepted: boolean; reply: string }> {
+// 1.8.0: the same rule as areLocationsCoLocated in NAIPhone: one place, and one room if both rooms are known.
+function isPlayerAtPlaceOf(charId: string): boolean {
+  if (!state.settings.integrations.mapr) return false;
+  const a = locationCache[activePersonaId];
+  const b = locationCache[charId];
+  const known = (loc: any) => !!loc && loc.source !== "base" && !!loc.locationId && String(loc.locationId).indexOf("travel:") !== 0
+    && !(loc.locationProvider && loc.locationProvider.running === false);
+  if (!known(a) || !known(b) || String(a.locationId) !== String(b.locationId)) return false;
+  const rooms = typeof a.roomName === "string" && typeof b.roomName === "string";
+  const ra = String((rooms ? a.roomName : a.areaName) || "").trim().toLowerCase();
+  const rb = String((rooms ? b.roomName : b.areaName) || "").trim().toLowerCase();
+  return !ra || !rb || ra === rb;
+}
+
+// 1.8.0: the words of the contact go into the chat: the Location Chat when the two are together, else the
+// Messenger chat. NAIPhone checks the place again. Before API 1.17 it ignores locationChat and uses Messenger.
+async function postConsentReply(p: VibesPersonaState, charId: string, consent: VibesConsent): Promise<void> {
+  if (!consent.words) return;
+  const chatId = consent.together ? LOCATION_CHAT_ID : charId;
+  if (p.mutedThreads.indexOf(getThreadId(activePersonaId, chatId, consent.together === true)) >= 0) return;
+  try {
+    await extClient.rpc("appendThreadMessages", {
+      contactId: charId,
+      messages: [{ from: "contact", text: consent.words }],
+      ...(consent.together ? { locationChat: true } : {})
+    }, 10000);
+  } catch {}
+}
+
+// words: what the contact says, only when the AI answered. together: the contact is with the player.
+type VibesConsent = { accepted: boolean; reply: string; words?: string; together?: boolean };
+
+async function checkContactConsent(device: VibesDevice): Promise<VibesConsent> {
   if (!state.settings.consentCheck) return { accepted: true, reply: "" };
   if (device.wearerId === activePersonaId || device.wearerId === PROTAGONIST_ID) {
     return { accepted: true, reply: "" };
@@ -2179,9 +2221,12 @@ async function checkContactConsent(device: VibesDevice): Promise<{ accepted: boo
     if (m) {
       const parsed = JSON.parse(m[0]);
       if (typeof parsed.accepted === "boolean") {
-        const words = String(parsed.reply || "").trim().replace(/^"+|"+$/g, "").slice(0, 140);
+        const full = String(parsed.reply || "").trim().replace(/^"+|"+$/g, "").trim();
+        const words = full.length > 140 ? `${full.slice(0, 139).trim()}…` : full;
         return {
           accepted: parsed.accepted,
+          words: full.slice(0, 600),
+          together: details.together,
           // 1.6.0: the notice names the speaker and the result. Before, it showed only the words of the contact.
           reply: `${words ? `${charName}: "${words}"` : `${charName} ${parsed.accepted ? "accepts" : "refuses"}.`} ${parsed.accepted ? `Equipped ${device.name}.` : `${device.name} stays off.`}`
         };

@@ -2,6 +2,12 @@
 
 Newest first. These notes are for players: new features, changes and fixes in the Vibes app. The NAIPhone changelog does not list Vibes.
 
+## 1.8.0
+- When a contact answers about a toy, the answer is now a message in the chat too. If the contact is at the same place as you, it goes into the Location Chat. If not, it goes into your Messenger chat with the contact.
+- The AI knows if the contact speaks to you or sends a text message.
+- A chat where you paused Vibes gets no message.
+- The Location Chat needs Mapr and NAIPhone 9.1.12. Without them, the answer goes to Messenger.
+
 ## 1.7.0
 - When you ask a contact to wear a toy, the AI now knows much more about the contact. It gets the character details, the relationship with you, the current location (Mapr), the current clothing (Dressr) and the state in Pulse, such as arousal and composure. So the answer fits the character and the moment better.
 - The limits that you typed in Pulse are now part of the question too.

@@ -531,7 +531,7 @@ await test("1. Manifest registration and persona lock screen", async () => {
   await h.boot();
   assert.equal(h.hostState.manifest.appId, "vibes");
   assert.equal(h.hostState.manifest.adultOnly, true);
-  assert.equal(h.hostState.manifest.version, "1.7.0");
+  assert.equal(h.hostState.manifest.version, "1.8.0");
   assert.equal(h.hostState.manifest.hasBackgroundActivity, true);
   await h.open();
   const txt = collectText(h.hostState.lastRender.root).join(" ");
@@ -3268,6 +3268,69 @@ await test("91. 1.7.0: a new Pulse answer wins over the last snapshot, and an ap
   assert.ok(last().includes("Current body and mind: not known"));
   assert.ok(!/arousal \d|green dress|City Library/.test(last()), last());
   assert.equal(h.dev("Ring").equipped, true);
+});
+
+await test("92. 1.8.0: the answer goes into the Location Chat at the same place, else into Messenger", async () => {
+  const at = (room, id = "cafe") => ({ source: "provider", locationId: id, locationName: "Cafe", areaName: room, roomName: room, isPublic: true });
+  const ask = async (locations, opts = {}) => {
+    const h = createVibesHarness({ locations });
+    await h.boot();
+    await h.open();
+    if (opts.before) await opts.before(h);
+    h.hostState.budgetReply = opts.reply !== undefined ? opts.reply : JSON.stringify({ accepted: true, reply: "\"I will wear the egg.\"" });
+    await h.addToy("Egg", "char_mira");
+    return { h, sent: JSON.parse(JSON.stringify(h.hostState.appendedMessages)), prompt: (h.hostState.generateCalls[0] || { messages: [{ content: "" }] }).messages[0].content };
+  };
+  const line = [{ from: "contact", text: "I will wear the egg." }];
+
+  let r = await ask({ [ME]: at("Patio"), char_mira: at("Patio") });
+  assert.deepEqual(r.sent.map(m => [m.contactId, m.messages, m.locationChat, m.triggerReply === undefined]), [["char_mira", line, true, true]]);
+  assert.ok(r.prompt.includes("The reply is spoken out loud to Alex, who is at the same place."), r.prompt);
+
+  r = await ask({ [ME]: at(""), char_mira: at("Patio") });
+  assert.equal(r.sent[0].locationChat, true, "An unknown room counts as the same room, as in NAIPhone");
+
+  for (const locations of [
+    {},
+    { [ME]: at("Patio"), char_mira: at("Kitchen") },
+    { [ME]: at("", "park"), char_mira: at("") },
+    { [ME]: at("", "travel:1"), char_mira: at("", "travel:1") }
+  ]) {
+    r = await ask(locations);
+    assert.equal(r.sent.length, 1);
+    assert.deepEqual([r.sent[0].contactId, r.sent[0].messages, r.sent[0].locationChat], ["char_mira", line, undefined]);
+    assert.ok(r.prompt.includes("The reply is a text message to Alex, who is somewhere else."));
+  }
+
+  r = await ask({ [ME]: at("Patio"), char_mira: at("Patio") }, { before: h => h.action("set_integ_toggle", { key: "mapr" }) });
+  assert.equal(r.sent[0].locationChat, undefined, "With the Mapr switch off, Vibes does not use places");
+});
+
+await test("93. 1.8.0: a no is a message too, but no answer of the AI and a paused chat give none", async () => {
+  const h = createVibesHarness();
+  await h.boot();
+  await h.open();
+  const long = "No, I will not wear that. ".repeat(12).trim();
+  h.hostState.budgetReply = JSON.stringify({ accepted: false, reply: long });
+  const id = await h.addToy("Egg", "char_mira");
+  assert.equal(h.dev("Egg").equipped, false);
+  assert.deepEqual(h.hostState.appendedMessages.map(m => m.messages[0].text), [long], "The chat gets all the words");
+  assert.ok(screenText(h).includes("…\" Egg stays off.") && !screenText(h).includes(long), "The notice is short");
+
+  h.hostState.budgetReply = new Error("no AI");
+  await h.action("dev_toggle_equip", { deviceId: id });
+  await h.action("dev_toggle_equip", { deviceId: id });
+  assert.equal(h.hostState.appendedMessages.length, 1);
+
+  h.hostState.budgetReply = JSON.stringify({ accepted: false, reply: "No." });
+  await openQuickIn(h, "char_mira");
+  await h.action("modal_toggle_mute", { threadId: TID }, {}, undefined, "vibes_quick");
+  await h.addToy("Ring", "char_mira", { dev_arch: "ring" });
+  assert.equal(h.dev("Ring").equipped, false);
+  assert.equal(h.hostState.appendedMessages.length, 1, "Vibes is paused in this chat");
+
+  await h.addToy("Mine", ME, { dev_arch: "nipple" });
+  assert.equal(h.hostState.appendedMessages.length, 1, "No answer for a toy on yourself");
 });
 
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

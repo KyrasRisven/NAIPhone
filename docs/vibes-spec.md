@@ -73,8 +73,11 @@ Vibes requests `isAdult` again on each `app:open` and after each persona switch.
 | `CLOTHING` | `getOutfitStack` with `allowIntimate`. Only with the Dressr switch on |
 | `PULSE_STATE` | A new `naiphone:intimacy:query` (500 ms), or else the last snapshot: `arousal`, `composure`, `sensitivity` from 50, climax states, `brakeReasons`. Only with Pulse connected |
 | `ASKER_NAME` | The name of the active persona |
+| `DELIVERY` | 1.8.0: spoken out loud when `isPlayerAtPlaceOf` is true (Mapr switch on, same place, same room if both are known), else a text message |
 
 `LIMITS` in the question also has `profileSummary.limits` of Pulse. The automatic refusal still uses only the Vibes limits. The instruction says that arousal and composure never replace consent, limits or free will.
+
+1.8.0: `postConsentReply` adds the words of the contact to a chat with `appendThreadMessages`, with `locationChat: true` (host API 1.17) when the two are together. The host checks the place again and uses the private thread if the contact is not in the Location Chat, the chat is hidden, or somebody there is not a known adult. After a yes, the message goes out only when the toy is on. There is no message without words from the AI (an automatic refusal, no AI answer, or the consent check off), in a chat of `mutedThreads`, or after a switch of the persona. The message triggers no AI reply.
 
 **Full persona separation and switch rule.** All devices, pairings, programs, active tip bursts, stream tracking, pending Pulse undo events, muted threads, and sessions live inside `personas[personaId]`. Only top-level `profiles[contactId]` defaults and global `settings` are shared. When the player switches personas, Vibes **stops** all running motors for the previous persona (`intensity = 0`, clears active programs, Auto-Edge loops, and tip bursts, increments `controlEpoch` and sets `lastManualStopEpoch = controlEpoch`, and sends `clearStimulus` with `reason: "persona_switch"`). Previous-persona devices keep `equipped` and `paired` intact so returning to that persona restores the worn setup at rest.
 
