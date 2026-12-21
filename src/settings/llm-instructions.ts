@@ -306,7 +306,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Group chat mode header block",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ GROUP CHAT MODE ]\nThis is a group chat named \"${GROUP_NAME}\".\nMembers: ${MEMBERS_LIST}\n${REPLY_AS}Forbidden role${S} (never reply as): ${FORBIDDEN_NAMES}.${MEMBER_STYLE_RULES}\nIf you use emoticons, never repeat the same emoticon consecutively or reuse one from recent messages.\nFormat your reply as \"【Name】 Message\" (unless replying as the user persona below).${LANGUAGE_OVERRIDE}"
+            default: "[ GROUP CHAT MODE ]\nThis is a group chat named \"${GROUP_NAME}\".\nMembers: ${MEMBERS_LIST}\n${REPLY_AS}Forbidden role${S} (never reply as): ${FORBIDDEN_NAMES}.${MEMBER_STYLE_RULES}\nIf you use emoticons, never repeat the same emoticon consecutively or reuse one from recent messages.\nFollow the reply format in the final instruction below.${LANGUAGE_OVERRIDE}"
         },
         messenger_dm_reply_npc: {
             description: "DM reply instruction when NPC writes to player",
@@ -326,11 +326,17 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME} in the group chat \"${GROUP_NAME}\", addressed to the group.${REACTION_NOTE}${IMAGE_CLAUSE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not prepend the name or 【】 brackets, just output the message. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of other members' locations and will not initiate an in-person meeting unless the context proposes one. ]"
         },
+        messenger_group_reply_locked: {
+            description: "Group reply instruction when one NPC member is already chosen",
+            filter: ["messenger", "group"],
+            user: "",
+            default: "[ Instruction: Write the next message from ${SPEAKER} in the group chat \"${GROUP_NAME}\".${IMAGE_CLAUSE} Do not prepend the name or 【】 brackets, just output the message. Match ${SPEAKER}'s personality and role. If the last message also belongs to ${SPEAKER}, complement or emphasize it instead of repeating it. Do not use the same emoticon twice in a row. ]"
+        },
         messenger_group_reply: {
             description: "Group reply instruction when an NPC member writes",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ Instruction: ${REPLY_AS}${EXCLUDE_PERSONA} Always start with the character's exact name from the list enclosed in 【】. Immediately after, output ${COT_BEFORE_MESSAGE}their next group message.${IMAGE_CLAUSE}\nFormat:\n【Name】${THOUGHT_LINE}Message${IMAGE_PROMPT_LINE}\nMatch the character's personality and role. If the last speaker is the same character, complement or emphasize their previous message instead of repeating it. Do not use the same emoticon twice in a row. ]"
+            default: "[ Instruction: ${REPLY_AS}${EXCLUDE_PERSONA} Start with the chosen character's exact name from the list enclosed in 【】, then immediately output ${COT_BEFORE_MESSAGE}their next group message.${IMAGE_CLAUSE}\nFormat:\n【Name】${THOUGHT_LINE}Message${IMAGE_PROMPT_LINE}\nMatch the character's personality and role. If the last speaker is the same character, complement or emphasize their previous message instead of repeating it. Do not use the same emoticon twice in a row. ]"
         },
         messenger_chat_summarization: {
             description: "Chat transcript summarization rules",

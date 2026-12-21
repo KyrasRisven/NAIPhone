@@ -40,6 +40,7 @@ type UserPrefs = {
     enableGenShortcut?:    boolean; // Show per-character generate button in group chat message headers
     enableChatImages?:     boolean; // Allow contacts to include image prompts in chat replies
     filterSameEmos?:       boolean; // Reduce likelihood of recurring emoticons in chat generation
+    groupTwoStepSpeaker?:  boolean; // 9.1.12: optional short AI call to pick the group speaker before generating
     colorTheme:         ColorTheme; // Active messenger color theme
     useMultilineInput:  boolean; // Use multiline message composer
     imageStylePresets?: Record<string, string>; // Saved style presets by slot id
@@ -299,6 +300,7 @@ const DEFAULT_PREFS: UserPrefs = {
     enableGenShortcut:     false,
     enableChatImages:      true,
     filterSameEmos:        true,
+    groupTwoStepSpeaker:   false,
     colorTheme:        DEFAULT_THEME,
     useMultilineInput: false,
     compactMode:       false,

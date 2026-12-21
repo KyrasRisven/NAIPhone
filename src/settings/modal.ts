@@ -39,6 +39,7 @@ async function openSettingsModal(
     let tempEnableGenShortcut = (cur as any).enableGenShortcut === true;
     let tempEnableChatImages  = (cur as any).enableChatImages !== false;
     let tempFilterSameEmos    = (cur as any).filterSameEmos !== false;
+    let tempGroupTwoStepSpeaker = (cur as any).groupTwoStepSpeaker === true;
     let tempTheme             = cur.colorTheme || DEFAULT_THEME;
     let tempCustomBg          = _customBgOverride !== undefined ? _customBgOverride : (cur.customBackground || "");
     let tempCustomBgVerified  = _customBgVerifiedOverride !== undefined ? _customBgVerifiedOverride : (cur.customBackgroundVerified === true);
@@ -1603,6 +1604,30 @@ async function openSettingsModal(
                             callback: async () => {}
                         })
                     ]
+                }),
+                api.v1.ui.part.row({
+                    style: { alignItems: "center", gap: "6px", margin: "0", padding: "0", flexWrap: "nowrap" },
+                    content: [
+                        api.v1.ui.part.box({
+                            style: { flexGrow: 1, minWidth: 0, margin: "0", padding: "0", border: "none", outline: "none", boxShadow: "none", background: "transparent" },
+                            content: [api.v1.ui.part.checkboxInput({
+                                label: "Pick group speaker in two steps (+1 short AI call)",
+                                initialValue: tempGroupTwoStepSpeaker,
+                                style: { border: "none", outline: "none", boxShadow: "none", background: "transparent" },
+                                onChange: (val) => { tempGroupTwoStepSpeaker = val; }
+                            })]
+                        }),
+                        api.v1.ui.part.button({
+                            iconId: "users",
+                            text: "",
+                            style: { width: "18px", minWidth: "18px", height: "18px", padding: "0", margin: "0", marginLeft: "auto", border: "none", background: "transparent", opacity: "0.7", pointerEvents: "none" },
+                            callback: async () => {}
+                        })
+                    ]
+                }),
+                api.v1.ui.part.text({
+                    text: "When nobody is named in a group chat, a short first AI call picks who replies next, then the reply runs as that character alone. Skipped when the speaker is already known.",
+                    style: { fontSize: "0.72em", opacity: "0.6", margin: "0 0 4px", lineHeight: "1.35" }
                 }),
     ];
     const _msgDisplayB: UIPart[] = [
@@ -3436,6 +3461,7 @@ async function openSettingsModal(
                             enableGenShortcut:  tempEnableGenShortcut,
                             enableChatImages:   tempEnableChatImages,
                             filterSameEmos:     tempFilterSameEmos,
+                            groupTwoStepSpeaker: tempGroupTwoStepSpeaker,
                             chatJustifyText:    tempChatJustifyText,
                             chatNewestAtTop:    tempChatNewestAtTop,
                             chatFontSize:       tempChatFontSize,

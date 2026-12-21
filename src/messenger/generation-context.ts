@@ -48,6 +48,7 @@ interface ChatGenerationContext {
     sameSpot: boolean;                // 9.1.12: they can see each other: in person, or the location app has both in one place
     images: boolean;                  // 9.1.12: this reply can hold an image prompt
     photoStep: boolean;               // 9.1.12: a photo comes as a PHOTO line, and a second call writes its tags
+    lockedGroupSpeakerId: string | null; // 9.1.12: chosen group NPC speaker (no 【Name】 header needed, CoT prefill on)
 }
 
 type ChatContextBuildOptions = {
@@ -273,6 +274,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
 
     let loreText = globalContext;
     let chatModeInstruction = "";
+    let groupChatReplyInstruction = "";
+    let lockedGroupSpeakerId: string | null = null;
+    let lockedGroupSpeakerName = "";
     let relatedChatsBlock = "";
     const _relatedChats: { head: string; lines: string[] }[] = [];   // 9.1.11: the same text, one item for each group
     let groupMembersInfo: {id: string, name: string, keys: string[]}[] = [];
@@ -402,7 +406,12 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             const _gmLang = (_gmContact?.replyLanguage || "").trim();
             const _gmLangSuffix = (!_overridePreferableLanguage && _gmLang) ? ` Use following language: ${_gmLang}.` : "";
             const _gmStyleParts = [_gmStyle, _gmVerbosity].filter(Boolean).join(" ");
-            if (_gmStyleParts || _gmLangSuffix) _memberStyles.push(`If you choose to answer as ${_gmName}: ${_gmStyleParts}${_gmLangSuffix}`);
+            if (_gmStyleParts || _gmLangSuffix) {
+                const _styleLead = (_forcedGenSenderId !== null || _availableMembers.length === 1) && !replyAsPersona
+                    ? `${_gmName}'s style: `
+                    : `If you choose to answer as ${_gmName}: `;
+                _memberStyles.push(`${_styleLead}${_gmStyleParts}${_gmLangSuffix}`);
+            }
         }
         const _memberStyleBlock = _memberStyles.length > 0
             ? "\n" + _memberStyles.join("\n")
@@ -427,9 +436,13 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         } else if ((_forcedGenSenderId && _forcedMemberName) || _availableMembers.length === 1) {
             const _target = _forcedMemberName || _availableMembers[0]?.name || "";
             if (_target) _constraintLine = `You must reply as ${_target}.`;
+            lockedGroupSpeakerId = (_forcedGenSenderId && _forcedMemberName) ? _forcedGenSenderId : (_availableMembers[0]?.id || null);
+            lockedGroupSpeakerName = _target;
         } else if (_availableMembers.length >= 2) {
             _constraintLine = `You must choose just ONE of the following characters: ${_availableMembers.map(m => m.name).join(', ')}.`;
         }
+        // 9.1.12: locked-speaker group turns need no 【Name】 header, so CoT prefill works cleanly.
+        forceCotPrefill = !!(effectiveEnableCoT && cotPromptBase) && !replyAsPersona && !!lockedGroupSpeakerId;
 
         _groupReplyAsTailRef.v = _constraintLine;
         const _groupLangOverrideLine = (_overridePreferableLanguage && _groupReplyLanguage)
@@ -477,17 +490,28 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 : (_mustIncludeImage ? "\n⦗image prompt⦘" : "\n⦗optional image prompt⦘");
         const _groupCotMiddle = effectiveEnableCoT ? "their thought block followed by " : "";
         const _groupCotFormat = effectiveEnableCoT ? "\n⟅THOUGHT: ...⟆\n" : " ";
-        const _groupReplyTemplate = _isLocChat
-            ? dropEmojiSentences(await getLlmInstructionText("messenger_group_reply"))
-            : await getLlmInstructionText("messenger_group_reply");
-        var groupChatReplyInstruction = applyLlmInstructionVars(_groupReplyTemplate, {
-            REPLY_AS: _groupChoiceInstruction,
-            EXCLUDE_PERSONA: _forbidCurrentPersonaLine,
-            COT_BEFORE_MESSAGE: _groupCotMiddle,
-            IMAGE_CLAUSE: _groupImageClause,
-            THOUGHT_LINE: _groupCotFormat,
-            IMAGE_PROMPT_LINE: _groupImageFormat
-        });
+        if (lockedGroupSpeakerId && !replyAsPersona) {
+            const _lockedTpl = _isLocChat
+                ? dropEmojiSentences(await getLlmInstructionText("messenger_group_reply_locked"))
+                : await getLlmInstructionText("messenger_group_reply_locked");
+            groupChatReplyInstruction = applyLlmInstructionVars(_lockedTpl, {
+                SPEAKER: lockedGroupSpeakerName,
+                GROUP_NAME: contact.displayName || contactName,
+                IMAGE_CLAUSE: _groupImageClause
+            });
+        } else {
+            const _groupReplyTemplate = _isLocChat
+                ? dropEmojiSentences(await getLlmInstructionText("messenger_group_reply"))
+                : await getLlmInstructionText("messenger_group_reply");
+            groupChatReplyInstruction = applyLlmInstructionVars(_groupReplyTemplate, {
+                REPLY_AS: _groupChoiceInstruction,
+                EXCLUDE_PERSONA: _forbidCurrentPersonaLine,
+                COT_BEFORE_MESSAGE: _groupCotMiddle,
+                IMAGE_CLAUSE: _groupImageClause,
+                THOUGHT_LINE: _groupCotFormat,
+                IMAGE_PROMPT_LINE: _groupImageFormat
+            });
+        }
     } else {
         if (contactId !== PROTAGONIST_ID) {
             const entry = findLoreEntryForContact(allEntries, contactId, contact.displayName, _takenLoreIds);
@@ -586,8 +610,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             LANGUAGE_OVERRIDE: _privateLangOverride
         });
 
-        // For DM/non-group chats, define a placeholder (not used)
-        var groupChatReplyInstruction = "";
+        // For DM/non-group chats, groupChatReplyInstruction stays empty.
     }
 
     // One name lookup per sender, not per message: each lookup loads the whole
@@ -1183,7 +1206,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         call: _call,
         sameSpot: _inPerson || !!_togetherLine,
         images: _emitImagesNow,
-        photoStep: _photoStep
+        photoStep: _photoStep,
+        lockedGroupSpeakerId
     };
 }
 

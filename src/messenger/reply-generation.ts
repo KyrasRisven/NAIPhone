@@ -273,6 +273,20 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             ...(_replaceMsgId ? { replaceMsgId: _replaceMsgId } : {})
         };
 
+        // 9.1.12: optional two-step safe mode for open-speaker group turns.
+        // Skipped whenever a speaker is already locked (named, queued, member-to-member, Redo/Swipe, or 1 online).
+        if (contact.isGroup && !_replyAsPersona && !skipAI && !isRetry && !_alt && _forcedGenSenderId === null) {
+            try {
+                if ((await getPrefs()).groupTwoStepSpeaker === true) {
+                    _chatGenStage = "pick speaker";
+                    const _pickedId = await pickGroupSpeakerWithAI(contactId);
+                    if (_pickedId) _forcedGenSenderId = _pickedId;
+                }
+            } catch (e) {
+                api.v1.log(`[Group] two-step speaker skipped: ${String((e as any)?.message || e)}`);
+            }
+        }
+
         // 9.1.12: before the context, so an app's blocks no longer count the old reply.
         const _rewriteId = _alt ? _alt.msgId : _replaceMsgId;
         if (_rewriteId) {
@@ -342,6 +356,188 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         // The blocks of a picture prompt can start with any key.
         const _xialongPromptNames = [..._xialongKnownSpeakers, ...groupMembersInfo.flatMap(m => m.keys || [])].filter(Boolean);
 
+        // 9.1.12: hoist group speaker resolution so format/speaker checks run inside the retry loop.
+        const lockedGroupSpeakerId: string | null = (contact.isGroup && !replyAsPersona)
+            ? (ctx.lockedGroupSpeakerId || _forcedGenSenderId || null)
+            : null;
+        let acceptedGroupSenderId: string | null = null;
+        let _finalGroupFailureToast = "";
+        const _groupAllEntries = (contact.isGroup && !replyAsPersona) ? await getLorebookEntriesBrief() : [];
+        const _freshGroup = (contact.isGroup && !replyAsPersona) ? freshState.contacts.find(c => c.lorebookId === contactId) : undefined;
+        const _groupOfflineStates = (_freshGroup && !replyAsPersona) ? (await getEffectiveOnlineState(_freshGroup)).memberOffline : {};
+        const _offlineIds = new Set<string>(
+            contact.isGroup && !replyAsPersona
+                ? groupMembersInfo.filter(m => m.id !== currentPersonaId && _groupOfflineStates[m.id] === true).map(m => m.id)
+                : []
+        );
+        const _availableMembers = (contact.isGroup && !replyAsPersona)
+            ? groupMembersInfo.filter(m => m.id !== currentPersonaId && !_offlineIds.has(m.id))
+            : [];
+        const _availableMemberNames = _availableMembers.map(m => m.name).join(", ");
+        const _protagonistNameLower = (contact.isGroup && !replyAsPersona)
+            ? (await resolveDisplayName(PROTAGONIST_ID) || "Player").trim().toLowerCase()
+            : "";
+        const _currentPersonaNorm = (currentPersonaName || "").trim().toLowerCase();
+
+        const _normalizeGroupName = (raw: string): string => {
+            const unwrapped = (raw || "")
+                .replace(/^【|】$/g, "")
+                .replace(/^\[|\]$/g, "")
+                .replace(/^\*\*|\*\*$/g, "")
+                .replace(/^"|"$/g, "")
+                .replace(/[:：]+$/g, "")
+                .trim();
+            return cleanNameForContext(unwrapped) || unwrapped;
+        };
+
+        const _isPlayerSpeakerName = (name: string): boolean => {
+            const norm = _normalizeGroupName(name).toLowerCase();
+            if (!norm) return false;
+            if ((_protagonistNameLower && norm === _protagonistNameLower) || (_currentPersonaNorm && norm === _currentPersonaNorm)) {
+                return true;
+            }
+            const _pNames = [currentPersonaName, cleanNameForContext(currentPersonaName), _protagonistNameLower].filter(Boolean);
+            return xialongSpeakerNameMatches(name, _pNames);
+        };
+
+        const _resolveGroupSender = (potentialName: string): { ok: boolean; senderId: string; fallbackName?: string } => {
+            // 9.1.11: the full name first. "Dr. Smith" and "Dr. Jones" share their first word.
+            const _full = String(potentialName || "").replace(/^\*\*|\*\*$|[:：]+$/g, "").trim().toLowerCase();
+            const _exact = !_full ? [] : _availableMembers.filter(m => [
+                m.name, cleanNameForContext(m.name),
+                freshState.contacts.find(c => c.lorebookId === m.id)?.displayName,
+                freshState.contacts.find(c => c.lorebookId === m.id)?.charId,
+                _groupAllEntries.find(e => e.id === m.id)?.displayName
+            ].some(n => String(n || "").trim().toLowerCase() === _full));
+            if (_exact.length === 1) {
+                return { ok: true, senderId: _exact[0].id };
+            }
+            const normalizedName = _normalizeGroupName(potentialName);
+            const lowerName = normalizedName.toLowerCase();
+            const lowerFirst = (lowerName.split(/\s+/)[0] || "").trim();
+
+            const _aliasVariants = (m: { id: string; name: string; keys: string[] }): string[] => {
+                const _contact = freshState.contacts.find(c => c.lorebookId === m.id);
+                const _entry = _groupAllEntries.find(e => e.id === m.id);
+                const rawAliases = [
+                    m.name,
+                    cleanNameForContext(m.name),
+                    _contact?.displayName,
+                    cleanNameForContext(_contact?.displayName || ""),
+                    _contact?.charId,
+                    _contact?.lorebookId,
+                    _entry?.displayName,
+                    cleanNameForContext(_entry?.displayName || ""),
+                    ...((_entry?.keys || []) as string[]),
+                    ...(m.keys || [])
+                ];
+                return rawAliases
+                    .map(v => _normalizeGroupName(String(v || "")))
+                    .map(v => v.trim().toLowerCase())
+                    .filter(Boolean)
+                    .filter((v, idx, arr) => arr.indexOf(v) === idx);
+            };
+
+            const _matchesAlias = (aliases: string[]): boolean => {
+                return aliases.some(alias => {
+                    const aliasFirst = (alias.split(/\s+/)[0] || "").trim();
+                    return lowerName === alias ||
+                        lowerFirst === alias ||
+                        (aliasFirst && (lowerName === aliasFirst || lowerFirst === aliasFirst));
+                });
+            };
+
+            const _prefix3 = (value: string): string => {
+                const first = (value.split(/\s+/)[0] || "").trim();
+                return first.slice(0, 3);
+            };
+
+            let _candidates = _availableMembers.filter(m => _matchesAlias(_aliasVariants(m)));
+            if (_candidates.length !== 1) {
+                const targetPrefix = _prefix3(lowerName || lowerFirst);
+                if (targetPrefix.length >= 3) {
+                    const _prefixMatches = _availableMembers.filter(m =>
+                        _aliasVariants(m).some(alias => _prefix3(alias) === targetPrefix)
+                    );
+                    if (_prefixMatches.length === 1) _candidates = _prefixMatches;
+                }
+            }
+            const matchedMember = _candidates.length === 1 ? _candidates[0] : null;
+            if (matchedMember) {
+                return { ok: true, senderId: matchedMember.id };
+            }
+            // Fallback 1 (8.30.2): match the group's members by their contact name.
+            // Covers a member with no lorebook entry, who was never in the list above.
+            const _isEavesGroup = !!_freshGroup && (_freshGroup as any).isEavesdrop === true;
+            const _byContactName = ((_freshGroup && _freshGroup.memberIds) || []).filter(id => {
+                if (id === currentPersonaId || (!_isEavesGroup && _offlineIds.has(id))) return false;
+                const _c = freshState.contacts.find(x => x.lorebookId === id);
+                const _dn = _normalizeGroupName(String((_c && _c.displayName) || "")).trim().toLowerCase();
+                const _df = (_dn.split(/\s+/)[0] || "").trim();
+                return !!_dn && (_dn === lowerName || _dn === lowerFirst || _df === lowerName || _df === lowerFirst);
+            });
+            if (_byContactName.length === 1) {
+                return { ok: true, senderId: _byContactName[0] };
+            }
+            // Fallback 2: the script already chose whose turn it is (listen-in or locked speaker).
+            // A header with your own name is still refused.
+            if (lockedGroupSpeakerId && lockedGroupSpeakerId !== currentPersonaId
+                && (_isEavesGroup || (_availableMembers.some(m => m.id === lockedGroupSpeakerId)
+                    && !_isPlayerSpeakerName(potentialName)))) {
+                api.v1.log(`Chat Sim: speaker header "${potentialName}" matched no one; posted as the character whose turn it was.`);
+                return { ok: true, senderId: lockedGroupSpeakerId };
+            }
+            return { ok: false, senderId: "unknown", fallbackName: normalizedName || potentialName };
+        };
+
+        const _isPromptLikeHeader = (value: string): boolean => {
+            const v = (value || "").trim();
+            if (!v) return true;
+            if (/[⦗⦘⟬⟭⟨⟩\[\]]/.test(v)) return true;
+            if (/^(rating|subject_tags|scene_desc|angle|location_tags|photo|old photo|narration|scene|mode|hex|call|leave|thought|http|https)$/i.test(v)) return true;
+            return false;
+        };
+
+        // 9.1.12: accept 【Name】, [Name], **Name**:, Name (HH:MM):, or Name: at start of reply.
+        const _extractLeadingGroupHeader = (text: string): { speaker: string; matchLen: number; explicitBracket: boolean } | null => {
+            const s = text || "";
+            const cjkMatch = s.match(/^\s*【\s*(.{1,50}?)\s*】\s*[:：]?\s*/);
+            if (cjkMatch) {
+                const cand = cjkMatch[1].trim();
+                if (!_isPromptLikeHeader(cand)) {
+                    return { speaker: cand, matchLen: cjkMatch[0].length, explicitBracket: true };
+                }
+            }
+            const sqMatch = s.match(/^\s*\[\s*(.{1,50}?)(?:\s*\(\d{1,2}:\d{2}\))?\s*[:：]?\s*\]\s*[:：]?\s*/);
+            if (sqMatch) {
+                const cand = sqMatch[1].trim();
+                if (!_isPromptLikeHeader(cand) && (_resolveGroupSender(cand).ok || _isPlayerSpeakerName(cand))) {
+                    return { speaker: cand, matchLen: sqMatch[0].length, explicitBracket: false };
+                }
+            }
+            const colonMatch = s.match(/^\s*\*{0,2}([^\n:：【】\[\]⦗⦘⟬⟭]{1,50}?)\*{0,2}\s*(?:\(\d{1,2}:\d{2}\))?\s*[:：](?=\s|$)\s*/);
+            if (colonMatch) {
+                const cand = colonMatch[1].trim();
+                if (!_isPromptLikeHeader(cand) && (_resolveGroupSender(cand).ok || _isPlayerSpeakerName(cand))) {
+                    return { speaker: cand, matchLen: colonMatch[0].length, explicitBracket: false };
+                }
+            }
+            return null;
+        };
+
+        const _appendRetryReminder = (note: string): void => {
+            const _lastMsg: any = messages[messages.length - 1];
+            const _hadPrefill = _lastMsg && _lastMsg.role === "assistant" && _lastMsg.content === "⟅THOUGHT:";
+            if (_hadPrefill) messages.pop();
+            const _uIdx = messages.length - 1;
+            if (_uIdx >= 0 && messages[_uIdx].role === "user") {
+                messages[_uIdx] = { ...messages[_uIdx], content: `${messages[_uIdx].content || ""}\n\n${note}` };
+            }
+            if (_hadPrefill && forceCotPrefill) {
+                messages.push({ role: "assistant", content: "⟅THOUGHT:" });
+            }
+        };
+
         if (useFrozenThought && frozenThought) {
             // Keep frozen thought in context for generation continuity without requesting a new CoT.
             messages.push({ role: 'assistant', content: `⟅THOUGHT: ${frozenThought}⟆\n` });
@@ -350,6 +546,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         for (let attempt = 1; attempt <= 2; attempt++) {
             let _partialCotFallbackUsed = false;
             _xialongChainRejected = false;   // 9.1.11: the first try does not decide about the second
+            _preCoTSenderName = undefined;
+            _xialongForcedSpeaker = undefined;
+            _xialongSpeakerQueue = null;
+            let _resolvedGroupSenderId: string | null = null;
+            let _groupFailReason = "";
             if (!useFrozenThought) extractedThought = undefined;
             if (forceCotPrefill && attempt === 1) {
                 messages.push({ role: 'assistant', content: '⟅THOUGHT:' });
@@ -379,39 +580,23 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             const rawParserInput = replyText;
             replyText = replyText.trim();
 
-            // Group: extract sender name from RAW model output BEFORE any stripping.
-            // This keeps sender resolution stable when enableCoT is off and header cleanup runs.
-            if (contact.isGroup) {
+            // Group: extract sender name from RAW model output BEFORE CoT stripping.
+            // Accepts 【Name】, [Name], **Name**:, Name (HH:MM):, or Name: either before or after ⟅THOUGHT:⟆.
+            let _leadBeforeCot: { speaker: string; matchLen: number; explicitBracket: boolean } | null = null;
+            if (contact.isGroup && !replyAsPersona) {
                 const _rawNoThink = rawModelReply
                     .replace(/<(think|thinking|reasoning|redacted_thinking)>[\s\S]*?<\/\1>/gi, "")
                     .replace(/^[\s\S]*<\/(?:think|thinking|reasoning|redacted_thinking)>/i, "")
                     .trim();
-                const _thoughtCloseIdx = _rawNoThink.indexOf('⟆');
-                const _rawAfterThought = _thoughtCloseIdx !== -1 ? _rawNoThink.slice(_thoughtCloseIdx + 1) : _rawNoThink;
-                const _looksLikePromptHeader = (value: string): boolean => {
-                    const v = (value || "").trim();
-                    if (!v) return true;
-                    if (/[⦗⦘⟬⟭⟨⟩\[\]]/.test(v)) return true;
-                    if (/^(rating|subject_tags|scene_desc|angle|location_tags|photo)$/i.test(v)) return true;
-                    return false;
-                };
-
-                // Read only a leading speaker header after thought block, not arbitrary headers later in body.
-                const _rawBracketHeader = _rawAfterThought.match(/^\s*【\s*(.{1,50}?)\s*】/);
-                if (_rawBracketHeader) {
-                    const _candidate = _rawBracketHeader[1].trim();
-                    if (!_looksLikePromptHeader(_candidate)) {
-                        _preCoTSenderName = _candidate;
-                    }
+                _leadBeforeCot = _extractLeadingGroupHeader(_rawNoThink);
+                if (_leadBeforeCot) {
+                    _preCoTSenderName = _leadBeforeCot.speaker;
                 } else {
-                    // Legacy fallback: allow only a leading "Name: ..." header, but reject prompt-like tokens.
-                    // The lookahead `(?=\s|$)` avoids catching `rating:safe` and similar prompt tags.
-                    const _rawColonHeader = _rawAfterThought.match(/^\s*([^\n:：【】⦗⦘⟬⟭]{1,50}?)\s*[:：](?=\s|$)/);
-                    if (_rawColonHeader) {
-                        const _candidate = _rawColonHeader[1].trim();
-                        if (!_looksLikePromptHeader(_candidate)) {
-                            _preCoTSenderName = _candidate;
-                        }
+                    const _thoughtCloseIdx = _rawNoThink.indexOf('⟆');
+                    if (_thoughtCloseIdx !== -1) {
+                        const _rawAfterThought = _rawNoThink.slice(_thoughtCloseIdx + 1);
+                        _leadBeforeCot = _extractLeadingGroupHeader(_rawAfterThought);
+                        if (_leadBeforeCot) _preCoTSenderName = _leadBeforeCot.speaker;
                     }
                 }
             }
@@ -420,6 +605,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             if (!useFrozenThought && _cotParsed.thought) extractedThought = _cotParsed.thought;
             replyText = _cotParsed.message;
             _partialCotFallbackUsed = _cotParsed.partialFallback;
+            const _leadAfterCot = (contact.isGroup && !replyAsPersona) ? _extractLeadingGroupHeader(replyText) : null;
+            if (_leadAfterCot && !_preCoTSenderName) _preCoTSenderName = _leadAfterCot.speaker;
 
             // Before anything is split into bubbles: remove reasoning that
             // leaked, and cut the reply where the model starts writing YOUR side.
@@ -699,6 +886,11 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                          .replace(/\n{3,}/g, '\n\n')
                          .trim();
                  }
+                 // 9.1.12: also strip a matched leading header whose alias resolved via prefix/contact fallback.
+                 const _extraLead = _extractLeadingGroupHeader(replyText);
+                 if (_extraLead && (_resolveGroupSender(_extraLead.speaker).ok || _isPlayerSpeakerName(_extraLead.speaker))) {
+                     replyText = replyText.slice(_extraLead.matchLen).trim();
+                 }
             } else if (replyAsPersona) {
                 const _personaBracket = new RegExp(`^\\s*【\\s*${escapeRegExp(currentPersonaName)}\\s*】\\s*`, 'i');
                 const _personaColon = new RegExp(`^\\s*${escapeRegExp(currentPersonaName)}[:：]\\s*`, 'i');
@@ -745,14 +937,65 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             }
 
+            // 9.1.12: validate group speaker inside the retry loop so format misses auto-retry once.
+            if (contact.isGroup && !replyAsPersona && !_xialongSpeakerQueue && replyText.trim()) {
+                const candidateSpeaker = (_xialongForcedSpeaker || (_leadBeforeCot ? _leadBeforeCot.speaker : "") || (_leadAfterCot ? _leadAfterCot.speaker : "") || "").trim();
+                if (lockedGroupSpeakerId) {
+                    if (candidateSpeaker && _isPlayerSpeakerName(candidateSpeaker)) {
+                        _groupFailReason = "Role error: Please regenerate the message.";
+                        if (attempt === 1) {
+                            api.v1.log(`[GroupRoleDebug] Locked-speaker reply impersonated player on attempt 1, retrying…`);
+                            _appendRetryReminder(`[ Your last try replied as ${currentPersonaName}. Reply in character instead. ]`);
+                        }
+                    } else {
+                        _resolvedGroupSenderId = lockedGroupSpeakerId;
+                    }
+                } else {
+                    if (candidateSpeaker) {
+                        if (_isPlayerSpeakerName(candidateSpeaker)) {
+                            _groupFailReason = "Role error: Please regenerate the message.";
+                            if (attempt === 1) {
+                                api.v1.log(`[GroupRoleDebug] Reply impersonated player ("${candidateSpeaker}") on attempt 1, retrying…`);
+                                _appendRetryReminder(`[ Your last try replied as ${currentPersonaName}. Reply as one of: ${_availableMemberNames}. Start with 【Name】 then their message. ]`);
+                            }
+                        } else {
+                            const _res = _resolveGroupSender(candidateSpeaker);
+                            if (_res.ok) {
+                                _resolvedGroupSenderId = _res.senderId;
+                            } else {
+                                _groupFailReason = `Role error: Unknown speaker in 【${candidateSpeaker}】 header.`;
+                                if (attempt === 1) {
+                                    api.v1.log(`[GroupRoleDebug] Unknown speaker "${candidateSpeaker}" on attempt 1, retrying…`);
+                                    _appendRetryReminder(`[ Your last try used an unknown speaker "${candidateSpeaker}". Start with 【Name】 using one of: ${_availableMemberNames}, then their message. ]`);
+                                }
+                            }
+                        }
+                    } else {
+                        _groupFailReason = "Role error: Missing 【Name】 header in group reply.";
+                        if (attempt === 1) {
+                            api.v1.log(`[GroupRoleDebug] Missing speaker header on attempt 1, retrying…`);
+                            _appendRetryReminder(`[ Your last try had no speaker name. Start with 【Name】 using one of: ${_availableMemberNames}, then their message. ]`);
+                        }
+                    }
+                }
+                if (_groupFailReason) {
+                    if (attempt === 1) continue;
+                    api.v1.log("[GroupRoleDebug] " + _groupFailReason + " Raw model reply:\n" + (rawModelReply || "<empty>"));
+                    api.v1.log("[GroupRoleDebug] Raw parser input:\n" + (rawParserInput || "<empty>"));
+                    _finalGroupFailureToast = _groupFailReason;
+                    replyText = "";
+                }
+            }
+
             if (replyText.trim()) {
                 // Strip leading whitespace (1–2 spaces) from each line — model sometimes adds indent
                 finalText = replyText.replace(/^[ \t]{1,2}/gm, '');
+                acceptedGroupSenderId = _resolvedGroupSenderId;
                 rawModelReplyAccepted = rawModelReply;
                 rawParserInputAccepted = rawParserInput;
                 _partialCotFallbackAccepted = _partialCotFallbackUsed;
                 break;
-            } else if (attempt === 1) {
+            } else if (!_groupFailReason && attempt === 1) {
                 api.v1.log("Chat Sim: Character thought but did not reply. Auto-retrying...");
             }
         }
@@ -776,6 +1019,10 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         if (await _callGone()) return;
         // 9.1.11: both tries were empty. A swipe and a refused Xialong reply have their own notice.
+        if (!_repliesToCommit.length && _finalGroupFailureToast && !_alt && !_isBackgroundActivity && idleToken === undefined) {
+            api.v1.ui.toast(_finalGroupFailureToast, { type: "warning" });
+            return;
+        }
         if (!_repliesToCommit.length && !_callAction && !_xialongChainRejected && !_alt && !_isBackgroundActivity && idleToken === undefined) {
             api.v1.ui.toast(replyAsPersona ? "Could not generate a persona message." : extractedThought ? "Character thought, but did not reply." : "No reply came. Try again.", { type: "warning" });
         }
@@ -883,196 +1130,34 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 finalSenderId = currentPersonaId;
                 finalSenderNameFallback = undefined;
             } else if (contact.isGroup) {
-                // Redefine available members for sender resolution
-                const _groupAllEntries = await getLorebookEntriesBrief();
-                const _freshGroup = freshState.contacts.find(c => c.lorebookId === contactId);
-                const _groupOfflineStates = _freshGroup ? (await getEffectiveOnlineState(_freshGroup)).memberOffline : {};
-                const _offlineIds = new Set(
-                    groupMembersInfo
-                        .filter(m => m.id !== currentPersonaId)
-                    .filter(m => _groupOfflineStates[m.id] === true)
-                        .map(m => m.id)
-                );
-                const _availableMembers = groupMembersInfo.filter(m =>
-                    m.id !== currentPersonaId &&
-                    !_offlineIds.has(m.id)
-                );
-
-                // Strict group+CoT format gate.
-                // Required order: 【Character】 -> ⟅THOUGHT: ...⟆ -> Message.
-                if (enableCoT) {
-                    const _strictInput = (rawParserInputAccepted || "")
-                        .replace(/<(think|thinking|reasoning|redacted_thinking)>[\s\S]*?<\/\1>/gi, "")
-                        .replace(/^[\s\S]*<\/(?:think|thinking|reasoning|redacted_thinking)>/i, "")
-                        .trim();
-                    const _strictOrder = _strictInput.match(/^\s*【\s*(.{1,50}?)\s*】\s*(?:\r?\n|\s)*⟅\s*THOUGHT\s*:/i);
-                    if (!_strictOrder) {
-                        if (!(_partialCotFallbackAccepted && _preCoTSenderName)) {
-                            api.v1.ui.toast("Format error: Group CoT reply must start with 【Name】 then ⟅THOUGHT: ...⟆.", { type: "warning" });
-                            return;
-                        }
-                    }
-                    if (_strictOrder) _preCoTSenderName = _strictOrder[1].trim();
-                }
-                
-                const _normalizeGroupName = (raw: string): string => {
-                    const unwrapped = (raw || "")
-                        .replace(/^【|】$/g, "")
-                        .replace(/^\*\*|\*\*$/g, "")
-                        .replace(/^"|"$/g, "")
-                        .replace(/[:：]+$/g, "")
-                        .trim();
-                    return cleanNameForContext(unwrapped) || unwrapped;
-                };
-                // Helper: resolve sender from a candidate name string
-                // Only check against AVAILABLE members (not offline, not protagonist, not current persona)
-                const _resolveSender = (potentialName: string): boolean => {
-                    // 9.1.11: the full name first. "Dr. Smith" and "Dr. Jones" share their first word.
-                    const _full = String(potentialName || "").replace(/^\*\*|\*\*$|[:：]+$/g, "").trim().toLowerCase();
-                    const _exact = !_full ? [] : _availableMembers.filter(m => [
-                        m.name, cleanNameForContext(m.name),
-                        freshState.contacts.find(c => c.lorebookId === m.id)?.displayName,
-                        freshState.contacts.find(c => c.lorebookId === m.id)?.charId,
-                        _groupAllEntries.find(e => e.id === m.id)?.displayName
-                    ].some(n => String(n || "").trim().toLowerCase() === _full));
-                    if (_exact.length === 1) {
-                        finalSenderId = _exact[0].id;
-                        finalSenderNameFallback = undefined;
-                        return true;
-                    }
-                    const normalizedName = _normalizeGroupName(potentialName);
-                    const lowerName = normalizedName.toLowerCase();
-                    const lowerFirst = (lowerName.split(/\s+/)[0] || "").trim();
-
-                    const _aliasVariants = (m: { id: string; name: string; keys: string[] }): string[] => {
-                        const _contact = freshState.contacts.find(c => c.lorebookId === m.id);
-                        const _entry = _groupAllEntries.find(e => e.id === m.id);
-                        const rawAliases = [
-                            m.name,
-                            cleanNameForContext(m.name),
-                            _contact?.displayName,
-                            cleanNameForContext(_contact?.displayName || ""),
-                            _contact?.charId,
-                            _contact?.lorebookId,
-                            _entry?.displayName,
-                            cleanNameForContext(_entry?.displayName || ""),
-                            ...((_entry?.keys || []) as string[]),
-                            ...(m.keys || [])
-                        ];
-                        return rawAliases
-                            .map(v => _normalizeGroupName(String(v || "")))
-                            .map(v => v.trim().toLowerCase())
-                            .filter(Boolean)
-                            .filter((v, idx, arr) => arr.indexOf(v) === idx);
-                    };
-
-                    const _matchesAlias = (aliases: string[]): boolean => {
-                        return aliases.some(alias => {
-                            const aliasFirst = (alias.split(/\s+/)[0] || "").trim();
-                            return lowerName === alias ||
-                                lowerFirst === alias ||
-                                (aliasFirst && (lowerName === aliasFirst || lowerFirst === aliasFirst));
-                        });
-                    };
-
-                    const _prefix3 = (value: string): string => {
-                        const first = (value.split(/\s+/)[0] || "").trim();
-                        return first.slice(0, 3);
-                    };
-
-                    let _candidates = _availableMembers.filter(m => _matchesAlias(_aliasVariants(m)));
-                    if (_candidates.length !== 1) {
-                        const targetPrefix = _prefix3(lowerName || lowerFirst);
-                        if (targetPrefix.length >= 3) {
-                            const _prefixMatches = _availableMembers.filter(m =>
-                                _aliasVariants(m).some(alias => _prefix3(alias) === targetPrefix)
-                            );
-                            if (_prefixMatches.length === 1) _candidates = _prefixMatches;
-                        }
-                    }
-                    const matchedMember = _candidates.length === 1 ? _candidates[0] : null;
-                    if (matchedMember) {
-                        finalSenderId = matchedMember.id;
-                        finalSenderNameFallback = undefined;
-                        return true;
-                    }
-                    // Fallback 1 (8.30.2): match the group's members by their
-                    // contact name. Covers a member with no lorebook entry,
-                    // who was never in the list above.
-                    const _isEavesGroup = !!_freshGroup && (_freshGroup as any).isEavesdrop === true;
-                    const _byContactName = ((_freshGroup && _freshGroup.memberIds) || []).filter(id => {
-                        if (id === currentPersonaId || (!_isEavesGroup && _offlineIds.has(id))) return false;
-                        const _c = freshState.contacts.find(x => x.lorebookId === id);
-                        const _dn = _normalizeGroupName(String((_c && _c.displayName) || "")).trim().toLowerCase();
-                        const _df = (_dn.split(/\s+/)[0] || "").trim();
-                        return !!_dn && (_dn === lowerName || _dn === lowerFirst || _df === lowerName || _df === lowerFirst);
-                    });
-                    if (_byContactName.length === 1) {
-                        finalSenderId = _byContactName[0];
-                        finalSenderNameFallback = undefined;
-                        return true;
-                    }
-                    // Fallback 2: the script already chose whose turn it is (always in a listen-in
-                    // thread, and 9.1.11: in a group when a member was named or picked). Post it as
-                    // them rather than fail. A header with your own name is still refused.
-                    if (_forcedGenSenderId && _forcedGenSenderId !== currentPersonaId
-                        && (_isEavesGroup || (_availableMembers.some(m => m.id === _forcedGenSenderId)
-                            && !xialongSpeakerNameMatches(potentialName, [currentPersonaName])))) {
-                        api.v1.log(`Chat Sim: speaker header "${potentialName}" matched no one; posted as the character whose turn it was.`);
-                        finalSenderId = _forcedGenSenderId;
-                        finalSenderNameFallback = undefined;
-                        return true;
-                    }
-                    finalSenderId = 'unknown';
-                    finalSenderNameFallback = normalizedName || potentialName;
-                    return false;
-                };
-
-                const bracketMatch = _queueForcedSpeaker ? null : finalText.match(/^\s*【\s*(.{1,50}?)\s*】\s*/);
                 if (_queueForcedSpeaker) {
                     const _headerNameRaw = _queueForcedSpeaker.trim();
-                    const _ok = _resolveSender(_headerNameRaw);
-                    if (!_ok) {
+                    const _res = _resolveGroupSender(_headerNameRaw);
+                    if (!_res.ok) {
+                        finalSenderId = "unknown";
+                        finalSenderNameFallback = _res.fallbackName;
                         api.v1.ui.toast(`Role error: Unknown speaker "${_headerNameRaw}".`, { type: "warning" });
                         return;
                     }
+                    finalSenderId = _res.senderId;
+                    finalSenderNameFallback = undefined;
                     _usedPreCoTSender = true;
-                } else if (bracketMatch) {
-                    // Primary: 【Name】 found in finalText (non-CoT, or CoT with unclosed thought)
-                    const _headerNameRaw = bracketMatch[1].trim();
-                    const _ok = _resolveSender(_headerNameRaw);
-                    if (!_ok) {
-                        api.v1.ui.toast(`Role error: Unknown speaker in 【${_headerNameRaw}】 header.`, { type: "warning" });
-                        return;
-                    }
-                    finalText = finalText.slice(bracketMatch[0].length).trim();
+                } else if (acceptedGroupSenderId) {
+                    finalSenderId = acceptedGroupSenderId;
+                    finalSenderNameFallback = undefined;
                     _usedPreCoTSender = true;
-                } else if (_preCoTSenderName) {
-                    // CoT path: 【Name】 was before ⟅THOUGHT:⟆ and got stripped along with it
-                    const _headerNameRaw = _preCoTSenderName.trim();
-                    const _ok = _resolveSender(_headerNameRaw);
-                    if (!_ok) {
-                        api.v1.ui.toast(`Role error: Unknown speaker in 【${_headerNameRaw}】 header.`, { type: "warning" });
-                        return;
-                    }
+                } else if (lockedGroupSpeakerId) {
+                    finalSenderId = lockedGroupSpeakerId;
+                    finalSenderNameFallback = undefined;
                     _usedPreCoTSender = true;
                 } else {
-                    // No 【Name】 header and no pre-CoT sender resolved — reject.
-                    api.v1.log(
-                        "[GroupRoleDebug] Missing 【Name】 header. Raw model reply before processing:\n" +
-                        (rawModelReplyAccepted || "<empty>")
-                    );
-                    api.v1.log(
-                        "[GroupRoleDebug] Missing 【Name】 header. Raw parser input before processing:\n" +
-                        (rawParserInputAccepted || "<empty>")
-                    );
                     api.v1.ui.toast("Role error: Missing 【Name】 header in group reply.", { type: "warning" });
                     return;
                 }
 
                 // Role-error guard: if AI replied as the protagonist/player, discard and toast
                 if (!replyAsPersona) {
-                    const protagonistName = (await resolveDisplayName(PROTAGONIST_ID) || "Player").trim().toLowerCase();
+                    const protagonistName = _protagonistNameLower || (await resolveDisplayName(PROTAGONIST_ID) || "Player").trim().toLowerCase();
                     const senderFallbackNorm = _normalizeGroupName(finalSenderNameFallback || "").toLowerCase();
                     const currentPersonaNorm = (currentPersonaName || "").trim().toLowerCase();
                     if (
