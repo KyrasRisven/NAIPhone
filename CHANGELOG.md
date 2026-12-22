@@ -3,6 +3,11 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.12
+- Change: Phone & add-on apps › opening the phone and switching between add-on apps is much faster. Messages now route directly between apps instead of going out to every app at once, and lorebook reads are cached across apps.
+- New: Settings › Debug info › the debug log now lists the active add-on app routing table (subscriptions, service routes and message counts).
+- Change: Main release downloads and the GitHub Pages site now leave out 18+ add-on apps by default. On the Pages site, tick "Show 18+ apps" to show them.
+- New: Settings › Data Management › Convert Existing Contact Pictures to WebP. Turns existing PNG and JPEG contact pictures into smaller WebP files one at a time, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.43 or newer.
+- New: Settings › Chats › Pick group speaker in two steps (off by default). When nobody is named in a group chat, a short first AI call picks who replies next, then the reply runs as that character alone. Group chat reply formatting is also cleaner.
 - New: Messenger › 📞 voice calls. In a private chat, tap the phone button at the top to call the character. They can answer, decline or not pick up. On a call, both of you speak: the replies are spoken words, not texts, and the character hears you but does not see you. Tap Hang up to end the call. The character can hang up too. You read the call as text, so it needs no sound.
 - New: Messenger › 📞 a call ends by itself when the two of you meet, when you skip time, when you end the scene, or when you switch to another persona. Undo, Redo, Swipe and Rewind work on calls too.
 - New: Messenger › Story › Write as prose and Messenger › Director › Picture and summary › Summarize Chat can start from the oldest messages. Set "Start from" or "Summarize from" to Oldest messages. A long chat then goes part by part: the stamp or the summary goes into the chat where the part ends, and the next run goes on from there. For Write as prose, use the range "Since last stamp" to go on.
