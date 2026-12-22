@@ -794,6 +794,26 @@ type PendingPulseEvent = {
   fromCue?: boolean;  // 1.2.3: the text of a message caused it, not a tap
 };
 
+type VibesLastActivity = {
+  kind: "story" | "chat";
+  contactId?: string;
+  threadId?: string;
+  isGroup?: boolean;
+  memberIds?: string[];
+  channel?: VibesChannel;
+  inPerson?: boolean;
+  atMs: number;
+};
+
+type VibesTimerExpiryEvent = {
+  personaId: string;
+  deviceId: string;
+  deviceName: string;
+  wearerId: string;
+  controllerId: string | null;
+  text: string;
+};
+
 type VibesPersonaState = {
   mutedThreads: string[];
   pendingPulseEvents: PendingPulseEvent[];
@@ -814,6 +834,7 @@ type VibesPersonaState = {
   tipTiers: { id: string; label: string; minCredits: number; intensity: number; pattern: string; durationMinutes: number }[];
   goalBurst: { intensity: number; pattern: string; durationMinutes: number };
   lastMischiefTs?: number | null;
+  lastActivity?: VibesLastActivity | null;
 };
 
 type VibesUndoDelta = {
@@ -902,7 +923,8 @@ function defaultPersonaState(): VibesPersonaState {
       { id: "whale", label: "Whale tip", minCredits: 500, intensity: 95, pattern: "burst", durationMinutes: 4 }
     ],
     goalBurst: { intensity: 100, pattern: "burst", durationMinutes: 5 },
-    lastMischiefTs: null
+    lastMischiefTs: null,
+    lastActivity: null
   };
 }
 
@@ -1075,6 +1097,9 @@ let activeStreamCache: { streamId: number; streamerId: string; guestIds: string[
 let deviceAlertBadge: Record<string, string> = {};
 let controllerQueueByDevice: Record<string, { running: boolean; pending: { text: string; threadId?: string; manual?: boolean; fromModal?: boolean; beforeTier1?: any } | null }> = {};
 let lastVisualTagsSig = "";
+let pendingTimerNotices: { events: VibesTimerExpiryEvent[]; attempts: number }[] = [];
+let _vibesTimerNoticeRetry: any = null;
+const MAX_TIMER_NOTICE_RETRIES = 6;
 let programEditorOpen = false;
 let selectedProgramDeviceId = "";
 let customProgramForm: { name: string; steps: string; repeat: boolean } = { name: "", steps: "25 steady 5m, 60 pulse 5m edge_cap", repeat: false };
@@ -1105,6 +1130,7 @@ function ensurePersona(pid: string): VibesPersonaState {
   if (!p.sessions || typeof p.sessions !== "object") p.sessions = {};
   if (!Array.isArray(p.tipTiers)) p.tipTiers = defaultPersonaState().tipTiers;
   if (!p.goalBurst) p.goalBurst = { intensity: 100, pattern: "burst", durationMinutes: 5 };
+  if (p.lastActivity === undefined) p.lastActivity = null;
   ensureBuiltInPrograms(p);
   return p;
 }
@@ -1255,6 +1281,7 @@ async function refreshHostContext(hostCtx?: any): Promise<void> {
     if (currentScreen === "device_form") currentScreen = "devices";
     pendingModalRp = null;
     waitingModalRp = {};
+    clearPendingTimerNotices();
     await saveState();
   }
   ensurePersona(activePersonaId);
@@ -2568,8 +2595,9 @@ async function handleClockModeCheck(clockEnabled: boolean): Promise<void> {
   await saveState();
 }
 
-function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): void {
+function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): VibesTimerExpiryEvent[] {
   const p = ensurePersona(activePersonaId);
+  const expired: VibesTimerExpiryEvent[] = [];
   if (effectiveDelta < 0) {
     // Backward clock jump (an undo, too): no drain, and each end time moves back by the same minutes, so
     // the time that is left does not change. Before 1.5.2, a big jump cleared the end times, and then a
@@ -2589,7 +2617,7 @@ function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): void {
         void syncDeviceModifiers(p, d, nowTs);
       }
     }
-    return;
+    return expired;
   }
 
   if (effectiveDelta >= 120) {
@@ -2608,10 +2636,10 @@ function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): void {
       void syncDeviceModifiers(p, d, nowTs);
     }
     evaluateBluetoothRange(p);
-    return;
+    return expired;
   }
 
-  if (effectiveDelta <= 0) return;
+  if (effectiveDelta <= 0) return expired;
 
   for (const devId of Object.keys(p.devices)) {
     const d = p.devices[devId];
@@ -2622,18 +2650,44 @@ function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): void {
     const s = ensureSession(p, devId);
     if (typeof s.commandStopAtTs === "number" && nowTs >= s.commandStopAtTs) {
       s.commandStopAtTs = null;
+      const wasRunning = d.equipped && d.intensity > 0;
+      const prevCtrl = d.controllerId;
       stopDeviceMotor(p, d, false, false, "external_stop", false);
+      if (wasRunning) {
+        expired.push({
+          personaId: activePersonaId,
+          deviceId: d.deviceId,
+          deviceName: d.name,
+          wearerId: d.wearerId,
+          controllerId: prevCtrl,
+          text: `The timer on ${getContactName(d.wearerId)}'s ${d.name} runs out and it switches off.`
+        });
+      }
       continue;
     }
     if (s.autoEdge && s.autoEdge.enabled && s.autoEdge.pauseMode === "minutes" && typeof s.autoEdge.pausedUntilTs === "number" && nowTs >= s.autoEdge.pausedUntilTs) {
       s.autoEdge.pausedUntilTs = null;
+      const prevInt = d.intensity;
+      const prevCtrl = d.controllerId;
       setDeviceIntensity(p, d, s.autoEdge.resumeIntensity, false, { keepProgram: true });
       d.pattern = s.autoEdge.resumePattern;
       d.edgingCap = true;
       void pushPulseStimulus(p, d);
+      if (d.equipped && d.intensity > 0 && d.intensity !== prevInt) {
+        expired.push({
+          personaId: activePersonaId,
+          deviceId: d.deviceId,
+          deviceName: d.name,
+          wearerId: d.wearerId,
+          controllerId: prevCtrl,
+          text: `The pause timer on ${getContactName(d.wearerId)}'s ${d.name} runs out and it starts up again at ${d.intensity}% ${d.pattern} (${feelForIntensity(d.intensity)}).`
+        });
+      }
     }
     if (typeof s.tipBurstEndsAtTs === "number" && nowTs >= s.tipBurstEndsAtTs) {
       s.tipBurstEndsAtTs = null;
+      const prevInt = d.intensity;
+      const prevCtrl = d.controllerId;
       const restInt = s.restoreIntensity !== null ? s.restoreIntensity : 0;
       const restPat = s.restorePattern && VALID_PATTERNS.indexOf(s.restorePattern as VibesPattern) >= 0 ? s.restorePattern as VibesPattern : d.pattern;
       s.restoreIntensity = null;
@@ -2641,6 +2695,18 @@ function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): void {
       d.pattern = restPat;
       if (!(s.autoEdge && s.autoEdge.enabled && (s.autoEdge.pausedUntilTs !== null || s.autoEdge.pausedTurnsLeft > 0))) {
         setDeviceIntensity(p, d, restInt, false, { keepProgram: true, stopReason: "manual_stop" });
+        if (d.equipped && prevInt > 0 && d.intensity !== prevInt) {
+          expired.push({
+            personaId: activePersonaId,
+            deviceId: d.deviceId,
+            deviceName: d.name,
+            wearerId: d.wearerId,
+            controllerId: prevCtrl,
+            text: d.intensity <= 0
+              ? `The tip burst timer on ${getContactName(d.wearerId)}'s ${d.name} runs out and it switches off.`
+              : `The tip burst timer on ${getContactName(d.wearerId)}'s ${d.name} runs out, dropping back to ${d.intensity}% ${d.pattern} (${feelForIntensity(d.intensity)}).`
+          });
+        }
       }
     }
     if (state.settings.batterySim) {
@@ -2685,12 +2751,168 @@ function applyClockDeltaToDevices(effectiveDelta: number, nowTs: number): void {
       void pushPulseStimulus(p, d);
     }
   }
-  advanceProgramsOnClock(p, nowTs);
+  advanceProgramsOnClock(p, nowTs, expired);
+  return expired;
+}
+
+function recordChatActivity(
+  p: VibesPersonaState,
+  info: { contactId?: string; threadId?: string; isGroup?: boolean; memberIds?: string[]; channel?: VibesChannel; inPerson?: boolean }
+): void {
+  let contactId = String(info.contactId || "").trim();
+  const threadIdIn = String(info.threadId || "").trim();
+  if (!contactId && threadIdIn) {
+    const match = contactsCache.find(c => getThreadId(activePersonaId, c.lorebookId, !!c.isGroup) === threadIdIn);
+    if (match) contactId = match.lorebookId;
+  }
+  const contact = contactId ? contactsCache.find(c => c.lorebookId === contactId) : undefined;
+  const isGroup = info.isGroup === true || contactId === LOCATION_CHAT_ID || !!(contact && contact.isGroup);
+  const threadId = threadIdIn || (contactId ? getThreadId(activePersonaId, contactId, isGroup) : "");
+  const rawMembers = Array.isArray(info.memberIds) && info.memberIds.length
+    ? info.memberIds
+    : (contact && contact.isGroup && Array.isArray(contact.memberIds)
+      ? contact.memberIds
+      : (contactId ? [activePersonaId, contactId] : [activePersonaId]));
+  const memberIds: string[] = [];
+  for (let i = 0; i < rawMembers.length; i++) {
+    const s = String(rawMembers[i] || "").trim();
+    if (s && memberIds.indexOf(s) === -1) memberIds.push(s);
+  }
+  if (memberIds.indexOf(activePersonaId) === -1) memberIds.push(activePersonaId);
+  const inPerson = info.inPerson === true || contactId === LOCATION_CHAT_ID || info.channel === "in_person";
+  const channel: VibesChannel | undefined = info.channel || (inPerson ? "in_person" : undefined);
+  p.lastActivity = {
+    kind: "chat",
+    contactId: contactId || undefined,
+    threadId: threadId || undefined,
+    isGroup,
+    memberIds,
+    ...(channel ? { channel } : {}),
+    inPerson,
+    atMs: Date.now()
+  };
+}
+
+function clearPendingTimerNotices(): void {
+  pendingTimerNotices = [];
+  if (_vibesTimerNoticeRetry !== null) {
+    clearPendingTimer(_vibesTimerNoticeRetry);
+    _vibesTimerNoticeRetry = null;
+  }
+}
+
+async function sendTimerExpiryEventsToChat(events: VibesTimerExpiryEvent[], forceNoTrigger = false): Promise<"sent" | "busy" | "skip"> {
+  if (!events.length || !adultContentEnabled || !isEntityAdult(activePersonaId) || !isModernHost()) return "skip";
+  const mine = events.filter(ev => ev && ev.personaId === activePersonaId);
+  if (!mine.length) return "skip";
+  if (!forceNoTrigger) {
+    try {
+      const busy = await extClient.rpc<any>("isGenerationBusy", {}, 2500);
+      if (busy && busy.busy === true) return "busy";
+    } catch {}
+  }
+  const p = ensurePersona(activePersonaId);
+  const act = p.lastActivity;
+  if (!act || act.kind !== "chat" || !act.contactId) return "skip";
+  let contact = contactsCache.find(c => c.lorebookId === act.contactId);
+  if (!contact) {
+    await refreshContacts();
+    contact = contactsCache.find(c => c.lorebookId === act.contactId);
+  }
+  if (!contact) return "skip";
+  const isGroup = contact.lorebookId === LOCATION_CHAT_ID || !!contact.isGroup || act.isGroup === true;
+  const tid = act.threadId || getThreadId(activePersonaId, contact.lorebookId, isGroup);
+  if (p.mutedThreads.indexOf(tid) >= 0) return "skip";
+  const members: string[] = isGroup
+    ? (Array.isArray(contact.memberIds) && contact.memberIds.length
+      ? contact.memberIds.slice()
+      : (Array.isArray(act.memberIds) ? act.memberIds.slice() : []))
+    : [activePersonaId, contact.lorebookId];
+  if (members.indexOf(activePersonaId) === -1) members.push(activePersonaId);
+  if (!allMembersAdult(members)) return "skip";
+  if (Array.isArray(lastPassagePeople[tid]) && !allMembersAdult(lastPassagePeople[tid])) return "skip";
+  const together = contact.lorebookId === LOCATION_CHAT_ID
+    || act.inPerson === true
+    || act.channel === "in_person"
+    || isPlayerWithMembers(tid, members);
+  const matched = mine.filter(ev => {
+    if (!isEntityAdult(ev.wearerId)) return false;
+    if (ev.wearerId !== activePersonaId) return members.indexOf(ev.wearerId) >= 0;
+    return together || (!!ev.controllerId && ev.controllerId !== "stream" && ev.controllerId !== ev.wearerId && members.indexOf(ev.controllerId) >= 0);
+  });
+  if (!matched.length) return "skip";
+  const uniqueTexts: string[] = [];
+  for (let i = 0; i < matched.length; i++) {
+    const t = String(matched[i].text || "").trim();
+    if (t && uniqueTexts.indexOf(t) === -1) uniqueTexts.push(t);
+  }
+  if (!uniqueTexts.length) return "skip";
+  const text = uniqueTexts.join(" ");
+  try {
+    const res = await extClient.rpc<any>("sendThreadRoleplay", {
+      contactId: contact.lorebookId,
+      text,
+      source: "Vibes",
+      triggerReply: !forceNoTrigger
+    }, 10000);
+    if (res && res.msgId) return "sent";
+    return "skip";
+  } catch (e: any) {
+    const msg = String((e && e.message) || e || "").toLowerCase();
+    if (!forceNoTrigger && msg.indexOf("already generating") >= 0) return "busy";
+    return "skip";
+  }
+}
+
+async function flushPendingTimerNotices(): Promise<void> {
+  if (!pendingTimerNotices.length) return;
+  const queued = pendingTimerNotices;
+  pendingTimerNotices = [];
+  const merged: VibesTimerExpiryEvent[] = [];
+  let maxAttempts = 0;
+  for (let i = 0; i < queued.length; i++) {
+    const item = queued[i];
+    if (item.attempts > maxAttempts) maxAttempts = item.attempts;
+    for (let j = 0; j < item.events.length; j++) {
+      const ev = item.events[j];
+      if (ev && ev.personaId === activePersonaId) merged.push(ev);
+    }
+  }
+  if (!merged.length) return;
+  if (maxAttempts >= MAX_TIMER_NOTICE_RETRIES) {
+    await sendTimerExpiryEventsToChat(merged, true);
+    return;
+  }
+  const status = await sendTimerExpiryEventsToChat(merged, false);
+  if (status === "busy") {
+    pendingTimerNotices.push({ events: merged, attempts: maxAttempts + 1 });
+    schedulePendingTimerNoticeFlush(250);
+  }
+}
+
+function schedulePendingTimerNoticeFlush(delayMs = 250): void {
+  if (_vibesTimerNoticeRetry !== null || !pendingTimerNotices.length) return;
+  try {
+    _vibesTimerNoticeRetry = api.v1.timers.setTimeout(async () => {
+      _vibesTimerNoticeRetry = null;
+      await flushPendingTimerNotices();
+    }, delayMs);
+  } catch {}
+}
+
+async function handleTimerExpiryNotices(events: VibesTimerExpiryEvent[]): Promise<void> {
+  if (!events.length) return;
+  const status = await sendTimerExpiryEventsToChat(events, false);
+  if (status === "busy") {
+    pendingTimerNotices.push({ events, attempts: 0 });
+    schedulePendingTimerNoticeFlush(250);
+  }
 }
 
 async function handleClockTick(data: any): Promise<void> {
   await loadState();
   let moved = false;
+  let expiredEvents: VibesTimerExpiryEvent[] = [];
   const clockObj = data && data.clock && typeof data.clock === "object" ? data.clock : null;
   const clockEnabled = clockObj ? clockObj.enabled !== false : state.clockMode === "phone";
   await handleClockModeCheck(clockEnabled);
@@ -2701,7 +2923,7 @@ async function handleClockTick(data: any): Promise<void> {
     const eff = prevReal !== null ? nowReal - prevReal : 0;
     state.lastClockTs = nowReal;
     moved = eff !== 0;
-    if (moved) applyClockDeltaToDevices(eff, nowReal);
+    if (moved) expiredEvents = applyClockDeltaToDevices(eff, nowReal);
   } else {
     const curr = typeof data.currTimestamp === "number" && Number.isFinite(data.currTimestamp)
       ? data.currTimestamp
@@ -2712,10 +2934,11 @@ async function handleClockTick(data: any): Promise<void> {
     if (state.lastClockTs === null) convertClockTimestamps(realNowMinutes(), curr - eff);
     state.lastClockTs = curr;
     moved = eff !== 0;
-    applyClockDeltaToDevices(eff, curr);
+    expiredEvents = applyClockDeltaToDevices(eff, curr);
   }
   await saveState();
   await pushContext();
+  if (expiredEvents.length) await handleTimerExpiryNotices(expiredEvents);
   if (!moved) return;
   // 1.6.0: a program step, the battery and Escalate change with the clock, so the open screen shows it.
   await syncChatButton();
@@ -3299,7 +3522,7 @@ function restartProgramOnToys(p: VibesPersonaState, programId: string): string[]
   return names;
 }
 
-function advanceProgramsOnClock(p: VibesPersonaState, nowTs: number): void {
+function advanceProgramsOnClock(p: VibesPersonaState, nowTs: number, expired?: VibesTimerExpiryEvent[]): void {
   for (const devId of Object.keys(p.devices)) {
     const d = p.devices[devId];
     const s = ensureSession(p, devId);
@@ -3331,8 +3554,21 @@ function advanceProgramsOnClock(p: VibesPersonaState, nowTs: number): void {
     }
     if (!moved) continue;
     if (finished) {
+      const progName = prog.name;
+      const wasEquipped = d.equipped;
+      const prevCtrl = d.controllerId;
       s.stepIndex = 0;
       stopDeviceMotor(p, d, false, false, "manual_stop");
+      if (wasEquipped && expired) {
+        expired.push({
+          personaId: activePersonaId,
+          deviceId: d.deviceId,
+          deviceName: d.name,
+          wearerId: d.wearerId,
+          controllerId: prevCtrl,
+          text: `${getContactName(d.wearerId)}'s ${d.name} finishes the ${progName} program and switches off.`
+        });
+      }
     } else {
       s.stepIndex = idx;
       s.stepEndsAtTs = endsAt;
@@ -3479,6 +3715,7 @@ async function handleStreamBroadcast(type: string, data: any): Promise<void> {
   await pushContext();
   await syncChatButton();
   await renderAppIfIdle();
+  if (pendingTimerNotices.length > 0) schedulePendingTimerNoticeFlush(150);
 }
 
 // --- Tier 2 Contact Controller AI (1-deep queue + controlEpoch guard) ---
@@ -4678,6 +4915,7 @@ async function handleBackgroundTick(probabilityFactor: number, hostCtx: any): Pr
   await pushContext();
   await syncChatButton();
   await renderAppIfIdle();
+  if (pendingTimerNotices.length > 0) schedulePendingTimerNoticeFlush(150);
 }
 
 async function pushContext(): Promise<void> {
@@ -5099,19 +5337,30 @@ async function handleNarrativePassage(data: any): Promise<void> {
   const tid = String(data.threadId || "");
   const channel = readChannel(data);
   if (tid && channel) channelByThread[tid] = channel;
-  if (source !== "story" && tid && p.mutedThreads.indexOf(tid) >= 0) return;
   // 1.2.2: a chat that Vibes does not know yet, from a host without naiphone:contacts:changed.
   if (source !== "story" && data.contactId && !contactsCache.some(c => c.lorebookId === String(data.contactId))) await refreshContacts();
   if (source !== "story") {
     const members = Array.isArray(data.memberIds) && data.memberIds.length
       ? data.memberIds
       : (Array.isArray(data.characterIds) ? data.characterIds : []);
+    recordChatActivity(p, {
+      contactId: String(data.contactId || "").trim(),
+      threadId: tid,
+      isGroup: data.isGroup === true,
+      memberIds: members.map((x: any) => String(x)),
+      channel: channel || undefined,
+      inPerson: data.inPerson === true
+    });
     if (tid) lastPassagePeople[tid] = members.concat(Array.isArray(data.nearbyIds) ? data.nearbyIds : []).map((x: any) => String(x));
-    if (!allMembersAdult(members)) return;
+    if (tid && p.mutedThreads.indexOf(tid) >= 0) { await saveState(); return; }
+    if (!allMembersAdult(members)) { await saveState(); return; }
   }
 
   // Contacts at the same place who are not in the chat (API 1.13).
-  if (Array.isArray(data.nearbyIds) && !allMembersAdult(data.nearbyIds)) return;
+  if (source !== "story" && Array.isArray(data.nearbyIds) && !allMembersAdult(data.nearbyIds)) {
+    await saveState();
+    return;
+  }
 
   let passageHash = "";
   if (source === "story") {
@@ -5119,6 +5368,11 @@ async function handleNarrativePassage(data: any): Promise<void> {
     passageHash = hashText(text);
     const branch = await getStoryHashes();
     if (branch.indexOf(passageHash) >= 0) return;
+    p.lastActivity = { kind: "story", atMs: Date.now() };
+    if (Array.isArray(data.nearbyIds) && !allMembersAdult(data.nearbyIds)) {
+      await saveState();
+      return;
+    }
     branch.push(passageHash);
     await setStoryHashes(branch);
   }
@@ -5183,6 +5437,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
   await pushContext();
   await syncChatButton();
   await renderAppIfIdle();
+  if (pendingTimerNotices.length > 0) schedulePendingTimerNoticeFlush(150);
 }
 
 // Takes back what these messages changed. Returns their entries.
@@ -5237,7 +5492,7 @@ async function readSwipedReply(contactId: string, tid: string, removed: string[]
     const people = lastPassagePeople[tid] || (contact && contact.isGroup ? contact.memberIds || [] : [contactId]);
     const text = String(last.text || "");
     await handleNarrativePassage({
-      source: "texting", threadId: tid, text, memberIds: people,
+      source: "texting", contactId, threadId: tid, text, memberIds: people,
       messages: [{ msgId: String(last.id), senderId: String(last.senderId || ""), text }]
     });
   } catch {}
@@ -5252,6 +5507,12 @@ async function handleChannelChanged(data: any): Promise<void> {
     const channel = readChannel(data);
     if (tid && channel) {
       channelByThread[tid] = channel;
+      const p = ensurePersona(activePersonaId);
+      if (p.lastActivity && p.lastActivity.kind === "chat" && p.lastActivity.threadId === tid) {
+        p.lastActivity.channel = channel;
+        p.lastActivity.inPerson = channel === "in_person";
+        await saveState();
+      }
       const ids = (Array.isArray(data.memberIds) ? data.memberIds : []).concat(Array.isArray(data.nearbyIds) ? data.nearbyIds : []);
       if (ids.length) lastPassagePeople[tid] = ids.map((x: any) => String(x));
     }
@@ -6895,6 +7156,13 @@ async function sendPendingModalRp(): Promise<boolean> {
       triggerReply: true
     }, 10000);
     if (res && res.msgId) {
+      recordChatActivity(ensurePersona(activePersonaId), {
+        contactId: payload.contactId,
+        threadId: payload.threadId,
+        isGroup: !!(lastModalParams && lastModalParams.threadId === payload.threadId && lastModalParams.isGroup),
+        memberIds: (lastModalParams && lastModalParams.threadId === payload.threadId && Array.isArray(lastModalParams.memberIds)) ? lastModalParams.memberIds : undefined
+      });
+      await saveState();
       pendingModalRp = null;
       await extClient.closeModal("vibes_quick");
       return true;
@@ -8407,6 +8675,7 @@ extClient.onAdultChanged(async (enabled) => {
   adultContentEnabled = enabled === true;
   if (!adultContentEnabled) {
     stopEveryMotor();
+    clearPendingTimerNotices();
     await saveState();
     await closeQuickModal();
     await extClient.setContext({ slot: CONTEXT_SLOT, enabled: false, body: "", sections: [], threadSections: [], sharedBody: "", adultOnly: true });

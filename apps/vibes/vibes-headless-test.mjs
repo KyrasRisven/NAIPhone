@@ -3484,4 +3484,301 @@ await test("96. 1.8.1: an undo puts back only the same toy on the same person in
   assert.ok(screenText(t.h).includes("because Egg B uses the same place now."), screenText(t.h).slice(0, 300));
 });
 
+await test("97. Timer expiry sends sendThreadRoleplay when most recent activity is a chat with the wearer", async () => {
+  // 1) Non-repeating program finishes while most recent activity is 1-on-1 chat with Mira
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Silk Egg", "char_mira", {}, 0);
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "hey" }]));
+    await h.action("nav", { screen: "programs" });
+    await h.action("prog_pick_dev", { deviceId: id });
+    await h.action("prog_toggle_editor");
+    await h.action("prog_save_custom", {}, { prog_name: "Quick Tease", prog_steps: "50 pulse 5m", prog_repeat: false });
+    const progId = Object.keys(h.getState().personas[ME].programs).find(k => h.getState().personas[ME].programs[k].name === "Quick Tease");
+    await h.action("prog_start", { programId: progId });
+    assert.equal(h.dev("Silk Egg").intensity, 50);
+    await h.tick(1005, 5);
+    assert.equal(h.dev("Silk Egg").intensity, 0);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    const rp = h.hostState.roleplaySent[0];
+    assert.equal(rp.contactId, "char_mira");
+    assert.equal(rp.source, "Vibes");
+    assert.equal(rp.triggerReply, true);
+    assert.ok(rp.text.includes("Mira") && rp.text.includes("Silk Egg") && rp.text.includes("Quick Tease"), rp.text);
+  }
+
+  // 2) Most recent activity is Story -> NO chat message
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Story Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "chat first" }]));
+    await h.passage({ source: "story", text: "Alex and Mira walk down the quiet hallway." });
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_story", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.tick(1005, 5);
+    assert.equal(h.dev("Story Egg").intensity, 0);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+
+  // 3) Most recent activity is a chat WITHOUT the wearer (Nora while Mira wears it) -> NO chat message
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Mira Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage({
+      source: "texting",
+      contactId: "char_nora",
+      threadId: threadIdFor(ME, "char_nora", false),
+      isGroup: false,
+      memberIds: [ME, "char_nora"],
+      text: "Nora: hey",
+      messages: [{ msgId: "n1", senderId: "char_nora", text: "hey" }]
+    });
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_other", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.tick(1005, 5);
+    assert.equal(h.dev("Mira Egg").intensity, 0);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+
+  // 4) Group chat and Location Chat with wearer in it -> sends commandStopAtTs expiry
+  for (const [cid, members] of [["grp_adults", [ME, "char_mira", "char_nora"]], ["location-chat", [ME, "char_mira", "char_nora"]]]) {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Grp Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage({
+      source: "texting",
+      contactId: cid,
+      threadId: cid,
+      isGroup: true,
+      memberIds: members,
+      text: "Mira: hi everyone",
+      messages: [{ msgId: "g1", senderId: "char_mira", text: "hi everyone" }]
+    });
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_grp", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 60, ttlMinutes: 5 });
+    await h.tick(1005, 5);
+    assert.equal(h.dev("Grp Egg").intensity, 0);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    assert.equal(h.hostState.roleplaySent[0].contactId, cid);
+    assert.equal(h.hostState.roleplaySent[0].triggerReply, true);
+    assert.ok(h.hostState.roleplaySent[0].text.includes("Grp Egg"));
+  }
+
+  // 5) Streamr tip-burst timer expiry and Auto-Edge minute-pause timer expiry
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Tip Egg", "char_mira", {}, 0, "stream");
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "live now" }]));
+    await h.deliver("naiphone-ext-streamr", {
+      type: "naiphone:stream:pushState",
+      appId: "streamr",
+      targetScriptId: "naiphone-core",
+      streamId: 77,
+      streamerId: "char_mira",
+      guestIds: [],
+      recentChat: [{ kind: "superchat", authorName: "fan1", amount: 100, text: "Go!" }],
+      goal: { label: "Goal", currentCredits: 0, targetCredits: 500 }
+    });
+    assert.ok(h.dev("Tip Egg").intensity > 0);
+    await h.tick(1005, 5);
+    assert.equal(h.dev("Tip Egg").intensity, 0);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    assert.ok(h.hostState.roleplaySent[0].text.includes("tip burst timer") && h.hostState.roleplaySent[0].text.includes("Tip Egg"), h.hostState.roleplaySent[0].text);
+  }
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Edge Egg", "char_mira", {}, 60);
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "ready" }]));
+    await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:ready", providerId: "pulse", apiVersion: "1.0" });
+    await h.action("nav", { screen: "programs" });
+    await h.action("prog_pick_dev", { deviceId: id });
+    await h.action("ae_mode", { deviceId: id, value: "minutes" });
+    await h.action("ae_toggle", { deviceId: id });
+    await h.deliver("naiphone-ext-pulse", { type: "naiphone:intimacy:event", kind: "edge_reached", characterId: "char_mira", personaId: ME });
+    assert.equal(h.dev("Edge Egg").intensity, 0);
+    await h.tick(1005, 5);
+    assert.ok(h.dev("Edge Egg").intensity > 0);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    assert.ok(h.hostState.roleplaySent[0].text.includes("pause timer") && h.hostState.roleplaySent[0].text.includes("Edge Egg"), h.hostState.roleplaySent[0].text);
+  }
+});
+
+await test("98. Timer expiry respects player privacy, safety gates, time skips, and busy deferral", async () => {
+  // 1) Player's hidden self-controlled toy while texting apart does NOT leak
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Secret Egg", ME, {}, 0);
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "hey from across town" }]));
+    await h.action("nav", { screen: "programs" });
+    await h.action("prog_pick_dev", { deviceId: id });
+    await h.action("prog_toggle_editor");
+    await h.action("prog_save_custom", {}, { prog_name: "Solo Run", prog_steps: "45 steady 5m", prog_repeat: false });
+    const progId = Object.keys(h.getState().personas[ME].programs).find(k => h.getState().personas[ME].programs[k].name === "Solo Run");
+    await h.action("prog_start", { programId: progId });
+    await h.tick(1005, 5);
+    assert.equal(h.dev("Secret Egg").intensity, 0);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+
+  // 2) Player's toy controlled by Mira OR in-person DOES send
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Shared Egg", ME, {}, 0, "char_mira");
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "feeling that?" }]));
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_ctrl", source: "other", controllerId: "char_mira", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    assert.equal(h.hostState.roleplaySent[0].contactId, "char_mira");
+  }
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Room Egg", ME, {}, 0);
+    await h.passage({
+      source: "texting",
+      contactId: "char_mira",
+      threadId: TID,
+      isGroup: false,
+      memberIds: [ME, "char_mira"],
+      inPerson: true,
+      channel: "in_person",
+      text: "Mira: sit next to me",
+      messages: [{ msgId: "m1", senderId: "char_mira", text: "sit next to me" }]
+    });
+    await h.action("nav", { screen: "programs" });
+    await h.action("prog_pick_dev", { deviceId: id });
+    await h.action("prog_toggle_editor");
+    await h.action("prog_save_custom", {}, { prog_name: "Together Run", prog_steps: "45 steady 5m", prog_repeat: false });
+    const progId = Object.keys(h.getState().personas[ME].programs).find(k => h.getState().personas[ME].programs[k].name === "Together Run");
+    await h.action("prog_start", { programId: progId });
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    assert.equal(h.hostState.roleplaySent[0].contactId, "char_mira");
+  }
+
+  // 3) Safety gates: muted thread, mixed group, nearby minor, large time skip, adult off
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Muted Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "hey" }]));
+    await h.action("modal_toggle_mute", { threadId: TID });
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_mute", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Mixed Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage({
+      source: "texting",
+      contactId: "grp_mixed",
+      threadId: "grp_mixed",
+      isGroup: true,
+      memberIds: [ME, "char_mira", "char_kid"],
+      text: "hi",
+      messages: [{ msgId: "g1", senderId: "char_mira", text: "hi" }]
+    });
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_mix", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Near Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage({ ...chat([{ msgId: "m1", senderId: "char_mira", text: "hey" }]), nearbyIds: ["char_kid"] });
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_near", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Skip Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "hey" }]));
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_skip", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.tick(1150, 150);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Off Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "hey" }]));
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_off", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    await h.deliver("naiphone-core", { type: "host:adult-changed", enabled: false });
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 0);
+  }
+
+  // 4) Busy generation defers until reply finishes, then sends triggerReply: true
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Busy Egg", "char_mira", {}, 0, "char_nora");
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_busy", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    h.hostState.generationBusy = true;
+    setImmediate(() => {
+      h.hostState.generationBusy = false;
+      void h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "there you are" }]));
+    });
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    assert.equal(h.hostState.roleplaySent[0].contactId, "char_mira");
+    assert.equal(h.hostState.roleplaySent[0].triggerReply, true);
+  }
+
+  // 5) Persistent busy falls back once with triggerReply: false
+  {
+    const h = createVibesHarness();
+    await h.boot();
+    await h.open();
+    await h.tick(1000, 0, true, "sync");
+    const id = await h.addToy("Stuck Egg", "char_mira", {}, 0, "char_nora");
+    await h.passage(chat([{ msgId: "m1", senderId: "char_mira", text: "still here" }]));
+    await h.deliver("other-app", { type: "naiphone:vibes:command", requestId: "t_stuck", source: "other", controllerId: "char_nora", action: "set", deviceId: id, intensity: 50, ttlMinutes: 5 });
+    h.hostState.generationBusy = true;
+    await h.tick(1005, 5);
+    assert.equal(h.hostState.roleplaySent.length, 1);
+    assert.equal(h.hostState.roleplaySent[0].contactId, "char_mira");
+    assert.equal(h.hostState.roleplaySent[0].triggerReply, false);
+  }
+});
+
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);
