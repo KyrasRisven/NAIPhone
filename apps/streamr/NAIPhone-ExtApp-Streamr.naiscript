@@ -5008,6 +5008,8 @@ const EMPTY_HEX_SNAPSHOT: HostHexSnapshot = {
   instruction: ""
 };
 
+let _lastKnownPersonaName = "";
+
 async function fetchHostRoster(): Promise<{
   currentPersonaId: string;
   currentPersonaName: string;
@@ -5029,6 +5031,7 @@ async function fetchHostRoster(): Promise<{
     const cRes = await extClient.rpc<any>("getContacts", { includeHidden: true, avatarSize: 56 }, 8000);
     currentPersonaId = String(cRes?.currentPersonaId || PROTAGONIST_ID);
     currentPersonaName = String(cRes?.currentPersonaDisplayName || cRes?.protagonistDisplayName || "Player");
+    if (currentPersonaName && currentPersonaName !== "Player") _lastKnownPersonaName = currentPersonaName;
     adultContentEnabled = cRes?.adultContentEnabled === true;
     const list = Array.isArray(cRes?.contacts) ? cRes.contacts : [];
     for (const c of list) {
@@ -5433,42 +5436,38 @@ async function syncStreamrStoryContext(state: StreamrStorageData): Promise<void>
   // 1.14.0: The player's own stream.
   if (s.isPlayerHost) {
     const hl: string[] = [
-      `${s.streamerName} (the player's character) is hosting a live stream as ${s.handle}${s.vtuberName ? ` with the VTuber avatar ${s.vtuberName}` : ""}: "${s.title}" [${catLabel}, ${isOneOnOneCategory(s.category) ? `a private stream for ${s.privateViewerName || "one viewer"}` : `${s.viewers.toLocaleString()} viewers`}].`,
-      `Mic: ${s.micMuted ? "muted" : "live"}. Camera: ${s.camPaused ? "paused (BRB screen)" : "on"}.`
+      `${s.streamerName} is hosting a live stream as ${s.handle}${s.vtuberName ? ` with the VTuber avatar ${s.vtuberName}` : ""}: "${s.title}" (${catLabel}, ${isOneOnOneCategory(s.category) ? `a private stream for ${s.privateViewerName || "one viewer"}` : `${s.viewers.toLocaleString()} viewers`}).`,
+      `Mic: ${s.micMuted ? "muted" : "live"}. Camera: ${s.camPaused ? "paused (standby screen)" : "on"}.`
     ];
-    if (s.goal) hl.push(`Stream Tip Goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
+    if (s.goal) hl.push(`Stream tip goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
     const hc = s.chatLog.filter((c) => c.kind !== "system" && c.kind !== "room").slice(-6);
-    if (hc.length) hl.push("Recent livestream chat:", ...hc.map((c) => `- ${c.kind === "superchat" ? `[SUPERCHAT ${c.amount || 0} Cr] ` : ""}${c.authorName}: ${c.text}`));
-    await extClient.setStoryContext({ header: `[ 📺 ${s.streamerName} is live on Streamr ]`, body: hl.join("\n"), enabled: true, priority: 52 });
+    if (hc.length) hl.push("Recent livestream chat:", ...hc.map((c) => `- ${c.authorName}${c.kind === "superchat" ? ` (Superchat, ${c.amount || 0} Cr)` : ""}: ${c.text}`));
+    await extClient.setStoryContext({ header: `## Active Livestream (${s.streamerName})`, body: hl.join("\n"), enabled: true, priority: 52 });
     return;
   }
   const ctxGuests = getStreamGuests(s).map((g) => g.name);
   const cohostTag = ctxGuests.length ? ` with co-stream guest${ctxGuests.length > 1 ? "s" : ""} ${joinGuestNames(ctxGuests)}` : "";
   const audienceDesc = isOneOnOneCategory(s.category)
-    ? "1-on-1 private audience — only the player is watching"
+    ? (_lastKnownPersonaName ? `private 1-on-1 stream with ${_lastKnownPersonaName} as the only viewer` : "private 1-on-1 stream")
     : `${s.viewers.toLocaleString()} viewers`;
   const lines: string[] = [
-    `${s.streamerName} (${s.handle}) is currently broadcasting a live stream${cohostTag} titled "${s.title}" [${catLabel}, ${audienceDesc}].`
+    `${s.streamerName} (${s.handle}) is broadcasting a live stream${cohostTag} titled "${s.title}" (${catLabel}, ${audienceDesc}).`
   ];
   if (s.goal) {
-    lines.push(`Stream Tip Goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
+    lines.push(`Stream tip goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
   }
   if (s.currentOutfit) lines.push(`On camera outfit: ${s.currentOutfit}.`);
   if (s.streamerAction) lines.push(`Latest on-camera action: ${s.streamerAction}`);
   if (s.streamerSpeech) lines.push(`${s.streamerName} on mic: "${s.streamerSpeech}"`);
-  const recentChat = s.chatLog.slice(-8);
+  const recentChat = s.chatLog.filter((c) => c.kind !== "system" && c.kind !== "room").slice(-8);
   if (recentChat.length > 0) {
     lines.push("Recent livestream chat:");
     for (const c of recentChat) {
-      if (c.kind === "superchat") {
-        lines.push(`- [SUPERCHAT ${c.amount || 0} Cr] ${c.authorName}: ${c.text}`);
-      } else if (c.kind !== "system" && c.kind !== "room") {
-        lines.push(`- ${c.authorName}: ${c.text}`);
-      }
+      lines.push(`- ${c.authorName}${c.kind === "superchat" ? ` (Superchat, ${c.amount || 0} Cr)` : ""}: ${c.text}`);
     }
   }
   await extClient.setStoryContext({
-    header: `[ 📺 Active Livestream on Streamr — ${s.streamerName} ]`,
+    header: `## Active Livestream (${s.streamerName})`,
     body: lines.join("\n"),
     enabled: true,
     priority: 52

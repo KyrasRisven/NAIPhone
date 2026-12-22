@@ -3,7 +3,7 @@
 // active stream ("naiphone:stream:pushState") on each start, beat, edit and end. The host keeps the
 // one active stream here, and checks whether the streamer is at the player's place with the same
 // test as the Location Chat (areLocationsCoLocated). When they are together:
-// - the Location Chat prompt gets an [ ACTIVE LIVESTREAM IN THIS ROOM ] block,
+// - the Location Chat prompt gets a ## Active Livestream block,
 // - Streamr beats show in the Location Chat (RPC syncStreamToLocationChat),
 // - Location Chat messages go to Streamr ("naiphone:stream:inRoomEvent").
 // Each mirrored message carries syncMeta, so neither side sends it back again.
@@ -247,12 +247,12 @@ async function notifyStreamPresence(force = false): Promise<void> {
 }
 
 // 9.1.7: one line about the stranger with the stream (a public IRL encounter).
-function _streamEncounterLine(e: { name: string; vibe: string; onCamera: boolean }): string {
-    return `A stranger, ${e.name}, came up to the stream here${e.vibe ? ` (${e.vibe})` : ""}. ${e.name} is ${e.onCamera ? "in view of the camera" : "off camera"}, and is not someone the player knows.`;
+function _streamEncounterLine(e: { name: string; vibe: string; onCamera: boolean }, personaName: string): string {
+    return `A stranger, ${e.name}, came up to the stream here${e.vibe ? ` (${e.vibe})` : ""}. ${e.name} is ${e.onCamera ? "in view of the camera" : "off camera"}, and ${personaName} does not know ${e.name}.`;
 }
 
 // 9.1.7: what the people in the room can see of the streamer's mood, or "" when the streamer looks calm.
-function _streamMoodLine(m: ActiveStreamState["mood"], who: string): string {
+function _streamMoodLine(m: ActiveStreamState["mood"], who: string, isPlayerHost = false): string {
     if (!m) return "";
     const signs: string[] = [];
     const a = m.arousal;
@@ -265,10 +265,12 @@ function _streamMoodLine(m: ActiveStreamState["mood"], who: string): string {
     if (m.flags.includes("holding_back")) signs.push("holding something back");
     if (m.flags.includes("post_climax")) signs.push("spent and catching their breath");
     if (!signs.length) return "";
-    return `${who} looks ${signs.join(", ")} right now. Keep this state, do not reset ${who} to calm.`;
+    return isPlayerHost
+        ? `${who} looks ${signs.join(", ")} right now. React to ${who}'s visible state without overriding or resetting it.`
+        : `${who} looks ${signs.join(", ")} right now. Keep this state rather than resetting ${who} to calm.`;
 }
 
-// The [ ACTIVE LIVESTREAM IN THIS ROOM ] block for a chat in person. About 150 to 250 tokens.
+// The ## Active Livestream block for a chat in person. About 150 to 250 tokens.
 // 9.1.7: the block for a stream that the player hosts. The people in the room know who is on camera
 // and whether the mic carries their words.
 function buildHostedStreamContextBlock(s: ActiveStreamState, personaName: string): string {
@@ -277,25 +279,25 @@ function buildHostedStreamContextBlock(s: ActiveStreamState, personaName: string
     const lines: string[] = [];
     lines.push(`${personaName} is live-streaming right now${avatar ? ` as the VTuber avatar ${avatar}` : ""}: "${s.title || "Live Stream"}" (${s.categoryLabel || s.category}, ${audience}).`);
     lines.push(s.cameraRig === "phone" ? `${personaName} streams from a phone.` : `A webcam on ${personaName}'s desk streams the setup.`);
-    if (s.camPaused) lines.push("The camera is paused: viewers see a BRB screen.");
+    if (s.camPaused) lines.push("The camera is paused. Viewers see a standby screen.");
     else if (s.vtuberMode === "full") lines.push(`Viewers see only the avatar ${avatar || "on the screen"}. They never see the room or the people in it.`);
     else lines.push(`On camera: ${[personaName, ...s.onCameraNames].join(", ")}.`);
     if (s.offCameraNames.length) lines.push(`In the room but off camera: ${s.offCameraNames.join(", ")}. Viewers cannot see them.`);
     if (s.remoteGuestNames.length) lines.push(`On a call with the stream (not in the room): ${s.remoteGuestNames.join(", ")}.`);
-    if (s.encounter) lines.push(_streamEncounterLine(s.encounter));
-    const hostMood = _streamMoodLine(s.mood, personaName);
-    if (hostMood) lines.push(hostMood.replace(/ Keep this state.*$/, " The player sets this, so never change it."));
+    if (s.encounter) lines.push(_streamEncounterLine(s.encounter, personaName));
+    const hostMood = _streamMoodLine(s.mood, personaName, true);
+    if (hostMood) lines.push(hostMood);
     lines.push(s.micMuted
-        ? `${personaName}'s mic is MUTED. The stream cannot hear anything said in the room.`
-        : `${personaName}'s mic is LIVE. Anything said out loud in the room goes out on the stream.`);
+        ? `${personaName}'s mic is muted. The stream cannot hear anything said in the room.`
+        : `${personaName}'s mic is live. Anything said out loud in the room goes out on the stream.`);
     if (avatar && s.kayfabe) lines.push(`${personaName} keeps the avatar's identity secret. Near a live mic, people in the room say "${avatar}", never the real name ${personaName}.`);
     if (s.goal && s.goal.targetCredits > 0) lines.push(`Tip goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
     const chat = s.recentChat.filter(c => c.kind !== "system").slice(-6);
     if (chat.length) {
         lines.push("Live chat on the screen:");
-        for (const c of chat) lines.push(`- ${c.amount ? `[SUPERCHAT ${c.amount} Cr] ` : ""}${c.authorName}: ${c.text}`);
+        for (const c of chat) lines.push(`- ${c.authorName}${c.amount ? ` (Superchat, ${c.amount} Cr)` : ""}: ${c.text}`);
     }
-    return `[ ACTIVE LIVESTREAM IN THIS ROOM ]\n${lines.join("\n")}`;
+    return `## Active Livestream\n${lines.join("\n")}`;
 }
 
 function buildActiveStreamContextBlock(s: ActiveStreamState, personaName: string, allowEndMarker: boolean): string {
@@ -312,8 +314,8 @@ function buildActiveStreamContextBlock(s: ActiveStreamState, personaName: string
     lines.push(s.playerInFrame === "on_camera"
         ? `${personaName} is in view of the camera, so viewers can see ${personaName}.`
         : `${personaName} is nearby but off camera. Viewers cannot see ${personaName}.`);
-    if (s.encounter) lines.push(_streamEncounterLine(s.encounter));
-    const mood = _streamMoodLine(s.mood, who);
+    if (s.encounter) lines.push(_streamEncounterLine(s.encounter, personaName));
+    const mood = _streamMoodLine(s.mood, who, false);
     if (mood) lines.push(mood);
     if (s.goal && s.goal.targetCredits > 0) lines.push(`Tip goal: "${s.goal.label}" (${s.goal.currentCredits}/${s.goal.targetCredits} Cr).`);
     if (s.poll && s.poll.isOpen) lines.push(`Open poll: "${s.poll.question}" (${s.poll.options.join(" / ")}).`);
@@ -322,14 +324,14 @@ function buildActiveStreamContextBlock(s: ActiveStreamState, personaName: string
     const chat = s.recentChat.filter(c => c.kind !== "system").slice(-5);
     if (chat.length) {
         lines.push("Live chat on the screen:");
-        for (const c of chat) lines.push(`- ${c.amount ? `[SUPERCHAT ${c.amount} Cr] ` : ""}${c.authorName}: ${c.text}`);
+        for (const c of chat) lines.push(`- ${c.authorName}${c.amount ? ` (Superchat, ${c.amount} Cr)` : ""}: ${c.text}`);
     }
     lines.push(`${who} is broadcasting, so ${who} splits attention between the live viewers and the people in the room. The mic is live: anything said out loud near it goes out on the stream. Anything in view of the camera shows on the stream.`);
     if (s.vtuberMode === "full") {
         lines.push(`Viewers see only the avatar ${avatar || "on the screen"} and hear the mic. They cannot see the room or ${personaName}. ${personaName} sees the real ${who} at the setup. A real name said out loud near the live mic can leak on the stream.`);
     }
     if (allowEndMarker) lines.push(`If ${who} ends the stream in this reply, add ⟪STREAM_END⟫ at the very end of the reply.`);
-    return `[ ACTIVE LIVESTREAM IN THIS ROOM ]\n${lines.join("\n")}`;
+    return `## Active Livestream\n${lines.join("\n")}`;
 }
 
 // The stream block for a chat, or "" when none fits. The Location Chat always qualifies. A chat in
