@@ -152,7 +152,7 @@ const PLACES_WAIT_MS = 1500;
 const PLACES_MAX_AGE_MS = 60000;
 const MAX_PLACES = 80;
 const MAX_SUBZONES = 12;
-const CONTEXT_HEADER = "[ 📅 Plans ]";
+const CONTEXT_HEADER = "## Upcoming Plans";
 const CONTEXT_PRIORITY = 44;
 
 const DAY_MINUTES = 1440;
@@ -1407,8 +1407,8 @@ function answerReplyNote(ev, yes) {
     const what = "\"" + (ev.title || KIND_META[ev.kind].label) + "\"";
     const when = whenText({ ev: ev, ts: ev.atTs, dayNum: dayNumOf(ev.atTs), allDay: false });
     const where = ev.placeText ? (" at " + ev.placeText) : "";
-    return player + (yes ? " said yes" : " said no") + " to the plan that you suggested: " + what + where + " " + when + ". " +
-        (yes ? "The plan stands." : "The plan is off.") + " Answer " + player + " in character.";
+    return player + (yes ? " accepted" : " declined") + " the suggested plan: " + what + where + " " + when + ". " +
+        (yes ? "The plan is on." : "The plan is off.");
 }
 
 async function waitForIdleChat() {
@@ -1474,10 +1474,10 @@ function describeOccurrence(occ, isNow) {
     line += " (" + KIND_META[ev.kind].label.toLowerCase();
     if (ev.durationMin > 0) line += ", " + formatDuration(ev.durationMin);
     line += ")";
-    if (names.length) line += " with " + names.join(", ");
+    if (names.length) line += " with " + shortNames(names);
     if (ev.placeText) line += ", at " + ev.placeText;
     line += ".";
-    if ((ev.hostIds || []).length) line += " Hosted by " + hostNamesText(ev) + ": the " + (ev.hostIds.length === 1 ? "host runs the event and is" : "hosts run the event and are") + " there for certain.";
+    if ((ev.hostIds || []).length) line += " Hosted by " + hostNamesText(ev) + ", who " + (ev.hostIds.length === 1 ? "is definitely attending." : "are definitely attending.");
     if (ev.community) {
         line += " Community event, open to everyone.";
         const no = rsvpIds(occ, "no").map(displayName), maybe = rsvpIds(occ, "maybe").map(displayName);
@@ -1540,8 +1540,7 @@ function buildContextParts(state) {
     far.sort(function (a, b) { return a.ts - b.ts; });
     far.slice(0, MAX_MAJOR_LINES).forEach(function (occ) { lines.push({ near: true, cids: [], text: describeOccurrence(occ, false) }); });
     if (!lines.length) return none;
-    const head = "Plans on " + (_persona.displayName || "the player") + "'s calendar:";
-    const body = [head].concat(lines.map(function (l) { return l.text; })).join("\n");
+    const body = lines.map(function (l) { return "- " + l.text; }).join("\n");
     if (!state.settings.contextByChar) return { body: body, sharedBody: "", sections: [] };
     const byChar = {};
     const order = [];
@@ -1549,13 +1548,13 @@ function buildContextParts(state) {
         if (l.near) return;
         l.cids.forEach(function (cid) {
             if (!byChar[cid]) { byChar[cid] = []; order.push(cid); }
-            byChar[cid].push(l.text);
+            byChar[cid].push("- " + l.text);
         });
     });
     if (!order.length) return { body: body, sharedBody: "", sections: [] };
     return {
         body: body,
-        sharedBody: [head].concat(lines.filter(function (l) { return l.near; }).map(function (l) { return l.text; })).join("\n"),
+        sharedBody: lines.filter(function (l) { return l.near; }).map(function (l) { return "- " + l.text; }).join("\n"),
         sections: order.map(function (cid) { return { characterId: cid, body: byChar[cid].join("\n") }; })
     };
 }
