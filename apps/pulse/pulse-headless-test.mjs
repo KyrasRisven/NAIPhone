@@ -608,7 +608,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.4.2");
+    assert.equal(h.host.manifest.version, "1.4.3");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -2850,7 +2850,7 @@ test("52. The undo of a story passage with a climax brings everything back", asy
 });
 
 test("53. The undo of a chat passage with a climax brings everything back", async () => {
-  for (const text of ["I moan and kiss you, I came so hard.", "I moan and kiss you hard, I beg for more."]) {
+  for (const text of ["I moan and kiss you, I came so hard.", "I'm touching myself, I moan and kiss you hard, I beg for more."]) {
     const h = await nearEdge(DM, "I kiss you.");
     try {
       const start = undoable(h, DM);
@@ -4004,6 +4004,100 @@ test("70. 1.4.2 climax handling: Just happened context, natural chat blurb, busy
       assert.equal(hProse.getState().personas.__PROTAGONIST__.physiology.char_mira.totalClimaxCount, 1);
       assert.equal(hProse.host.roleplayMessages.length, 0);
     } finally { hProse.dispose(); }
+  }
+});
+
+test("71. 1.4.3 stimulation ceilings: flirt 65%, touch 84%, apart explicit needs self-touch, no yank down, and hypersensitive override", async () => {
+  const mkState = (arousal = 0, traits = []) => ({
+    schemaVersion: 3, clockMode: "phone", lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: traits.length ? { char_mira: { overrides: { traits }, learned: [], sourceHash: "" } } : {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_mira: { excitation: arousal, arousal, composure: 70, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, justPeakedReason: "", totalClimaxCount: 0, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+        },
+        links: [], pendingLinkEchoes: [], dismissedLoreLinks: [], scenes: {}
+      }
+    },
+    appliedStory: [], appliedChat: []
+  });
+
+  // 1. Repeated flirting in sexting caps at 65%, raises sensitivity, logs flirting only, and never climaxes
+  {
+    const h = createPulseHarness({ initialState: mkState(55) });
+    try {
+      await h.boot();
+      for (let i = 0; i < 6; i++) {
+        await h.sendHook(dm([{ msgId: `f${i}`, senderId: "char_mira", text: "You're so sexy, I can't stop thinking about you tonight and I'm blushing." }]));
+      }
+      const phy = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+      assert.equal(phy.arousal, 65, "Flirting alone must cap at 65%");
+      assert.ok(phy.sensitivity > 20, "Flirting at ceiling still builds sensitivity");
+      assert.equal(phy.totalClimaxCount, 0);
+      assert.ok((phy.recentLog || []).some(e => /flirting only/.test(e.text)), "Recent changes logs flirting only cap");
+    } finally { h.dispose(); }
+  }
+
+  // 2. Repeated kissing in person without explicit stimulation caps at 84% even with quick_peak
+  {
+    const h = createPulseHarness({ initialState: mkState(78, ["quick_peak"]) });
+    try {
+      await h.boot();
+      for (let i = 0; i < 6; i++) {
+        await h.sendHook({
+          type: "naiphone:narrative:passage", source: "rp", inPerson: true,
+          contactId: "char_mira", threadId: DM, isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"],
+          text: "Mira: I kiss your neck softly and pull you close.", msgIds: [`k${i}`], personaId: "__PROTAGONIST__"
+        });
+      }
+      const phy = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+      assert.equal(phy.arousal, 84, "Non-explicit kissing caps at 84% even with quick_peak");
+      assert.ok(phy.sensitivity > 20);
+      assert.equal(phy.totalClimaxCount, 0);
+      assert.ok((phy.recentLog || []).some(e => /needs direct stimulation/.test(e.text)));
+    } finally { h.dispose(); }
+  }
+
+  // 3. Explicit dirty talk over apart sexting without self-touch caps at 84%; adding self-touch breaks past 84%
+  {
+    const h = createPulseHarness({ initialState: mkState(78) });
+    try {
+      await h.boot();
+      for (let i = 0; i < 4; i++) {
+        await h.sendHook(dm([{ msgId: `e${i}`, senderId: "char_mira", text: "I'm so wet and throbbing right now, I want you inside me." }]));
+      }
+      assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal, 84, "Apart explicit text without self-touch caps at 84%");
+      assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.totalClimaxCount, 0);
+      await h.sendHook(dm([{ msgId: "st1", senderId: "char_mira", text: "I'm touching myself and fingering myself faster!" }]));
+      const phyAfter = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+      assert.ok(phyAfter.arousal > 84 || phyAfter.totalClimaxCount > 0, "Active self-touch unlocks >84%");
+    } finally { h.dispose(); }
+  }
+
+  // 4. Existing arousal at 90% is NOT yanked down by a flirty text, and does NOT auto-climax from flirting
+  {
+    const h = createPulseHarness({ initialState: mkState(90) });
+    try {
+      await h.boot();
+      await h.sendHook(dm([{ msgId: "fl1", senderId: "char_mira", text: "I wink and smirk at you." }]));
+      const phy = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+      assert.equal(phy.arousal, 90, "Flirting must not yank arousal down from 90%");
+      assert.equal(phy.totalClimaxCount, 0, "Flirting must not trigger auto-climax");
+    } finally { h.dispose(); }
+  }
+
+  // 5. hypersensitive fantasy trait bypasses the stimulation ceiling
+  {
+    const h = createPulseHarness({ initialState: mkState(80, ["hypersensitive"]) });
+    try {
+      await h.boot();
+      await h.sendHook(dm([{ msgId: "hy1", senderId: "char_mira", text: "I blush and whisper in your ear." }]));
+      assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal > 84, "hypersensitive bypasses stimulation cap");
+    } finally { h.dispose(); }
   }
 });
 

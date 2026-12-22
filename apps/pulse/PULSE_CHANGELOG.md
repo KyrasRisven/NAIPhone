@@ -2,6 +2,10 @@
 
 Newest first. These notes are for players: new features, changes and fixes in the Pulse app. The NAIPhone changelog does not list Pulse.
 
+## 1.4.3
+- Change: flirting and teasing alone now cap arousal at 65%, and kissing or foreplay without direct stimulation caps arousal at 84% while continuing to build sensitivity (noted in **Recent changes**).
+- Fixed: auto-climax now requires active physical stimulation (explicit stimulation in person or in Story, self-touch while apart, or a running non-edging toy), stopping characters from climaxing from banter or kissing alone. Fantasy traits (`hypersensitive`, `remote_sensitive`, `voice_trigger`) keep their hands-free peak exceptions.
+
 ## 1.4.2
 - New: when a climax is logged, Pulse highlights it as a prominent one-turn `Just happened:` note at the top of the character's scene context (works in both Chat and Story without inserting bracketed tags into Story prose).
 - New: in active chats, Pulse posts a natural, context-aware narration blurb (and asks for an immediate reply on manual **Log climax**, falling back quietly if a reply is already generating). Apart-texting player climaxes stay private so NPCs never react to something they could not see.

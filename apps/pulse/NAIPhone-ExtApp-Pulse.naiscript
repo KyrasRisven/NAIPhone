@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797950000000
-version: 1.4.2
+updatedAt: 1798010000000
+version: 1.4.3
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.4.2 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.4.3 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.4.2";
+const APP_VERSION = "1.4.3";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -1999,6 +1999,18 @@ function applyBrakeSurge(phy: PulsePhysiology, prof: ReturnType<typeof getEffect
   return true;
 }
 
+type PulseStimLevel = "flirt" | "touch" | "direct";
+
+// 1.4.3: soft arousal ceiling based on what stimulation is actually happening.
+// Flirting/reveals alone cap at 65%; kissing/foreplay without direct stimulation caps at 84%.
+function stimCapFor(stimLevel: PulseStimLevel, phy: PulsePhysiology, traits: string[], isApart: boolean): number {
+  if (stimLevel === "direct") return 100;
+  if ((phy.stimuli || []).some((s: any) => (Number(s.intensity) || 0) > 0)) return 100;
+  if (traits.indexOf("hypersensitive") !== -1) return 100;
+  if (isApart && (traits.indexOf("remote_sensitive") !== -1 || traits.indexOf("voice_trigger") !== -1)) return 100;
+  return stimLevel === "touch" ? 84 : 65;
+}
+
 function applyExcitationDelta(
   state: PulseState,
   personaId: string,
@@ -2012,7 +2024,8 @@ function applyExcitationDelta(
   deltas?: PulseDeltaItem[],
   deferClimax: boolean = false,
   sourcePassageHash?: string,
-  sourceMsgIds?: string[]
+  sourceMsgIds?: string[],
+  stimLevel: PulseStimLevel = "direct"
 ): { arousedGain: number; surged: boolean; climaxed: boolean; climaxDeferred: boolean } {
   const phy = ensurePhysiology(state, personaId, entityId);
   const prof = getEffectiveProfile(state, entityId, entityId === personaId);
@@ -2058,6 +2071,9 @@ function applyExcitationDelta(
   const coolMult = 1 + 0.5 * (brakeLoad / 100);
 
   const arousalCap = arousalCapFor(phy, traits, paceLock);
+  const isApart = !!(scene && isApartMode(scene.mode));
+  const stimCap = stimCapFor(stimLevel, phy, traits, isApart);
+  let hitStimCap = false;
 
   let arousalGain = 0;
   if (hasNoPleasure) {
@@ -2071,7 +2087,14 @@ function applyExcitationDelta(
       if (paceLock === "let_peak" && !hasOrgasmLock && !hasEdgingStim && phy.arousal > 65) {
         arousalGain = Math.round(arousalGain * 1.25);
       }
-      phy.arousal = clamp(phy.arousal + arousalGain, 0, arousalCap);
+      // 1.4.3: never yank arousal down if it is already above the current turn's stimCap.
+      const targetCap = Math.min(arousalCap, Math.max(phy.arousal, stimCap));
+      phy.arousal = clamp(phy.arousal + arousalGain, 0, targetCap);
+      hitStimCap = stimCap < arousalCap && phy.arousal >= stimCap && (beforeArousal + arousalGain) > stimCap;
+      if (hitStimCap) {
+        // Foreplay/flirting held at the ceiling still builds sensitivity for when stimulation starts.
+        phy.sensitivity = clamp(phy.sensitivity + 3, 0, 100);
+      }
       let compDrop = Math.round(arousalGain * 0.65);
       if (brakeLoad >= 50) compDrop = Math.round(compDrop * 0.5);
       if (hasMindFog && phy.arousal >= 60) compDrop = Math.round(compDrop * 1.5);
@@ -2145,26 +2168,32 @@ function applyExcitationDelta(
 
   const dArousal = Math.round(phy.arousal - beforeArousal);
   const dComp = Math.round(phy.composure - beforeComp);
+  const stimCapLabel = stimCap <= 65 ? "flirting only" : "needs direct stimulation";
   if (surged) {
     appendRecentLog(phy, `Brake surge: Arousal ${dArousal >= 0 ? "+" : ""}${dArousal}`, nowTs, sourcePassageHash, sourceMsgIds);
   } else if (hasNoPleasure && rawExcGain > 0) {
     appendRecentLog(phy, "Blocked by no pleasure trait", nowTs, sourcePassageHash, sourceMsgIds);
+  } else if (hitStimCap && dArousal === 0 && dComp === 0) {
+    appendRecentLog(phy, `Held at ${Math.round(phy.arousal)}% (${stimCapLabel})`, nowTs, sourcePassageHash, sourceMsgIds);
   } else if (dArousal !== 0 || dComp !== 0) {
     const bits: string[] = [];
     if (dArousal !== 0) bits.push(`Arousal ${dArousal > 0 ? "+" : ""}${dArousal}`);
     if (dComp !== 0) bits.push(`Composure ${dComp > 0 ? "+" : ""}${dComp}`);
     const note = phy.arousal >= arousalCap && arousalCap < 100 && rawExcGain > 0
       ? (hasOrgasmLock ? " (orgasm lock)" : (hasNumbed ? " (numbed cap)" : (paceLock === "build_slow" ? " (build slow)" : " (edging cap)")))
-      : (brakeLoad >= 50 && dArousal >= 0 ? (phy.riskBrake >= phy.focusBrake ? " (risk brake)" : " (focus brake)") : "");
+      : (hitStimCap ? ` (${stimCapLabel})` : (brakeLoad >= 50 && dArousal >= 0 ? (phy.riskBrake >= phy.focusBrake ? " (risk brake)" : " (focus brake)") : ""));
     appendRecentLog(phy, `${bits.join(", ")}${note}`, nowTs, sourcePassageHash, sourceMsgIds);
   }
 
-  // Auto-climax check.
+  // Auto-climax check (1.4.3: requires active direct stimulation or fantasy hands-free trait).
   let climaxed = false;
   let climaxDeferred = false;
   const threshold = hasQuickPeak ? 88 : 100;
-  const stageAllowsPeak = (scene && (scene.stage === "escalation" || scene.stage === "peak" || scene.stage === "mutual_play")) ||
-    (phy.stimuli || []).some((s: any) => s.edgingCap !== true && (Number(s.intensity) || 0) > 0);
+  const hasActiveNonEdgingStim = (phy.stimuli || []).some((s: any) => s.edgingCap !== true && (Number(s.intensity) || 0) > 0);
+  const hasDirectStim = stimLevel === "direct" || hasActiveNonEdgingStim;
+  const fantasyHandsFree = hasHyper || (isApart && (traits.indexOf("remote_sensitive") !== -1 || traits.indexOf("voice_trigger") !== -1));
+  const stageAllowsPeak = (hasDirectStim || fantasyHandsFree) &&
+    ((scene && (scene.stage === "escalation" || scene.stage === "peak" || scene.stage === "mutual_play")) || hasActiveNonEdgingStim);
   const blocked = hasNoPleasure || hasOrgasmLock || hasNumbed || hasEdgingStim || paceLock === "build_slow" ||
     (hasHardToPeak && (phy.sensitivity < 75 || brakeLoad > 30));
   if (!blocked && stageAllowsPeak && phy.arousal >= threshold) {
@@ -3391,7 +3420,11 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
       selfPeak = self.climaxed || self.climaxDeferred;
     }
     const directExc = scaledExc > 0 ? Math.round(scaledExc * sourceTransferMultiplier(state, personaId, eid, nowTs)) : scaledExc;
-    const res = applyExcitationDelta(state, personaId, eid, directExc, Math.round(scan.rawSens * w), Math.round(scan.focusDelta * w), Math.round(scan.riskDelta * w), sc, nowTs, read.tier1, read.analyze, p.hash, p.msgIds);
+    const selfActive = bp.selfTouch !== "none" || scan.selfTouchAction === "open" || scan.selfTouchAction === "hidden";
+    const stimLevel: PulseStimLevel = isApartMode(mode)
+      ? ((selfActive || scan.hasClimax) ? "direct" : ((scan.hasExplicit || scan.hasTouch) ? "touch" : "flirt"))
+      : ((scan.hasExplicit || scan.hasClimax || selfActive) ? "direct" : (scan.hasTouch ? "touch" : "flirt"));
+    const res = applyExcitationDelta(state, personaId, eid, directExc, Math.round(scan.rawSens * w), Math.round(scan.focusDelta * w), Math.round(scan.riskDelta * w), sc, nowTs, read.tier1, read.analyze, p.hash, p.msgIds, stimLevel);
     if (scan.compDelta) {
       const compD = Math.round(scan.compDelta * w);
       if (compD !== 0) {
@@ -3459,7 +3492,7 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
     if (auraSources.length > 0) {
       for (const eid of readIds) {
         if (!auraSources.some(src => src !== eid)) continue;
-        const auraRes = applyExcitationDelta(state, personaId, eid, 10, 0, -10, 0, sc, nowTs, read.base, read.analyze, p.hash, p.msgIds);
+        const auraRes = applyExcitationDelta(state, personaId, eid, 10, 0, -10, 0, sc, nowTs, read.base, read.analyze, p.hash, p.msgIds, "touch");
         if (read.analyze && auraRes.climaxDeferred && read.pendingClimaxIds.indexOf(eid) === -1) {
           read.pendingClimaxIds.push(eid);
         }
@@ -7181,12 +7214,12 @@ async function handleCoverageUpdated(data: any): Promise<void> {
       if (!sc.active || isApartMode(sc.mode)) continue;
       for (const pid of sc.participantIds) {
         if (pid !== personaId && isEntityAdult(pid)) {
-          applyExcitationDelta(state, personaId, pid, gain, 0, 0, 0, sc, nowTs);
+          applyExcitationDelta(state, personaId, pid, gain, 0, 0, 0, sc, nowTs, undefined, false, undefined, undefined, "touch");
         }
       }
     }
   } else {
-    applyExcitationDelta(state, personaId, personaId, gain, 0, 0, 0, null, nowTs);
+    applyExcitationDelta(state, personaId, personaId, gain, 0, 0, 0, null, nowTs, undefined, false, undefined, undefined, "touch");
     const prof = getEffectiveProfile(state, cid, false);
     const pair = ensurePair(state, cid, personaId);
     if (prof.dynamic === "shy" && pair.familiarity < 40) {
