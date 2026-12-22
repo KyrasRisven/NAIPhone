@@ -341,6 +341,7 @@ async function openSettingsModal(
                     style: { margin: "0 0 8px 0", fontSize: "0.85em" },
                     onChange: async (val: boolean) => {
                         await _hsSave({ hideAdultApps: val === true });
+                        onInstalledVersionsChanged();   // 9.1.12: the bridge follows this switch too
                         await _reopenHomeSettings();
                     }
                 }),
@@ -3341,7 +3342,19 @@ async function openSettingsModal(
                 initialValue: _avatarWebp,
                 onChange: async (v: boolean) => { _avatarWebp = v; const ac = await getAppCache(); ac.avatar_webp = v; await saveAppCache(ac); }
             }),
-            api.v1.ui.part.text({ text: "WebP files are smaller, so more pictures fit under the 300 KB limit. Needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } })
+            api.v1.ui.part.text({ text: "WebP files are smaller, so more pictures fit under the 300 KB limit. Needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } }),
+            api.v1.ui.part.row({
+                style: { alignItems: "center", gap: "6px", margin: "4px 0 0 0", width: "100%" },
+                content: [
+                    api.v1.ui.part.button({
+                        iconId: "image",
+                        text: "Convert Existing Contact Pictures to WebP",
+                        style: { flexGrow: 1, height: "24px", margin: "0", ..._leftAlignedBtn },
+                        callback: async () => { await convertAllContactAvatarsToWebp(refreshCallback); }
+                    })
+                ]
+            }),
+            api.v1.ui.part.text({ text: "Turns existing PNG and JPEG contact pictures into smaller WebP files. Needs the bridge 8.4.43 or newer.", style: { fontSize: "0.8em", opacity: 0.7, margin: "2px 0 2px", lineHeight: "1.3" } })
         ];
 
         return collapsibleSection(
