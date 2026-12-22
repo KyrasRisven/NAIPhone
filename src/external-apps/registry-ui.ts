@@ -499,8 +499,8 @@ async function getActiveExternalContextBlocks(phoneText: string = ""): Promise<s
             body = [body, ...secLines].filter(Boolean).join("\n");
         }
         if (!body) continue;
-        const hdr = entry.header.trim() || "[ External Phone App Context ]";
-        out.push(`${hdr}\n${body}\n[ End of external app block ]`);
+        const hdr = entry.header.trim() || "## External App Context";
+        out.push(`${hdr}\n${body}`);
     }
     return out;
 }
@@ -531,7 +531,7 @@ async function getActiveExternalChatContextBlocks(
             body = [body, ...entry.sections.filter(s => memberSet.has(s.characterId)).map(s => s.body)].filter(Boolean).join("\n");
         }
         if (!body) continue;
-        const hdr = entry.header.trim() || "[ External Phone App Context ]";
+        const hdr = entry.header.trim() || "## External App Context";
         out.push(`${hdr}\n${body}`);
     }
     return out;
