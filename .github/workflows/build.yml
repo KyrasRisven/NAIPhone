@@ -45,12 +45,24 @@ jobs:
           while IFS= read -r f; do
             cp "$f" out/
           done < <(jq -r '.apps[] | select(.adultOnly != true) | .file' apps/apps.json)
+          # Put adultOnly apps in a separate artifact.
+          mkdir -p out-adult
+          while IFS= read -r f; do
+            cp "$f" out-adult/
+          done < <(jq -r '.apps[] | select(.adultOnly == true) | .file' apps/apps.json)
 
       # Uploaded before the checks run, so the files are there even if a check fails.
       - uses: actions/upload-artifact@v4
         with:
           name: NAIPhone-${{ steps.ver.outputs.version }}
           path: out/
+          retention-days: 90
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NAIPhone-Adult-${{ steps.ver.outputs.version }}
+          path: out-adult/
+          if-no-files-found: ignore
           retention-days: 90
 
       - name: Checks (same program, types, regexes, transpile, size)

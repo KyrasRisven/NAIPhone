@@ -2,9 +2,9 @@
 #
 # There are two types of release, and you choose one when you run the workflow:
 #
-#   full release   tag v9.1.11, text from RELEASE_NOTES.md, with one .zip of the
-#                  scripts, the bridge and the non-adult-only apps (adult-only
-#                  apps ship as individual app releases)
+#   full release   tag v9.1.11, text from RELEASE_NOTES.md, with NAIPhone-<version>.zip
+#                  (scripts, bridge, non-adult-only apps) and NAIPhone-Adult-<version>.zip
+#                  (adult-only apps)
 #   one app        tag mapr-v1.0.57, text from apps/mapr/RELEASE_NOTES.md, with
 #                  the .naiscript file of that app
 #
@@ -155,13 +155,21 @@ jobs:
           cp dist/NAIPhone.naiscript "out/NAIPhone-v$VERSION.naiscript"
           cp dist/NAIPhone-Lite.naiscript "out/NAIPhone-Lite-v$VERSION.naiscript"
           cp bridge/NAIPhone-bridge.user.js out/
-          # Exclude adultOnly apps from the main distribution zip (they ship as individual app releases).
+          # Exclude adultOnly apps from the main distribution zip; pack them separately.
           while IFS= read -r f; do
             cp "$f" out/
           done < <(jq -r '.apps[] | select(.adultOnly != true) | .file' apps/apps.json)
           # -j: all files at the top level, where pages-site.mjs looks for the bridge.
           zip -j "NAIPhone-$VERSION.zip" out/*
           echo "file=NAIPhone-$VERSION.zip" >> "$GITHUB_OUTPUT"
+          mkdir -p out-adult
+          while IFS= read -r f; do
+            cp "$f" out-adult/
+          done < <(jq -r '.apps[] | select(.adultOnly == true) | .file' apps/apps.json)
+          if [ -n "$(ls -A out-adult)" ]; then
+            zip -j "NAIPhone-Adult-$VERSION.zip" out-adult/*
+            echo "adult_file=NAIPhone-Adult-$VERSION.zip" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create or update the draft
         env:
@@ -170,15 +178,20 @@ jobs:
           TITLE: ${{ steps.ver.outputs.title }}
           NOTES: ${{ steps.ver.outputs.notes }}
           FILE: ${{ steps.pack.outputs.file }}
+          ADULT_FILE: ${{ steps.pack.outputs.adult_file }}
           EXISTS: ${{ steps.rel.outputs.exists }}
         run: |
           set -euo pipefail
+          files=("$FILE")
+          if [ -n "$ADULT_FILE" ]; then
+            files+=("$ADULT_FILE")
+          fi
           if [ "$EXISTS" = "true" ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
               --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$NOTES"
-            gh release upload "$TAG" "$FILE" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$FILE" --repo "$GITHUB_REPOSITORY" --draft \
+            gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --draft \
               --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$NOTES"
           fi
           echo "Draft $TAG: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases" >> "$GITHUB_STEP_SUMMARY"
