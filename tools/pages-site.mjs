@@ -175,9 +175,20 @@ hash.update(JSON.stringify([full.r.tag_name, full.r.name, full.r.published_at, s
 const list = { digest: hash.digest("hex"), source: REPO, tag: full.r.tag_name, name: full.r.name || full.r.tag_name, publishedAt: full.r.published_at, zip: "NAIPhone.zip", zipBytes: fs.statSync(zipPath).size, bridgeVersion, scripts };
 fs.writeFileSync(path.join(LATEST, "latest.json"), JSON.stringify(list, null, 1) + "\n");
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-fs.writeFileSync(path.join(OUT, "index.html"), `<!doctype html><meta charset="utf-8"><title>NAIPhone</title><h1>${esc(list.name)}</h1>
+fs.writeFileSync(path.join(OUT, "index.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NAIPhone</title>
+<style>
+:root{color-scheme:light dark}
+.adult{display:none}
+body:has(#show-adult:checked) .adult,body.show-adult .adult{display:list-item}
+.adult-toggle{display:none;align-items:center;gap:.4em;cursor:pointer;user-select:none;margin:.75em 0}
+body:has(.adult) .adult-toggle,body.has-adult .adult-toggle{display:inline-flex}
+.adult-badge{font-size:.75em;padding:1px 6px;border-radius:4px;border:1px solid currentColor;opacity:.75;margin-left:.35em}
+</style>
+<h1>${esc(list.name)}</h1>
 <p><a href="latest/NAIPhone.zip">NAIPhone.zip</a> · <a href="latest/${BRIDGE_FILE}">bridge ${esc(bridgeVersion)}</a></p>
-<ul>${scripts.map(s => `<li><a href="latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}</li>`).join("")}</ul>
+<label class="adult-toggle"><input type="checkbox" id="show-adult"> Show 18+ apps</label>
+<ul>${scripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
+<script>document.addEventListener("DOMContentLoaded",function(){var c=document.getElementById("show-adult");if(document.querySelector(".adult"))document.body.classList.add("has-adult");if(!c)return;var s=function(){document.body.classList.toggle("show-adult",c.checked)};s();c.addEventListener("change",s)});</script>
 `);
 console.log(`Bridge ${bridgeVersion}`);
 for (const s of scripts) console.log(`${s.name} ${s.version} (${s.release})${s.needsNaiphone ? `, needs NAIPhone ${s.needsNaiphone}` : ""}`);

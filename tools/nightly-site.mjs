@@ -279,7 +279,7 @@ async function main() {
         const from = (s) => s.release === "nightly" && s.from ? ` (from ${esc(s.from)})` : "";
         fs.appendFileSync(index, `<h2>Nightly builds</h2>
 <p>For testers. These builds are not released and can have bugs. <a href="nightly/latest/${BRIDGE_FILE}">bridge ${esc(b.version)}</a>${from(b)}</p>
-<ul>${scripts.map(s => `<li><a href="nightly/latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${from(s)}</li>`).join("")}</ul>
+<ul>${scripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="nightly/latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${from(s)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
 `);
     }
     console.log(`\nNightly builds of ${BRANCH} at ${commit.slice(0, 7) || "no commit"}`);
