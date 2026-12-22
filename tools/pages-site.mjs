@@ -76,8 +76,9 @@ function parseTag(tag) {
 const assetOf = (r, ext) => r.assets.find(a => a.state !== "starter" && a.name.toLowerCase().endsWith(ext));
 const neededExt = (t) => t.app ? ".naiscript" : ".zip";
 
-// The entries of apps/apps.json at a tag, by file name. They hold the app id and
-// needsNaiphone, the lowest NAIPhone version that the app works with.
+// The entries of apps/apps.json at a tag, by file name. They hold the app id,
+// needsNaiphone (the lowest NAIPhone version that the app works with) and adultOnly
+// (the bridge hides these apps while adult content is off).
 async function catalogAt(tag) {
     const res = await get(`${API}/repos/${REPO}/contents/apps/apps.json?ref=${encodeURIComponent(tag)}`, "application/vnd.github.raw+json", true);
     if (!res) return new Map();
@@ -87,7 +88,7 @@ function entryOf(text, file, cat, release) {
     const h = headerOf(text);
     if (!h || !h.id || !/^\d+(\.\d+)*$/.test(h.version)) return null;
     const a = cat.get(file);
-    return { ...(a ? { app: a.id } : {}), id: h.id, name: h.name, version: h.version, file, release, ...(a && a.needsNaiphone ? { needsNaiphone: a.needsNaiphone } : {}), text };
+    return { ...(a ? { app: a.id } : {}), id: h.id, name: h.name, version: h.version, file, release, ...(a && a.needsNaiphone ? { needsNaiphone: a.needsNaiphone } : {}), ...(a && a.adultOnly === true ? { adultOnly: true } : {}), text };
 }
 
 // 1. The releases. A file that is uploaded right after "Publish" can come a little

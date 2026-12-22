@@ -118,7 +118,7 @@ function buildBranch(dir) {
     const add = (from, file, at, app) => {
         const text = read(path.join(dir, from)), h = headerOf(text);
         if (!h.id || !h.name || !/^\d+(\.\d+)*$/.test(h.version)) throw new Error(`${from} has no id, name or version`);
-        out.push({ ...(app ? { app: app.id } : {}), id: h.id, name: h.name, version: h.version, file, at, text, ...(app?.needsNaiphone ? { needsNaiphone: app.needsNaiphone } : {}) });
+        out.push({ ...(app ? { app: app.id } : {}), id: h.id, name: h.name, version: h.version, file, at, text, ...(app?.needsNaiphone ? { needsNaiphone: app.needsNaiphone } : {}), ...(app?.adultOnly === true ? { adultOnly: true } : {}) });
     };
     add("dist/NAIPhone.naiscript", "NAIPhone-nightly.naiscript", mainAt);
     add("dist/NAIPhone-Lite.naiscript", "NAIPhone-Lite-nightly.naiscript", mainAt);

@@ -8790,6 +8790,9 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         // rel: the newest versions from a repo (loadRelease), or the scripts of a zip
         // (importZip: rel.zip is the file name, and each script holds its file in "data").
         function showReleasePicker(host, rel) {
+            // 8.4.42: a zip that you picked yourself shows everything.
+            const hideAdult = !rel.zip && adultApps() !== 'show' && rel.scripts.some(s => s.adultOnly === true);
+            if (hideAdult) rel = { ...rel, scripts: rel.scripts.filter(s => s.adultOnly !== true) };
             const have = installedScripts(host);
             const ov = document.createElement('div');
             ov.setAttribute('data-nai-release-picker', '1');
@@ -8807,6 +8810,12 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 : 'From ' + repoLabel(rel.repo) + '. Last full release: ' + (rel.info.name || rel.info.tag || 'unknown') + '.'
                 + (rel.failed.length ? ' No answer from ' + rel.failed.map(repoLabel).join(', ') + '.' : '');
             box.appendChild(src);
+            if (hideAdult && !adultApps()) {
+                const a = document.createElement('div');
+                a.style.cssText = src.style.cssText;
+                a.textContent = 'Adult-only apps are not in this list. To see them, turn on adult content in NAIPhone and open the phone.';
+                box.appendChild(a);
+            }
             if (rel.bridgeVersion) {
                 const b = document.createElement('div');
                 b.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:10px;line-height:1.4;';
@@ -8946,7 +8955,22 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const out = {};
             for (const w of m[1].split(' ')) { const i = w.indexOf('='); if (i > 0) out[w.slice(0, i)] = w.slice(i + 1); }
             _seenNightly = isNightlyVersion(out.main || out.lite);
+            if ((out.adult === 'hide' || out.adult === 'show') && out.adult !== _adultSeen) {
+                _adultSeen = out.adult;
+                try { localStorage.setItem(ADULT_APPS_KEY, _adultSeen); } catch (_) {}
+            }
             return out;
+        };
+        // 8.4.42: 'show' or 'hide' for adult-only apps, as the App Store of the phone does
+        // ("adult=" in the part above). The User Scripts window also opens with no phone open,
+        // so the last value stays: first of this tab, then of this browser. '' = not known yet
+        // (no phone with NAIPhone 9.1.12+ was open), which counts as 'hide'.
+        const ADULT_APPS_KEY = 'naiphone_adult_apps_v1';
+        let _adultSeen = '';
+        const adultApps = () => {
+            phoneVersions();
+            if (_adultSeen) return _adultSeen;
+            try { const v = localStorage.getItem(ADULT_APPS_KEY); return v === 'show' || v === 'hide' ? v : ''; } catch (_) { return ''; }
         };
         let _updateBusy = false;
         async function updateCheck() {
@@ -9239,7 +9263,8 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const fits = (s, main) => !s.needsNaiphone || cmpVer(main, s.needsNaiphone) >= 0;
             if (target === 'all') {
                 const mainThen = mainJobs.map(j => j.s.version).concat(mainHave).sort(cmpVer).pop();
-                return { jobs: scripts.filter(s => !isMain(s) && fits(s, mainThen)).flatMap(old).concat(mainJobs) };
+                const adult = adultApps() === 'show';
+                return { jobs: scripts.filter(s => !isMain(s) && (adult || s.adultOnly !== true) && fits(s, mainThen)).flatMap(old).concat(mainJobs) };
             }
             const s = scripts.find(x => x.app === target);
             if (!s) return { jobs: [], why: 'the app is not in the list of the update site' };
