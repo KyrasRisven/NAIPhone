@@ -41,7 +41,10 @@ jobs:
           cp dist/NAIPhone.naiscript "out/NAIPhone-v${{ steps.ver.outputs.version }}.naiscript"
           cp dist/NAIPhone-Lite.naiscript "out/NAIPhone-Lite-v${{ steps.ver.outputs.version }}.naiscript"
           cp bridge/*.user.js out/
-          for f in apps/*/*.naiscript; do cp "$f" out/; done
+          # Exclude adultOnly apps from the main artifact zip.
+          while IFS= read -r f; do
+            cp "$f" out/
+          done < <(jq -r '.apps[] | select(.adultOnly != true) | .file' apps/apps.json)
 
       # Uploaded before the checks run, so the files are there even if a check fails.
       - uses: actions/upload-artifact@v4

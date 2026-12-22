@@ -28,7 +28,7 @@ const STORAGE_KEY_CLOCK_TICK_SEQ = "naiphone_clock_tick_seq";
 const STORAGE_KEY_OUTFIT_SNAPSHOTS_TEMP = "naiphone_outfit_snapshots";
 const STORAGE_KEY_LOCATION_SNAPSHOTS_TEMP = "naiphone_location_snapshots";
 const STORAGE_KEY_EXT_GALLERY = "naiphone_ext_gallery_v1";
-const EXT_HOOKS_VERSION = "1.8";  // 9.1.7: 1.6 adds the live stream bus (naiphone:stream:*), and 1.7 adds streams that the player hosts. 9.1.11: 1.8 adds naiphone:scene:switched
+const EXT_HOOKS_VERSION = "1.9";  // 9.1.7: 1.6 adds the live stream bus (naiphone:stream:*), and 1.7 adds streams that the player hosts. 9.1.11: 1.8 adds naiphone:scene:switched. 9.1.12: 1.9 adds the bus switch (naiphone:bus:routes, naiphone:bus:packet, naiphone:bus:noRoute) and batch snapshot pushes.
 const SCRIPT_VERSION = "9.1.11";
 /** 9.1.10: true in NAIPhone Lite, which leaves out Lustron, Scrollr, Clickr and Bloomr. tools/join.js sets it. */
 const NAIPHONE_LITE: boolean = /*@NAIPHONE_LITE*/false;

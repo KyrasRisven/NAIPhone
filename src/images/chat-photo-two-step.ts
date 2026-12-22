@@ -41,7 +41,7 @@ function stripOldPhotoTag(prompt: string): string {
 
 // Takes the place of the image rules in the reply prompt.
 function photoStepNote(): string {
-    return "[ PHOTOS: a character can text a photo when the chat calls for one. To send one, add a line of its own at the end of the reply: PHOTO: what the photo shows (who is in it, what they do and wear, where, and the kind of shot, such as a selfie or a mirror selfie). A PHOTO is taken now. For an older photo from their phone, such as a past trip or a party, write OLD PHOTO: what it shows, and when it was taken. An old photo can show other people. Use plain words, not image tags. The phone makes the picture from that line. ]";
+    return "## Image Attachments\nIf the character sends a photo in this reply, put a single `PHOTO: <brief description>` (or `OLD PHOTO: <brief description>` for an existing camera-roll photo) line at the end after any message text. Never write `*sends photo*` in prose.";
 }
 
 // The second AI call. Returns the ⦗⦘⟬⟭ block, or "" when it fails.
@@ -80,10 +80,16 @@ async function writePhotoTags(ask: string, senderId: string, msgText: string, co
 
         // Where the sender is: the location app, else the scene card. An old photo was taken elsewhere.
         let place = "";
+        let hookLocOverride = false;
         if (!old) {
+            let chatOwnsPlace = false;
+            try { chatOwnsPlace = await chatOverridesProviderLocation(contactId); } catch { }
             try {
                 const rl = await resolveEffectiveLocation(senderId, { appId: "messenger", allowLiveQuery: false });
-                if (rl.source === "provider") place = formatLocationContextSummary(rl);
+                if (rl.source === "provider") {
+                    place = formatLocationContextSummary(rl);
+                    hookLocOverride = !chatOwnsPlace && rl.mode === "override" && buildLocationV5TagList(rl).length > 0;
+                }
             } catch { }
             if (!place) { try { place = String((await getSceneCard(threadId)).place || "").trim(); } catch { } }
         }
@@ -98,7 +104,47 @@ async function writePhotoTags(ask: string, senderId: string, msgText: string, co
             recent.push(`${who}: ${t.length > 300 ? t.slice(0, 300) + "\u2026" : t}`);
         }
 
-        const rules = String(await getLlmInstructionText("image_gen_prompt") || "").replace(/\n{3,}/g, "\n\n").trim();
+        // 9.1.12: live photos defer location and clothes to Hook D / Hook A (or Cast / Daily Outfit)
+        // when those hooks already cover them; historic photos keep their own full prompt rules.
+        let rules = "";
+        if (old) {
+            rules = String(await getLlmInstructionText("messenger_photo_old_prompt", "glm-4-6") || "").replace(/\n{3,}/g, "\n\n").trim();
+        } else {
+            let _castAll: Record<string, CameraCastEntry> = {};
+            try { if (await getCastEverywhere()) _castAll = await getCameraCast(); } catch { }
+            const knownPeopleNames: string[] = [];
+            const hookOutfitNames: string[] = [];
+            for (const id of people.slice(0, 3)) {
+                const nm = nameOf(id) || await resolveDisplayName(id);
+                if (!nm) continue;
+                knownPeopleNames.push(nm);
+                const castE = _castAll[nm.toLowerCase()];
+                try {
+                    const o = await outfitFor(id, nm, castE, "messenger", true);
+                    if (o) {
+                        const cov = validateOutfitSlotCoverage(o);
+                        if (cov.valid || cov.isUndressed) hookOutfitNames.push(nm);
+                    }
+                } catch { }
+            }
+            const allKnownHookOutfits = knownPeopleNames.length > 0 && hookOutfitNames.length === knownPeopleNames.length;
+            const LOCATION_RULE = hookLocOverride
+                ? "- LOCATION_TAGS: Setting is injected automatically. Write ONLY \"location, detailed background\" (add time of day or lighting ONLY if the moment specifically requires it). Never write room, place, or scenery words in SCENE_DESC."
+                : "- LOCATION_TAGS: Start with \"location, detailed background\", then \"indoors\" or \"outdoors\", time of day, lighting (e.g. \"dim lighting\", \"warm lighting\"), and brief setting tags. Public \u2192 \"crowd in background\" if implied. Keep place words here, not in SCENE_DESC.";
+            const EXAMPLE_LOC = hookLocOverride ? "" : ", indoors, evening, warm lighting, kitchen";
+            const CLOTHES_RULE = allKnownHookOutfits
+                ? "- CLOTHES (in \u27ec\u27ed): Outfits for known characters are injected automatically \u2014 omit clothing tags for them (write \"nude\", \"topless\", \"bottomless\", or \"undressing\" ONLY if explicitly unclothed; never use negative weights on clothes/nudity). Write fitting clothes only for unnamed people."
+                : hookOutfitNames.length > 0
+                    ? `- CLOTHES (in \u27ec\u27ed): Omit clothing tags for ${hookOutfitNames.join(", ")} (injected automatically; write "nude", "topless", "bottomless", or "undressing" ONLY if explicitly unclothed; never use negative weights on clothes/nudity). Write comma-separated outfit tags for everyone else.`
+                    : "- CLOTHES (in \u27ec\u27ed): Mandatory for people, as individual comma-separated tags from context/lorebook. Use \"nude\" ONLY if explicitly unclothed. Never use negative weights on clothes/nudity.";
+            const EXAMPLE_CLOTHES = allKnownHookOutfits ? "" : ", current outfit tags";
+            rules = String(await getLlmInstructionText("messenger_photo_live_prompt", "glm-4-6", {
+                LOCATION_RULE,
+                CLOTHES_RULE,
+                EXAMPLE_LOC,
+                EXAMPLE_CLOTHES
+            }) || "").replace(/\n{3,}/g, "\n\n").trim();
+        }
         // 9.1.12: "just them" is for photos taken now. An old photo can show other people.
         const solo = !old && contact && !contact.isGroup && contact.soloPhotos === true && senderId === contactId
             ? `\n- The photo shows only ${sender}: nobody else in the frame.` : "";
@@ -112,7 +158,11 @@ async function writePhotoTags(ask: string, senderId: string, msgText: string, co
             `The photo: ${ask}`,
             text ? `What ${sender} wrote with it: ${text}` : "",
             // 9.1.12: the app's place can be out of date, or the chat can move them. The PHOTO line wins.
-            place ? `Where ${sender} is, by the phone's records: ${place}. If the photo line or the recent messages name another place, use that place.` : "",
+            place
+                ? (hookLocOverride
+                    ? `Setting context (filled automatically \u2014 do not write place tags for it): ${place}`
+                    : `Where ${sender} is, by the phone's records: ${place}. If the photo line or the recent messages name another place, use that place.`)
+                : "",
             recent.length ? `Recent messages:\n${recent.join("\n")}` : "",
             lore.length ? `What the lorebook says about the people who can be in it:\n${lore.join("\n\n")}` : "",
             "",

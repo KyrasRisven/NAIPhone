@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NAI V4.5 Chat Simulator Bridge
 // @namespace    http://tampermonkey.net/
-// @version      8.4.41
+// @version      8.4.43
 // @description  Generates NAI V4.5 images for Chat Simulator. Reads metadata from hidden DOM nodes, injects results back into bubbles. Also paints Camera snapshots into the story and plays the phone sounds (the Story Painter, built in since 8.4.26).
 // @match        https://novelai.net/*
 // @grant        none
@@ -1120,7 +1120,7 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
     }
 
     // 8.4.12: the script names the bridge version it needs; say so if this is older.
-    const BRIDGE_VERSION = '8.4.41';
+    const BRIDGE_VERSION = '8.4.43';
     function verCmp(a, b) {
         const pa = String(a).split('.').map(n => parseInt(n, 10) || 0), pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
         for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return d; }
@@ -8274,6 +8274,80 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         })();
     }, true);
 
+    // 8.4.43: convert existing contact pictures to WebP one at a time. The script
+    // opens a small progress window with a hidden request text part
+    // ("nai-webp-conv-req": JSON { job, seq, url }) and a hidden multiline text
+    // input ("nai-webp-conv-res"). The bridge draws the data URL onto a canvas,
+    // encodes it as WebP at WEBP_QUALITY, and writes the reply JSON back through
+    // the prototype value setter so the script's onChange fires.
+    function dataUrlToWebp(dataUrl) {
+        return new Promise((resolve) => {
+            const src = String(dataUrl || '').trim();
+            if (!src.startsWith('data:image/')) { resolve({ status: 'error' }); return; }
+            const img = new Image();
+            img.onload = () => {
+                try {
+                    const c = document.createElement('canvas');
+                    c.width = img.naturalWidth;
+                    c.height = img.naturalHeight;
+                    c.getContext('2d').drawImage(img, 0, 0);
+                    c.toBlob((blob) => {
+                        if (!blob || blob.type !== 'image/webp') { resolve({ status: 'unsupported' }); return; }
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                            const out = String(reader.result || '');
+                            if (!/^data:image\/webp;base64,/i.test(out)) { resolve({ status: 'error' }); return; }
+                            if (out.length >= src.length) { resolve({ status: 'not_smaller', before: src.length, after: out.length }); return; }
+                            resolve({ status: 'ok', url: out, before: src.length, after: out.length });
+                        };
+                        reader.onerror = () => resolve({ status: 'error' });
+                        reader.readAsDataURL(blob);
+                    }, 'image/webp', WEBP_QUALITY);
+                } catch (e) {
+                    console.warn('[NAI Bridge] Batch WebP conversion failed:', e);
+                    resolve({ status: 'error' });
+                }
+            };
+            img.onerror = () => resolve({ status: 'error' });
+            img.src = src;
+        });
+    }
+    let _webpBatchBusy = false;
+    let _webpBatchLastKey = '';
+    setInterval(async () => {
+        if (_webpBatchBusy) return;
+        const reqEl = document.querySelector('[data-partid="nai-webp-conv-req"]');
+        if (!reqEl) return;
+        const raw = String(reqEl.textContent || '').trim();
+        if (!raw) return;
+        let req;
+        try { req = JSON.parse(raw); } catch (_) { return; }
+        if (!req || !req.job || typeof req.seq !== 'number' || !req.url) return;
+        const key = req.job + ':' + req.seq;
+        if (key === _webpBatchLastKey) return;
+        _webpBatchBusy = true;
+        _webpBatchLastKey = key;
+        try {
+            const result = await dataUrlToWebp(req.url);
+            const resHost = document.querySelector('[data-partid="nai-webp-conv-res"]');
+            const input = resHost && (resHost.matches('textarea,input') ? resHost : resHost.querySelector('textarea,input'));
+            if (!input) return;
+            const payload = JSON.stringify({ job: req.job, seq: req.seq, ...result });
+            const proto = String(input.tagName || '').toUpperCase() === 'TEXTAREA'
+                ? HTMLTextAreaElement.prototype
+                : HTMLInputElement.prototype;
+            const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && typeof desc.set === 'function') desc.set.call(input, payload);
+            else input.value = payload;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (err) {
+            console.warn('[NAI Bridge] Batch WebP reply failed:', err);
+        } finally {
+            _webpBatchBusy = false;
+        }
+    }, 150);
+
     // 8.4.28: import several scripts at once. NovelAI's Import button in the User
     // Scripts window lets you pick several files, but inside a story NovelAI keeps
     // only the last file while it asks "Where do you want to add this script?".
@@ -8716,6 +8790,9 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
         // rel: the newest versions from a repo (loadRelease), or the scripts of a zip
         // (importZip: rel.zip is the file name, and each script holds its file in "data").
         function showReleasePicker(host, rel) {
+            // 8.4.42: a zip that you picked yourself shows everything.
+            const hideAdult = !rel.zip && adultApps() !== 'show' && rel.scripts.some(s => s.adultOnly === true);
+            if (hideAdult) rel = { ...rel, scripts: rel.scripts.filter(s => s.adultOnly !== true) };
             const have = installedScripts(host);
             const ov = document.createElement('div');
             ov.setAttribute('data-nai-release-picker', '1');
@@ -8733,6 +8810,12 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
                 : 'From ' + repoLabel(rel.repo) + '. Last full release: ' + (rel.info.name || rel.info.tag || 'unknown') + '.'
                 + (rel.failed.length ? ' No answer from ' + rel.failed.map(repoLabel).join(', ') + '.' : '');
             box.appendChild(src);
+            if (hideAdult && !adultApps()) {
+                const a = document.createElement('div');
+                a.style.cssText = src.style.cssText;
+                a.textContent = 'Adult-only apps are not in this list. To see them, turn on adult content in NAIPhone and open the phone.';
+                box.appendChild(a);
+            }
             if (rel.bridgeVersion) {
                 const b = document.createElement('div');
                 b.style.cssText = 'opacity:0.75;font-size:12px;margin-bottom:10px;line-height:1.4;';
@@ -8872,7 +8955,22 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const out = {};
             for (const w of m[1].split(' ')) { const i = w.indexOf('='); if (i > 0) out[w.slice(0, i)] = w.slice(i + 1); }
             _seenNightly = isNightlyVersion(out.main || out.lite);
+            if ((out.adult === 'hide' || out.adult === 'show') && out.adult !== _adultSeen) {
+                _adultSeen = out.adult;
+                try { localStorage.setItem(ADULT_APPS_KEY, _adultSeen); } catch (_) {}
+            }
             return out;
+        };
+        // 8.4.42: 'show' or 'hide' for adult-only apps, as the App Store of the phone does
+        // ("adult=" in the part above). The User Scripts window also opens with no phone open,
+        // so the last value stays: first of this tab, then of this browser. '' = not known yet
+        // (no phone with NAIPhone 9.1.12+ was open), which counts as 'hide'.
+        const ADULT_APPS_KEY = 'naiphone_adult_apps_v1';
+        let _adultSeen = '';
+        const adultApps = () => {
+            phoneVersions();
+            if (_adultSeen) return _adultSeen;
+            try { const v = localStorage.getItem(ADULT_APPS_KEY); return v === 'show' || v === 'hide' ? v : ''; } catch (_) { return ''; }
         };
         let _updateBusy = false;
         async function updateCheck() {
@@ -9165,7 +9263,8 @@ html.nai-discard-animate-cards [data-partid^="discard-durak-card-"]:not([data-pa
             const fits = (s, main) => !s.needsNaiphone || cmpVer(main, s.needsNaiphone) >= 0;
             if (target === 'all') {
                 const mainThen = mainJobs.map(j => j.s.version).concat(mainHave).sort(cmpVer).pop();
-                return { jobs: scripts.filter(s => !isMain(s) && fits(s, mainThen)).flatMap(old).concat(mainJobs) };
+                const adult = adultApps() === 'show';
+                return { jobs: scripts.filter(s => !isMain(s) && (adult || s.adultOnly !== true) && fits(s, mainThen)).flatMap(old).concat(mainJobs) };
             }
             const s = scripts.find(x => x.app === target);
             if (!s) return { jobs: [], why: 'the app is not in the list of the update site' };

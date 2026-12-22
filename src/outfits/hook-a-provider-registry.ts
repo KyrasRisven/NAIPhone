@@ -101,6 +101,28 @@ async function _hydrateOutfitSnapshotCache(): Promise<void> {
     } catch { }
 }
 
+let _outfitPersistTimer: any = null;
+function _schedulePersistOutfitSnapshotCache(): void {
+    if (_outfitPersistTimer !== null) return;
+    _outfitPersistTimer = api.v1.timers.setTimeout(() => {
+        _outfitPersistTimer = null;
+        void _persistOutfitSnapshotCache();
+    }, 50);
+}
+
+function _outfitSnapEquivalent(a: ExtOutfitSnapshot | null, b: ExtOutfitSnapshot | null): boolean {
+    if (!a || !b) return false;
+    return a.providerId === b.providerId
+        && a.mode === b.mode
+        && a.v5Tags === b.v5Tags
+        && a.suppressTags === b.suppressTags
+        && a.proseSummary === b.proseSummary
+        && a.tier === b.tier
+        && a.stickyAcrossApps === b.stickyAcrossApps
+        && (a.priority ?? 60) === (b.priority ?? 60)
+        && (a.activeItemIds || []).join("|") === (b.activeItemIds || []).join("|");
+}
+
 async function _persistOutfitSnapshotCache(): Promise<void> {
     try {
         const record: Record<string, Record<string, ExtOutfitSnapshot>> = {};
@@ -224,7 +246,8 @@ async function _sendDirectHookMessage(targetScriptId: string, payload: Record<st
 
 async function _broadcastHookMessage(payload: Record<string, any>): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
-    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    if (!msgApi) return;
+    const topic = String(payload && payload.type ? payload.type : "");
     const envelope = {
         ...payload,
         protocol: NAIPHONE_EXT_PROTOCOL,
@@ -232,11 +255,16 @@ async function _broadcastHookMessage(payload: Record<string, any>): Promise<void
         extHooksVersion: EXT_HOOKS_VERSION,
         senderScriptId: getNaiphoneHostScriptId()
     };
-    try {
-        await msgApi.broadcast(envelope);
-    } catch (e) {
-        api.v1.error(`[ExtHooks] messaging.broadcast failed (${String(payload && payload.type ? payload.type : "unknown")}): ${formatExtHostError(e)}`);
+    if (topic === "naiphone:core:ready") {
+        if (typeof msgApi.broadcast !== "function") return;
+        try {
+            await msgApi.broadcast(envelope);
+        } catch (e) {
+            api.v1.error(`[ExtHooks] messaging.broadcast failed (${topic}): ${formatExtHostError(e)}`);
+        }
+        return;
     }
+    await dispatchBusEvent(topic, envelope, getNaiphoneHostScriptId(), true);
 }
 
 /**
@@ -263,6 +291,7 @@ async function registerOutfitProvider(fromScriptId: string, payload: any): Promi
             handlesItems: !!(payload && payload.handlesItems === true)
         };
         outfitProviders.set(providerId, record);
+        ensureBusKnownScript(scriptId);
         // Sync updated priority onto any cached snapshots owned by this provider
         for (const charMap of _outfitSnapshotCache.values()) {
             const existing = charMap.get(providerId);
@@ -334,7 +363,11 @@ async function _broadcastOutfitInvalidated(
  * inside the layered (characterId -> providerId) registry.
  * Writes to memory + api.v1.tempStorage, then broadcasts enriched "naiphone:outfit:invalidated".
  */
-async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise<ExtOutfitSnapshot | null> {
+async function upsertOutfitSnapshot(
+    fromScriptId: string,
+    payload: any,
+    opts?: { deferPersist?: boolean; suppressBroadcast?: boolean }
+): Promise<ExtOutfitSnapshot | null> {
     try {
         await _hydrateOutfitSnapshotCache();
         const snap = _normalizeOutfitSnapshot(payload);
@@ -348,10 +381,21 @@ async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise
                 apiVersion: EXT_HOOKS_VERSION,
                 registeredAt: Date.now()
             });
+            ensureBusKnownScript(fromScriptId);
         }
         snap.priority = _getOutfitProviderPriority(snap.providerId, snap);
+        const charMap = _outfitSnapshotCache.get(snap.characterId);
+        const prevSnap = charMap ? (charMap.get(snap.providerId) || null) : null;
+        const isClear = snap.mode === "default" && !snap.v5Tags && !snap.proseSummary;
+        const clearsNarrative = snap.providerId !== NARRATIVE_SYNC_PROVIDER_ID && _isOverrideClearingReason(payload)
+            && !!(charMap && charMap.has(NARRATIVE_SYNC_PROVIDER_ID));
+        if (isClear && !prevSnap && !clearsNarrative) return snap;
+        if (!isClear && prevSnap && _outfitSnapEquivalent(prevSnap, snap) && !clearsNarrative) {
+            prevSnap.updatedAt = snap.updatedAt;
+            return prevSnap;
+        }
         snap.slotCoverage = validateOutfitSlotCoverage(snap.v5Tags || snap.proseSummary);
-        if (snap.mode === "default" && !snap.v5Tags && !snap.proseSummary) {
+        if (isClear) {
             _deleteCachedOutfitSnapshot(snap.characterId, snap.providerId);
         } else {
             _setCachedOutfitSnapshot(snap);
@@ -360,13 +404,23 @@ async function upsertOutfitSnapshot(fromScriptId: string, payload: any): Promise
         if (snap.providerId !== NARRATIVE_SYNC_PROVIDER_ID && _isOverrideClearingReason(payload)) {
             _deleteCachedOutfitSnapshot(snap.characterId, NARRATIVE_SYNC_PROVIDER_ID);
         }
-        await _persistOutfitSnapshotCache();
-        await _broadcastOutfitInvalidated(snap.characterId, snap.providerId, snap.reason || "sync", snap.updatedAt);
+        _schedulePersistOutfitSnapshotCache();
+        if (!opts || !opts.suppressBroadcast) {
+            await _broadcastOutfitInvalidated(snap.characterId, snap.providerId, snap.reason || "sync", snap.updatedAt);
+        }
         return snap;
     } catch (e) {
         api.v1.error(`[ExtHooks] upsertOutfitSnapshot failed: ${formatExtHostError(e)}`);
         return null;
     }
+}
+
+async function upsertOutfitSnapshotBatch(fromScriptId: string, payload: any): Promise<void> {
+    const list = Array.isArray(payload && payload.snapshots) ? payload.snapshots : [];
+    for (let i = 0; i < list.length; i++) {
+        await upsertOutfitSnapshot(fromScriptId, list[i], { deferPersist: true });
+    }
+    _schedulePersistOutfitSnapshotCache();
 }
 
 /**

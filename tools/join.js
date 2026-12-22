@@ -77,7 +77,8 @@ if (out.split(CATALOG_MARKER).length !== 2) {
     process.exit(1);
 }
 const catalog = JSON.parse(fs.readFileSync(path.join(root, "apps", "apps.json"), "utf8"));
-out = out.replace(CATALOG_MARKER, () => JSON.stringify({ apps: catalog.apps || [] }));
+const embeddedApps = (catalog.apps || []).map(({ lorebookDoc, ...rest }) => rest);
+out = out.replace(CATALOG_MARKER, () => JSON.stringify({ apps: embeddedApps }));
 // The standard values of the script's settings: the header's config goes where
 // src/settings/keep-across-updates.ts has the marker, so an update with another
 // standard value can tell it from a choice of the player.

@@ -21,7 +21,7 @@ function applyCastOutfit(prompt: string, negative: string, outfit: string, force
     const want = splitCastTags(outfit);
     if (!want.length) return { prompt, negative };
     const parts = prompt.split(",").map(x => x.trim()).filter(Boolean);
-    const lower = prompt.toLowerCase();
+    const lower = prompt.replace(/-\d+(?:\.\d+)?::[^:]*::/g, "").toLowerCase();
     if (UNDRESSED_WORDS.some(w => new RegExp(`\\b${w}\\b`).test(lower))) return { prompt, negative };
     const wantCov = validateOutfitSlotCoverage(want);
     // 9.1.11: match mergeOutfitTagsBySlot so outerwear does not replace tops/dresses and shoes replace old shoes.
@@ -34,7 +34,7 @@ function applyCastOutfit(prompt: string, negative: string, outfit: string, force
     const wantSet = new Set(want.map(t => t.toLowerCase()));
     const kept: string[] = [], dropped: string[] = [];
     parts.forEach((p, i) => {
-        if (i > 0 && !wantSet.has(p.toLowerCase()) && (isClothingTag(p) || (replaceShoes && _isShoeTag(p)))) {
+        if (i > 0 && !wantSet.has(p.toLowerCase()) && !/^-\d+(?:\.\d+)?::/.test(p) && (isClothingTag(p) || (replaceShoes && _isShoeTag(p)))) {
             if (replaceAllClothing) {
                 dropped.push(p);
                 return;
@@ -55,7 +55,7 @@ function applyCastOutfit(prompt: string, negative: string, outfit: string, force
     const outPrompt = [...kept.slice(0, 1), ...want, ...kept.slice(1).filter(x => !wantSet.has(x.toLowerCase()))].join(", ");
     const negs = negative.split(",").map(x => x.trim()).filter(Boolean);
     for (const d of dropped) {
-        const c = d.replace(/^[\d.]+::|::$/g, "").trim();
+        const c = d.replace(/^[+-]?[\d.]+::|::$/g, "").trim();
         // Never put a tag the outfit asks for into the negative.
         if (c && negs.indexOf(c) === -1 && !want.some(w => w.toLowerCase().indexOf(c.toLowerCase()) !== -1)) negs.push(c);
     }

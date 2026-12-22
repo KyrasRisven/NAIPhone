@@ -73,22 +73,15 @@ async function buildGroupPrivateThreadsBlock(
         const _lead = callLeadLine(rawMsgs[rawMsgs.length - selectedLines.length]);
         if (_lead) selectedLines.unshift(_lead);
 
-        block += `\n[ Private SMS Thread: ${protagName} & ${memberName} ]\n`;
+        block += `### Private Thread: ${protagName} & ${memberName}\n`;
         for (const line of selectedLines) {
             block += line + "\n";
         }
+        block += "\n";
     }
 
-    // Part 2 — Group thread header with member list
-    const memberNames = await Promise.all(
-        (contact.memberIds || []).map(async (id: string) => {
-            const name = await resolveContextName(id);
-            return id === pid ? `${name} (user)` : name;
-        }),
-    );
-    block += `\n[ Group SMS Thread: ${contact.displayName} ]\nMembers: ${memberNames.join(', ')}\n`;
-
-    return block;
+    if (!block.trim()) return "";
+    return `## Related Chats\n\n${block.trim()}`;
 }
 
 async function formatScrollrPostTranscriptBlock(
@@ -200,7 +193,7 @@ async function buildScrollrContextBlockForChat(
     if (selectedPosts.length === 0) return "";
 
     selectedPosts.sort((a, b) => (a.post.timestamp || 0) - (b.post.timestamp || 0));
-    const lines: string[] = ["[ Social Media Transcript ]"];
+    const lines: string[] = ["## Recent Scrollr Posts"];
     for (const item of selectedPosts) {
         lines.push(item.block);
     }

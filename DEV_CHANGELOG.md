@@ -4,6 +4,40 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### GitHub Pages 18+ toggle and release zips
+- `tools/pages-site.mjs` and `tools/nightly-site.mjs`: `adultOnly: true` apps get `class="adult"` and a `18+` badge on `index.html`, hidden by default behind a `Show 18+ apps` toggle (`:has()` CSS and a `DOMContentLoaded` JS fallback covering both stable and appended nightly lists, with the toggle hidden when no `.adult` items exist). `latest.json` and download files stay unchanged.
+- `.github/workflows/build.yml` and `.github/workflows/draft-release.yml`: exclude `adultOnly: true` apps from main build artifacts and full release zips (single-app releases stay unchanged).
+
+### Lorebook AI specs and docs cleanup
+- Compacted `docs/naiphone-lorebook-data.md` and per-app lorebook format docs (Mapr, Dressr, Streamr, Planr, Pulse, Vibes, Tether) into lossless AI prompt specs, and added `apps/needr/Needr-Lorebook-Data-Format.md` and `docs/lorebook-ai-header.md`.
+- Added `tools/join-lorebook-docs.mjs` (`npm run docs:lorebook`) with fence-aware heading shifting to generate `docs/lorebook-data-formats.md` (safe apps) and `docs/lorebook-data-formats-full.md` (safe + adult apps). Added `lorebookDoc` to `apps/apps.json` (stripped by `tools/join.js` before embedding into `/*@apps.json*/{}`), and wired `lorebookDoc` existence and `--check` verification into `tools/check.mjs`.
+- Removed 5 outdated spec docs (`docs/hook-e-spec.md`, `docs/needr-spec.md`, `docs/pulse-spec.md`, `docs/vibes-spec.md`, `docs/voice-calls-spec.md`) and untracked `docs/script-analysis-guide.md` via `.git/info/exclude`.
+
+### External apps API 1.18 / hooks 1.9: Bus Switch and performance
+- Added Core in-memory packet switch (`src/external-apps/bus-switch.ts`, listed in `src/order.txt`) with `subscribe` wildcards, priority-ordered `services` routes, `noRoute` replies, legacy fallback, and routing-table summary in Settings › Debug info (`src/settings/page-sections.ts`). Documented in `docs/external-apps.md`.
+- Preferred direct `api.v1.messaging.send` unicast over `broadcast` in host `sendToExternalScript` and external apps while keeping discovery broadcasts.
+- Added `naiphone:location:pushBatch` and `naiphone:outfit:pushBatch` (`src/location/hook-d-providers.ts`, `src/outfits/hook-a-provider-registry.ts`), skipped unchanged snapshots, and debounced `tempStorage` writes.
+- Cached lorebook entries and categories for 2 s (`src/storage/lorebook-data.ts`), omitted `NAIPhone Data (pictures)` from `getLorebookEntries` unless `includePictures` is true, added `includeAvatars` to `getContacts`, avoided duplicating `avatarRaw`, and fixed the recursive `nai-required-bridge` id check in `src/ui/phone-window.ts`.
+- Migrated all external apps (Discard, Dressr, Mapr, Needr, OurSpace, Planr, Pulse, Streamr, Tether, Vibes) to declare bus routes and send events via `naiphone:bus:packet`, debounced Dressr and Vibes bursts, filtered Vibes location invalidations to the active persona and paired devices, and updated `apps/tether/tether-sandbox-test.mjs` to unwrap bus packets.
+
+### Batch WebP conversion for existing contact pictures (bridge 8.4.43)
+- Added `convertAllContactAvatarsToWebp` in `src/core/utilities-modals.ts` and the button in `src/settings/modal.ts`. Sends existing PNG and JPEG data URLs one at a time via hidden parts `nai-webp-conv-req` and `nai-webp-conv-res` to `dataUrlToWebp` in `bridge/NAIPhone-bridge.user.js` (bridge 8.4.43).
+- Updated the `hideAdultApps` toggle in `src/settings/modal.ts` to call `onInstalledVersionsChanged()` so the bridge updates at once.
+
+### 5-section Messenger context architecture and external context cleanup
+- Refactored `src/messenger/generation-context.ts`, `src/messenger/reply-notes.ts`, `src/messenger/context-preview.ts`, and `src/messenger/reply-generation.ts` into the 5-section Messenger context architecture with a unified `resolveAssistantPrefill` Section 5 prefill contract (`actOnly` support).
+- Removed `[ End of external app block ]` footers from external chat and Story context blocks and standardized the Story fallback header in `src/external-apps/registry-ui.ts`.
+- Cleaned up Story and Messenger context formatting across Streamr, Mapr, Dressr, Planr, OurSpace, and Needr, and omitted non-worn wardrobe info in Dressr and `src/messenger/generation-context.ts`.
+
+### Adult external apps: Pulse, Vibes and Tether context and fixes
+- Pulse: rewrote `chat_dynamic` and `chat_static` context blocks into plain English, shortened the agency rule (emitted once per static block), prevented player hidden-state leaks, deduplicated stimulus metadata, fixed trait mechanics and modifier trait context, and (Pulse 1.4.1) improved Tier 1 cue alignment and clarified Tier 1 vs Tier 2 in Settings.
+- Vibes: Vibes 1.7.0–1.8.1 added character, scene, and Pulse context to consent prompts, posted contact answers into Location Chat or Messenger (API 1.17), and tightened consent-answer and undo validation. Rewrote Vibes context injection into Markdown with explicit character names, renamed Egg Vibrator, fixed hidden-state leaks, and deduplicated with Pulse.
+- Tether: rewrote context injection into Markdown with explicit character names, fixed reply constraint targeting, and fixed grammar and keyholder bugs.
+
+### Group chat reply formatting and two-step speaker picker
+- Added `src/messenger/group-turn-taking.ts` and `prefs.groupTwoStepSpeaker` (default `false`) in `src/settings/user-preferences.ts` and `src/settings/modal.ts`. When on and no speaker is named in a group chat, a short first AI call picks the next speaker before running the reply as that character alone.
+- Improved group chat reply formatting in `src/messenger/reply-generation.ts`, `src/messenger/generation-context.ts`, and `src/settings/llm-instructions.ts`.
+
 ### Voice calls
 - The design is in `docs/voice-calls-spec.md`. Phases 1 and 2 are done. The code is in `src/messenger/calls.ts`.
 - The call state is not stored by itself. `readCall` reads it from the chat: a start line and an end line (`ChatMessage.call`), and `callId` on each spoken message. So Undo, Redo and Rewind need no extra code.
@@ -89,6 +123,8 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - `drawUpdateNotice` puts the notification into the window frame, not into the screen that NovelAI draws, and only over the home screen. **Update** calls `installFromStore('all')`. `naiphone_update_dismissed_v1` holds the hidden versions.
 - It replaces the daily bridge check (8.4.30) and its box in the corner of the page.
 - Check now (bridge 8.4.38): the button on the Updates page has the part id `nai-update-check-now`. The bridge sees a real tap on it, as for `nai-app-install-`. `checkNow` calls `askForUpdates` (the download part of `updateCheck`) without the timer, and shows the result in a toast. After an answer it clears `naiphone_update_dismissed_v1`. After a failure the last answer stays.
+- Adult-only apps (bridge 8.4.42): `nai-bridge-versions` also holds `adult=hide` or `adult=show`, by the rule of `shouldHideAdultApps`. The bridge keeps the last value in `naiphone_adult_apps_v1`, because the User Scripts window also opens with no phone open. No value counts as `hide`, and the release list then shows a line about it. A zip that the player picks shows everything.
+- `latest.json` has `adultOnly: true` for these apps, from `apps/apps.json`. `pages-site.mjs` and `nightly-site.mjs` write it. The site workflows run the tools of the default branch, so the mark comes only after a merge into `main`. Without the mark, the bridge shows the app.
 
 ### Mobile Firefox & SPA bridge loading (bridge 8.4.39–8.4.40)
 - Broadened `@match` from `https://novelai.net/stories*` to `https://novelai.net/*` and deferred both the main bridge and Story Painter IIFEs with a local `runOnStories` guard (`/^\/stories(?:\/|$)/i`, 500 ms interval + `popstate`) so SPA navigation from home/login into `/stories` boots the bridge without a reload and non-story pages do no setup work.
@@ -158,6 +194,15 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 ### Discard 1.1.3 and OurSpace 1.12.2: RPC timers
 - Discard 1.1.3: `clearPendingTimer` waits for the timer id before it calls `clearTimeout`. `setTimeout` returns a Promise of the id, so each RPC answer caused the error "timerId must be a number, got object", and the timer stayed active.
 - OurSpace 1.12.2: the same fix.
+
+### Plans bus 1.1: add a plan (Mapr 1.0.61, Planr 1.8.0)
+- New messages `naiphone:plans:add` and `naiphone:plans:addResult` (section 10 of `apps/planr/Planr-Plans-Bus.md`). `handlePlanAdd` in Planr adds a confirmed plan with `source: "app"` and `fromApp`, or adds the characters to a confirmed plan of the same kind at the same place within `ADD_MERGE_MIN` (30). The gate is the setting `sharePlans`.
+- Mapr: the prompt `invite_response` asks for `laterTime` (HH:MM). `inviteLaterTs` turns it into a clock time. Without a usable time, it takes `freeAfterTs` of `buildUpcomingScheduleForInvite` (end of the next work or school block) plus the walk, else 120 minutes. `addPlanrPlan` broadcasts the add and waits `PLAN_ADD_WAIT_MS` (2.5 s). The new plan comes back in the snapshot, so `applyPlanrPlans` moves the character. Setting `laterInvitePlans` (default on).
+- A saved prompt override of `invite_response` has no `laterTime`, so Mapr then uses the fallback time.
+- Plans bus 1.2 (Planr 1.9.0, Mapr 1.0.62): `askPlayer` (default true) makes the added plan `status: "proposed"` with `ask: true`. `handlePlanAdd` merges a suggestion only into an open suggestion, and answers with `status`. Yes and No (`pr:confirm`, `pr:dismiss`) and a save in the editor call `sendPlanAnswer`, which posts `settings.yesText` or `settings.noText` with `appendThreadMessages` and `triggerReply`. With more characters, `waitForIdleChat` polls `isGenerationBusy` before the next chat.
+- Mapr 1.0.63: when the add message gets no `ok` answer (no Planr, an older Planr, `sharing_off` or another error), `keepLaterMeetup` saves the meet-up as a plan override with `local: true`. `applyPlanrPlans` and the switch `followPlanrPlans` keep such entries (`localPlanOverrides`), and `planOverridesInUse` gives them also with the switch off. A new local entry replaces an older local entry of the same character that overlaps it. The tick removes it after `endTs`, as any plan override.
+- External apps API 1.16: `appendThreadMessages` takes `triggerReply` and `replyNote`. The host then runs `generateChatReply` with the note as `transientInstruction` (in `[ ]`, brackets of the note removed, 600 characters at most). No reply starts while `isGeneratingChat`, and an `adultOnly` app gets the adult gate of `sendThreadRoleplay`. The answer is `{ added, triggered }`.
+- External apps API 1.17: `appendThreadMessages` takes `locationChat`. `canAppUseLocationChat` syncs the Location Chat and checks its members, the hide switch and the adult gate. If it says no, the lines go to the private thread. The answer has `contactId`, the chat that got the lines.
 
 ## 9.1.11
 

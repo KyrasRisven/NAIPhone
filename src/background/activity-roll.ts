@@ -149,7 +149,8 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
     const messengerOn = (prefs as any).messengerActivity !== false;
     const lustronOn = !NAIPHONE_LITE && adultContentEnabled && (prefs as any).enableLustronActivity !== false;
     const extBgList = getBackgroundEligibleExternalApps(adultContentEnabled);
-    if (!scrollrOn && !messengerOn && !lustronOn && extBgList.length === 0) return;
+    const extPlayerList = await getPlayerActivityEligibleExternalApps(adultContentEnabled, prefs);
+    if (!scrollrOn && !messengerOn && !lustronOn && extBgList.length === 0 && extPlayerList.length === 0) return;
 
     if (anyGenerationInProgress()) return;
     if (inputAllowanceLow()) return;   // 8.50.0: keep the allowance for your own chats
@@ -157,17 +158,29 @@ async function triggerBackgroundScrollrActivity(probabilityFactor: number): Prom
     const scrollrRate = scrollrOn ? normalizeActivityRate((prefs as any).scrollrActivityRate) : 0;
     const messengerRate = messengerOn ? normalizeActivityRate((prefs as any).messengerActivityRate) : 0;
     const lustronRate = lustronOn ? normalizeActivityRate((prefs as any).lustronActivityRate) : 0;
+    const builtinTotal = scrollrRate + messengerRate + lustronRate;
     const extBgTotal = extBgList.reduce((acc, x) => acc + x.weight, 0);
-    const totalWeight = scrollrRate + messengerRate + lustronRate + extBgTotal;
+    const extPlayerTotal = extPlayerList.reduce((acc, x) => acc + x.weight, 0);
+    const totalWeight = builtinTotal + extBgTotal + extPlayerTotal;
     if (totalWeight <= 0) return;
 
     const branchRoll = api.v1.random.int(1, totalWeight);
-    if (extBgTotal > 0 && branchRoll > scrollrRate + messengerRate + lustronRate) {
-        let cursor = scrollrRate + messengerRate + lustronRate;
+    if (extBgTotal > 0 && branchRoll > builtinTotal && branchRoll <= builtinTotal + extBgTotal) {
+        let cursor = builtinTotal;
         for (const item of extBgList) {
             cursor += item.weight;
             if (branchRoll <= cursor) {
                 await dispatchExternalAppBackgroundTick(item.appId, probabilityFactor, adultContentEnabled);
+                return;
+            }
+        }
+    }
+    if (extPlayerTotal > 0 && branchRoll > builtinTotal + extBgTotal) {
+        let cursor = builtinTotal + extBgTotal;
+        for (const item of extPlayerList) {
+            cursor += item.weight;
+            if (branchRoll <= cursor) {
+                await dispatchExternalAppPlayerActivityTick(item.appId, probabilityFactor, item.rate, item.eligibleContactIds, adultContentEnabled);
                 return;
             }
         }

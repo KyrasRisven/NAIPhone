@@ -54,6 +54,137 @@ async function pickGroupSpeakerId(contactId: string, userMessage: string | null)
     return weighted[api.v1.random.int(0, weighted.length - 1)];
 }
 
+// 9.1.12: optional two-step safe mode (Settings › Chats › Defaults › groupTwoStepSpeaker).
+// Makes one short AI call to pick the next group speaker on open-speaker turns, then falls
+// back to the weighted picker if the answer is empty, invalid, or names the player.
+async function pickGroupSpeakerWithAI(contactId: string): Promise<string | null> {
+    const state = await getChatState();
+    const contact = state.contacts.find(c => c.lorebookId === contactId);
+    if (!contact || !contact.isGroup) return null;
+    const me = state.currentPersonaId;
+    const members = await groupMembersWhoCanReply(state, contact);
+    if (members.length === 0) return null;
+    if (members.length === 1) return members[0];
+
+    const log = (state.threads[getThreadId(me, contactId, true)] || [])
+        .filter(m => m && m.senderId !== SYSTEM_ID && m.senderId !== "system");
+    const recentIds = log.slice(-4).map(m => m.senderId);
+    const pickWeightedFallback = (): string => {
+        const weighted: string[] = [];
+        for (const id of members) {
+            const w = recentIds.indexOf(id) === -1 ? 3 : 1;
+            for (let i = 0; i < w; i++) weighted.push(id);
+        }
+        return weighted[api.v1.random.int(0, weighted.length - 1)];
+    };
+
+    const nameOf = (id: string): string => {
+        const c = state.contacts.find(x => x.lorebookId === id);
+        return String((c && c.displayName) || id).trim();
+    };
+    const personaName = (await resolveDisplayName(me) || "Player").trim();
+    let loreEntries: any[] = [];
+    try { loreEntries = await getLorebookEntriesBrief(); } catch { }
+
+    const candidates = members.map(id => {
+        const name = nameOf(id);
+        const shortName = (cleanNameForContext(name) || name).trim();
+        const entry = loreEntries.find((e: any) => e && e.id === id);
+        const rawBio = String((entry && entry.text) || "").replace(/\s+/g, " ").trim();
+        const bio = rawBio.length > 120 ? `${rawBio.slice(0, 117).trim()}...` : rawBio;
+        return { id, name, shortName, bio };
+    });
+
+    const transcriptLines: string[] = [];
+    const tail = (state.threads[getThreadId(me, contactId, true)] || []).slice(-10);
+    for (const m of tail) {
+        if (!m) continue;
+        const body = stripImagePromptsForNoImages(String(getActiveMsgText(m) || m.text || "")).replace(/\s+/g, " ").trim();
+        if (!body) continue;
+        if (m.senderId === SYSTEM_ID || m.senderId === "system") {
+            transcriptLines.push(`[${body.slice(0, 180)}]`);
+        } else {
+            const spk = m.senderId === me ? personaName : nameOf(m.senderId);
+            transcriptLines.push(`${spk}: ${body.slice(0, 180)}`);
+        }
+    }
+
+    const prompt = [
+        `Group chat: "${contact.displayName || "Group"}"`,
+        `[ AVAILABLE MEMBERS ]\n${candidates.map(c => c.bio ? `- ${c.name}: ${c.bio}` : `- ${c.name}`).join("\n")}`,
+        transcriptLines.length ? `[ RECENT MESSAGES ]\n${transcriptLines.join("\n")}` : "",
+        `[ TASK ]\nPick the ONE character from the list above who is most likely to reply next in "${contact.displayName || "Group"}". Never pick ${personaName}. Output ONLY that character's exact name, nothing else.`
+    ].filter(Boolean).join("\n\n");
+
+    try {
+        const gp = await getEffectiveGenParams();
+        const rawAnswer = await generateShortAnswer(
+            [{ role: "user", content: prompt }],
+            { ...gp, temperature: 0.3 },
+            40,
+            "Group speaker"
+        );
+        const firstLine = String(rawAnswer || "")
+            .split(/\r?\n/)
+            .map(l => l.trim())
+            .find(Boolean) || "";
+        const cleaned = firstLine
+            .replace(/^[\s【\["'*]+/, "")
+            .replace(/[\s】\]"'*:：.]+$/, "")
+            .trim();
+        const cleanedLower = cleaned.toLowerCase();
+        const personaLower = personaName.toLowerCase();
+        const personaShort = (cleanNameForContext(personaName) || personaName).trim().toLowerCase();
+
+        if (!cleaned || cleanedLower === "player" || cleanedLower === personaLower || cleanedLower === personaShort) {
+            const fbId = pickWeightedFallback();
+            api.v1.log(`[Group] two-step speaker fell back to ${nameOf(fbId)} (raw: "${firstLine.slice(0, 80)}")`);
+            return fbId;
+        }
+
+        // 1. Exact case-insensitive match on full or cleaned name
+        let matched = candidates.find(c =>
+            c.name.toLowerCase() === cleanedLower || c.shortName.toLowerCase() === cleanedLower
+        ) || null;
+
+        // 2. Unambiguous single first-word match on cleaned name
+        if (!matched) {
+            const firstWord = (cleanedLower.split(/\s+/)[0] || "").trim();
+            if (firstWord.length >= 2) {
+                const hits = candidates.filter(c => {
+                    const cf = (c.shortName.toLowerCase().split(/\s+/)[0] || "").trim();
+                    return cf && cf === firstWord;
+                });
+                if (hits.length === 1) matched = hits[0];
+            }
+        }
+
+        // 3. Earliest nameIndexIn match across the answer text
+        if (!matched) {
+            let bestAt = Infinity;
+            for (const c of candidates) {
+                const at = nameIndexIn(cleaned, c.name);
+                if (at !== -1 && at < bestAt) {
+                    bestAt = at;
+                    matched = c;
+                }
+            }
+        }
+
+        if (matched) {
+            api.v1.log(`[Group] two-step speaker: ${matched.name}`);
+            return matched.id;
+        }
+        const fbId = pickWeightedFallback();
+        api.v1.log(`[Group] two-step speaker fell back to ${nameOf(fbId)} (raw: "${firstLine.slice(0, 80)}")`);
+        return fbId;
+    } catch (e) {
+        const fbId = pickWeightedFallback();
+        api.v1.log(`[Group] two-step speaker failed, fell back to ${nameOf(fbId)}: ${String((e as any)?.message || e)}`);
+        return fbId;
+    }
+}
+
 // 9.1.11: where a text names this character, or -1. A letter next to the name, in any alphabet,
 // means that the name is only a part of another word. A name of two letters needs its capital.
 function nameIndexIn(text: string, displayName: string): number {

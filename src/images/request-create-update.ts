@@ -32,6 +32,8 @@ async function upsertImgRequest(
         resolvedLocation?: ResolvedEffectiveLocation | null;
         // 9.1.11: the prompt before the player's Adjust Photo tags (see chatPhotoBasePrompt).
         sourcePrompt?: string;
+        // 9.1.12: optional alias -> lorebookId map (e.g. Lustron creator pseudonyms).
+        nameAliases?: Record<string, string>;
     }
 ): Promise<Record<string, any>> {
     const prefs = await getPrefs();
@@ -134,7 +136,7 @@ async function upsertImgRequest(
 
     const _refStore = await getImageReferencesStore();
     const _refContactIds = collectPreciseReferenceContactIds(
-        promptForParse, _allContacts, _loreKeysById, senderContact || null
+        promptForParse, _allContacts, _loreKeysById, senderContact || null, options?.nameAliases
     );
     if (Array.isArray(options?.preciseReferenceContactIds)) {
         for (const _prId of options!.preciseReferenceContactIds!) {
@@ -187,43 +189,104 @@ async function upsertImgRequest(
         // 9.1.11: each name by its own contact, and by a function ("$" has a meaning in a replacement text).
         sceneWithNameReplaced = sceneResolved.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g, (_m: string, n: string) => {
             const _nm = n.trim();
-            const _c = _nm ? bestContactForImageName(_nm, _allContacts, _loreKeysById) : (senderContact || null);
+            const _c = _nm ? bestContactForImageName(_nm, _allContacts, _loreKeysById, options?.nameAliases) : (senderContact || null);
             const _t = asText(_c?.fullName).trim() || _nm;
             return _t ? _t + ", " : "";
         });
 
         const _nsfwMatch    = sceneWithNameReplaced.match(/^((?:NSFW|[\d.]+::NSFW::),\s*)/);
         const _nsfwPrefix   = _nsfwMatch ? _nsfwMatch[1] : "";
-        const _sceneBody    = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
+        let _sceneBody      = _nsfwPrefix ? sceneWithNameReplaced.slice(_nsfwPrefix.length) : sceneWithNameReplaced;
+        // 9.1.12: hoist V5 dataset routing tags ahead of quality/style prefixes so they stay at the start.
+        const _datasetParts: string[] = [];
+        _sceneBody = _sceneBody.split(",").filter((seg: string) => {
+            const t = seg.trim().toLowerCase();
+            if (t === "background dataset" || t === "fur dataset") {
+                if (!_datasetParts.includes(t)) _datasetParts.push(t);
+                return false;
+            }
+            return true;
+        }).join(",");
+        const _datasetPrefix = _datasetParts.length ? _datasetParts.join(", ") + ", " : "";
         const sceneFixed    = fixUtf8Mojibake(trimPromptTagCommas(_sceneBody));
-        _capPfx = _nsfwPrefix + (prefix ? prefix + ", " : "");
+        _capPfx = _datasetPrefix + _nsfwPrefix + (prefix ? prefix + ", " : "");
         _capBody = sceneFixed;
         baseCaption = fixUtf8Mojibake(trimPromptTagCommas(_capPfx + _capBody));
 
+        const rawCharBlocks: string[] = [];
         const charRegex = /\u27ec([\s\S]*?)\u27ed/g;
         let cm: RegExpExecArray | null;
         while ((cm = charRegex.exec(promptForParse)) !== null) {
-            const _sentM = cm[1].match(/\u2e28([\s\S]*?)\u2e29/);
-            const block = cm[1].replace(/,?\s*\u2e28[\s\S]*?\u2e29/g, "");
+            rawCharBlocks.push(cm[1]);
+        }
+        // 9.1.12: Lustron image posts without any ⟬⟭ block (and not scenery-only) synthesize the creator block.
+        if (rawCharBlocks.length === 0 && reqCategory === "lustron" && senderContact && !/\b(?:no humans|background dataset)\b/i.test(sceneRaw)) {
+            const _synthName = asText(senderContact.displayName || senderContact.fullName).trim();
+            rawCharBlocks.push(_synthName ? `\u27e8${_synthName}\u27e9` : "");
+        }
+        const _isUnnamedCharBlock = (rawBlock: string): boolean => {
+            const cleaned = rawBlock.replace(/,?\s*\u2e28[\s\S]*?\u2e29/g, "").trim();
+            if (!cleaned || cleaned.startsWith("\u2987") || cleaned.startsWith("\u27e8")) return false;
+            const firstSeg = (cleaned.split(",")[0] || "").trim();
+            if (!firstSeg) return false;
+            return /^(?:unnamed\b|anonymous\b|faceless\b|stranger\b|random\b|viewer\b|pov\b|(?:young|old|tall|short|muscular|handsome|pretty|attractive|blonde|brunette|dark-haired|redhead)?\s*(?:man|woman|boy|girl|male|female|guy|lady|person|partner)\b)/i.test(firstSeg);
+        };
+        const _anyBlockNamedSender = !!senderContact && rawCharBlocks.some(rawBlock => {
+            const nm = rawBlock.match(/\u27e8([^\u27e9]*)\u27e9/);
+            if (!nm) return false;
+            const np = nm[1].trim();
+            if (!np) return false;
+            const c = bestContactForImageName(np, _allContacts, _loreKeysById, options?.nameAliases);
+            return !!c && c.lorebookId === senderContact.lorebookId;
+        });
+        for (let bi = 0; bi < rawCharBlocks.length; bi++) {
+            const _sentM = rawCharBlocks[bi].match(/\u2e28([\s\S]*?)\u2e29/);
+            const block = rawCharBlocks[bi].replace(/,?\s*\u2e28[\s\S]*?\u2e29/g, "");
 
             // Read ⟨Name⟩ to find contact for negative tags
             const _nameMatch = block.match(/\u27e8([^\u27e9]*)\u27e9/);
             const _namePart  = _nameMatch ? _nameMatch[1].trim() : "";
             const _charContact = (() => {
-                if (!_namePart) return senderContact || null;
-                return bestContactForImageName(_namePart, _allContacts, _loreKeysById);
+                if (_namePart) {
+                    const hit = bestContactForImageName(_namePart, _allContacts, _loreKeysById, options?.nameAliases);
+                    if (!hit && reqCategory === "lustron" && rawCharBlocks.length === 1 && senderContact && /^(?:name|sender|creator|author|character|self)$/i.test(_namePart)) {
+                        return senderContact;
+                    }
+                    return hit;
+                }
+                if (senderContact && (
+                    (rawCharBlocks.length === 1 && (reqCategory === "lustron" || !_isUnnamedCharBlock(block))) ||
+                    (!_anyBlockNamedSender && bi === 0 && !_isUnnamedCharBlock(block))
+                )) {
+                    return senderContact;
+                }
+                return null;
             })();
+            // 9.1.12: ensure a fallback-resolved contact also gets its precise reference (unless hex looksNoRef).
+            if (_charContact?.lorebookId && !_refContactIds.includes(_charContact.lorebookId)) {
+                try {
+                    const _hh = await getHex(_charContact.lorebookId);
+                    if (!(_hh.looksNoRef && hexLookTags(_hh).length)) _refContactIds.push(_charContact.lorebookId);
+                } catch {
+                    _refContactIds.push(_charContact.lorebookId);
+                }
+            }
             // 9.1.11: the sender's negative tags are only for the sender (or a part with no name).
-            const _isSenderPart = !_namePart || (!!_charContact && _charContact.lorebookId === senderContact?.lorebookId);
+            const _isSenderPart = !!_charContact && _charContact.lorebookId === senderContact?.lorebookId;
             const charNegative  = asText(_charContact?.imageNegativeTags).trim() || (_isSenderPart ? senderNegative : "");
             const charFullName  = asText(_charContact?.fullName).trim();
 
             // Build char prompt: replace ⟨Name⟩ with fullName (if set) or strip brackets keeping name
             let charPromptRaw = block;
             if (charFullName) {
-                // Replace entire ⟨Name⟩ block with fullName
-                charPromptRaw = charPromptRaw.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, () => charFullName + ', ');
-            } else {
+                if (_nameMatch) {
+                    // Replace entire ⟨Name⟩ block with fullName
+                    charPromptRaw = charPromptRaw.replace(/\u27e8[^\u27e9]*\u27e9\s*/g, () => charFullName + ', ');
+                } else if (charPromptRaw.toLowerCase().indexOf(charFullName.toLowerCase()) === -1) {
+                    // 9.1.12: block omitted ⟨Name⟩ entirely — prepend fullName so the character tag is never dropped.
+                    charPromptRaw = charFullName + (charPromptRaw.trim() ? ', ' + charPromptRaw : '');
+                }
+            } else if (_nameMatch) {
                 // Strip brackets, keep name as plain text with trailing comma
                 charPromptRaw = charPromptRaw.replace(/\u27e8([^\u27e9]*)\u27e9\s*/g,
                     (_, n) => n.trim() ? n.trim() + ', ' : '');

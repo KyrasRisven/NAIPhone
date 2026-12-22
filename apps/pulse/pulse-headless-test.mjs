@@ -91,6 +91,7 @@ function createPulseHarness(opts = {}) {
     contextSlots: {},
     chatButton: null,
     lastRender: null,
+    partUpdates: [],
     modals: {},
     toasts: [],
     lastNav: null,
@@ -190,6 +191,10 @@ function createPulseHarness(opts = {}) {
       hostState.lastRender = msg;
       return;
     }
+    if (t === "app:update-parts") {
+      hostState.partUpdates.push(msg);
+      return;
+    }
     if (t === "app:open-modal") {
       hostState.modals[msg.modalId || "default"] = msg;
       return;
@@ -211,6 +216,8 @@ function createPulseHarness(opts = {}) {
     }
     if (t === "rpc:request") {
       const { requestId, method, params } = msg;
+      hostState.rpcCounts = hostState.rpcCounts || {};
+      hostState.rpcCounts[method] = (hostState.rpcCounts[method] || 0) + 1;
       let result = null;
       let ok = true;
       let error = "";
@@ -489,6 +496,17 @@ function createPulseHarness(opts = {}) {
       });
       await flush();
     },
+    async sendUiEvent(event) {
+      deliverToApp("naiphone-core", {
+        protocol: "naiphone-ext/1.0",
+        apiVersion: hostState.apiVersion,
+        type: "app:event",
+        appId: "pulse",
+        drafts: {},
+        ...event
+      });
+      await flush();
+    },
     getState() {
       const raw = storyStorage.get("pulse_state_v1");
       return raw ? JSON.parse(raw) : null;
@@ -566,7 +584,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.3.1");
+    assert.equal(h.host.manifest.version, "1.4.1");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -651,7 +669,8 @@ test("3. Lorebook tag parser, limits=none, and profile conflict warnings", async
     await h.openApp();
     // Open Profiles tab, then Mira
     await h.clickButton(h.host.lastRender?.root, "Profiles");
-    await h.clickButton(h.host.lastRender?.root, /Mira/);
+    // 1.3.2: each row has an "Open ›" button. Mira is the first row.
+    await h.clickButton(h.host.lastRender?.root, "Open ›");
     const profileText = collectText(h.host.lastRender?.root).join("\n");
     assert.match(profileText, /no_pleasure overrides:/);
     assert.match(profileText, /orgasm_lock overrides quick_peak/);
@@ -736,10 +755,13 @@ test("4. Dual-control sexting passage, persona update, and API 1.13 thread-scope
     assert.equal(staticSlot.chatPlacement, "system");
     assert.equal(dynSlot.chatPlacement, "reply_note");
     assert.equal(staticSlot.threadSections[0].threadId, tid);
-    assert.match(staticSlot.threadSections[0].body, /never override consent/);
-    assert.match(staticSlot.threadSections[0].body, /sexting: flustered/);
+    assert.equal(staticSlot.header, "## Intimate Profile");
+    assert.match(staticSlot.threadSections[0].body, /Physical arousal colors reactions only\. Characters stay themselves/);
+    assert.match(staticSlot.threadSections[0].body, /### Mira\nIn intimate moments, Mira /);
+    assert.match(staticSlot.threadSections[0].body, /Over text, flirting makes Mira flustered and hesitant\./);
+    assert.doesNotMatch(staticSlot.threadSections[0].body, /Dynamic:|Tendencies:|Familiarity:|sexting:/);
     assert.doesNotMatch(staticSlot.threadSections[0].body, /Hard limits: none/);
-    assert.match(dynSlot.threadSections[0].body, /sexting, apart/);
+    assert.match(dynSlot.threadSections[0].body, /texting, apart/);
   } finally {
     h.dispose();
   }
@@ -801,7 +823,8 @@ test("5. Brake-release surge and coiled-spring tension", async () => {
       assert.equal(mira.justSurged, true, "locking door should trigger brake-release surge");
       assert.ok(mira.arousal >= 10, "surge should raise arousal");
       assert.ok(stAfter.pairs["char_mira|__PROTAGONIST__"].tension >= beforeTension);
-      assert.match(h2.host.contextSlots.chat_dynamic.threadSections[0].body, /brake just released/);
+      assert.match(h2.host.contextSlots.chat_dynamic.threadSections[0].body, /hesitation just gave way and built-up tension is breaking fast/);
+      assert.doesNotMatch(h2.host.contextSlots.chat_static.threadSections[0].body, /Over text,/, "in-person chat_static omits Over text line");
     } finally {
       h2.dispose();
     }
@@ -1246,7 +1269,7 @@ test("12. Three-tier silence, Stop / Pull back, deleted-contact pruning, and 9.1
     await hOld.openApp();
     await hOld.clickButton(hOld.host.lastRender?.root, "Scene");
     const texts = collectText(hOld.host.lastRender?.root).join(" | ");
-    assert.match(texts, /require NAIPhone API 1\.13/);
+    assert.match(texts, /need a newer NAIPhone/);
   } finally {
     hOld.dispose();
   }
@@ -1276,7 +1299,13 @@ const QUIET = { msgId: "q", senderId: "char_mira", text: "Okay." };
 const R2 = { msgId: "r2", senderId: "char_mira", text: "I smile and caress your hand." };
 const removed = (msgIds, reason) => ({ type: "naiphone:thread:messagesRemoved", contactId: "char_mira", threadId: DM, msgIds, reason });
 const rewrite = (phase, msgIds, reason) => ({ type: "naiphone:thread:replyRewrite", requestId: "rq1", phase, contactId: "char_mira", threadId: DM, msgIds, reason });
-const meters = st => JSON.parse(JSON.stringify({ phy: st.personas[ME].physiology, sc: st.personas[ME].scenes[DM], pairs: st.pairs }));
+const meters = st => {
+  const raw = JSON.parse(JSON.stringify({ phy: st.personas[ME].physiology, sc: st.personas[ME].scenes[DM], pairs: st.pairs }));
+  for (const k of Object.keys(raw.phy || {})) {
+    if (raw.phy[k] && typeof raw.phy[k] === "object") delete raw.phy[k].recentLog;
+  }
+  return raw;
+};
 async function warm(h, nudge = "hold back") {
   // One earlier heated turn, then a queued nudge.
   await h.boot();
@@ -1312,9 +1341,9 @@ test("13. Redo: the prompt, the player's part, the nudge, and the new reply", as
     // The prompt gets the state without the old reply, and the saved state stays.
     await h.sendHook(rewrite("start", ["r1"], "redo"));
     assert.equal(h.host.rewriteReady.requestId, "rq1");
-    assert.match(JSON.stringify(h.host.rewriteReady.slots), /Beat: hold back/);
+    assert.match(JSON.stringify(h.host.rewriteReady.slots), /Direction: hold back/);
     assert.doesNotMatch(JSON.stringify(h.host.rewriteReady.slots), /just peaked/);
-    const band = playerOnly.phy.char_mira.arousal >= 40 ? "Mood: aroused" : "Mood: warmed up";
+    const band = playerOnly.phy.char_mira.arousal >= 40 ? "visibly aroused" : "feeling a growing physical attraction";
     assert.ok(JSON.stringify(h.host.rewriteReady.slots).includes(band), "the prompt must hold the heat of the player's message");
     assert.deepEqual(h.getState(), withOld, "the start signal must not change the saved state");
 
@@ -1351,7 +1380,7 @@ test("14. Swipe: the prompt, the player's part, a second Swipe, and a later Redo
     await h.sendHook(dm([P1, R1]));
     for (let i = 0; i < 2; i++) {
       await h.sendHook(rewrite("start", ["r1"], "swipe"));
-      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Beat: hold back/, "Swipe " + (i + 1) + " must get the nudge");
+      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Direction: hold back/, "Swipe " + (i + 1) + " must get the nudge");
       await h.sendHook(rewrite("end", ["r1"], "swipe"));
       await h.sendHook(removed(["r1"], "swipe"));
       const st = meters(h.getState());
@@ -1376,7 +1405,7 @@ test("14b. Swipe: a host that sends the new version as a passage", async () => {
     await h.sendHook(dm([P1, R1]));
     for (let i = 0; i < 3; i++) {
       await h.sendHook(rewrite("start", ["r1"], "swipe"));
-      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Beat: hold back/, "Swipe " + (i + 1) + " must get the nudge");
+      assert.match(JSON.stringify(h.host.rewriteReady.slots), /Direction: hold back/, "Swipe " + (i + 1) + " must get the nudge");
       await h.sendHook(rewrite("end", ["r1"], "swipe"));
       await h.sendHook(removed(["r1"], "swipe"));
       await h.sendHook(dm([{ ...R2, msgId: "r1" }]));
@@ -1697,6 +1726,8 @@ test("20. Needr deduped climax sync, Streamr yield, Hex dials, and a locked devi
     // Manual Log climax button DOES emit Needr release (in_person -> release)
     await h.openApp("deep_link", { threadId: tid });
     await h.clickButton(h.host.lastRender?.root, "Log climax");
+    assert.equal(h.host.broadcasts.filter(b => b.type === "naiphone:needs:applyEvent").length, 0, "the first tap only asks to confirm");
+    await h.clickButton(h.host.lastRender?.root, "Tap again: log climax");
     const needrEvents = h.host.broadcasts.filter(b => b.type === "naiphone:needs:applyEvent");
     assert.equal(needrEvents.length, 1, "manual Log climax must emit Needr applyEvent");
     assert.equal(needrEvents[0].event, "release");
@@ -1907,21 +1938,21 @@ test("23. <<<PULSE_DATA>>> INI export and import round-trip", async () => {
     await h.boot();
     await h.openApp();
     await h.clickButton(h.host.lastRender?.root, "Settings");
-    await h.clickButton(h.host.lastRender?.root, /Save <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Save to Lorebook");
     const firstSave = h.getState();
     const savedEntry = h.host.loreEntries.find(e => String(e.text || "").includes("<<<PULSE_DATA>>>"));
     assert.ok(savedEntry, "Save should write <<<PULSE_DATA>>> lorebook entry");
 
     // A second Save changes only the block.
     savedEntry.text = "My own note.\n" + savedEntry.text;
-    await h.clickButton(h.host.lastRender?.root, /Save <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Save to Lorebook");
     const blocks = h.host.loreEntries.filter(e => String(e.text || "").includes("<<<PULSE_DATA>>>"));
     assert.equal(blocks.length, 1);
     assert.match(blocks[0].text, /^My own note\./);
     assert.equal(blocks[0].text.split("<<<PULSE_DATA>>>").length, 2);
 
     // A Load in the same story adds no second copy of a link.
-    await h.clickButton(h.host.lastRender?.root, /Load <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Load from Lorebook");
     const links = h.getState().personas.__PROTAGONIST__.links;
     assert.equal(links.length, 1);
     assert.equal(links[0].linkId, firstSave.personas.__PROTAGONIST__.links[0].linkId);
@@ -1933,7 +1964,7 @@ test("23. <<<PULSE_DATA>>> INI export and import round-trip", async () => {
       await h2.boot();
       await h2.openApp();
       await h2.clickButton(h2.host.lastRender?.root, "Settings");
-      await h2.clickButton(h2.host.lastRender?.root, /Load <<<PULSE_DATA>>>/);
+      await h2.clickButton(h2.host.lastRender?.root, "Load from Lorebook");
       const st2 = h2.getState();
       assert.equal(st2.profiles.char_mira.overrides.dynamic, "tease");
       assert.equal(st2.pairs["char_mira|__PROTAGONIST__"].familiarity, 44);
@@ -2181,7 +2212,7 @@ test("30. A beat in an old scene survives the next tick", async () => {
     sc = h.getState().personas[ME].scenes[DM];
     assert.equal(sc.nudge, nudge);
     assert.equal(sc.active, true);
-    assert.match(bodyOf(h, DM), /Beat: /);
+    assert.match(bodyOf(h, DM), /Direction: /);
     // The scene still ends on its own later.
     await h.sendHook(tick(5, 1155, 60));
     assert.equal(h.getState().personas[ME].scenes[DM].active, false);
@@ -2298,7 +2329,7 @@ test("34. A person who left a group is not in its prompt", async () => {
 
 test("35. The locked device of the player reaches an in-person prompt", async () => {
   const h = createPulseHarness({ outfitState: { v5Tags: "chastity belt", proseSummary: "" } });
-  const line = /Intimate state: Alex \]\nDevice: locked in chastity device\./;
+  const line = /### Alex\nDevice: locked in chastity device\./;
   try {
     await h.boot();
     await h.sendHook(dm([P1, R1], { inPerson: true }));
@@ -2391,13 +2422,15 @@ test("38. A running vibe shows in the chats of its wearer and in the story, with
     assert.equal(bodyOf(h, DM), "");
     await h.sendHook(vibe("char_mira"));
     for (const thread of [DM, "grp_adults"]) {
-      assert.match(bodyOf(h, thread), /Intimate state: Mira \(sexting, apart\)[\s\S]*Stimulus: remote egg wave strong/, thread);
-      assert.match(staticOf(h, thread), /Intimate profile: Mira/, thread);
+      assert.match(bodyOf(h, thread), /### Mira \(texting, apart\)[\s\S]*Stimulus: remote egg wave strong/, thread);
+      assert.doesNotMatch(bodyOf(h, thread), /wave strong \(wave, strong\)/, thread);
+      assert.doesNotMatch(bodyOf(h, thread), /Drive & brakes:|Realism:|Stage:|%/, thread);
+      assert.match(staticOf(h, thread), /### Mira\nIn intimate moments, Mira /, thread);
       assert.doesNotMatch(bodyOf(h, thread), /Nyx/, thread);
     }
     assert.equal(bodyOf(h, "grp_mixed"), "", "a group with somebody who is not a known adult");
     assert.equal(bodyOf(h, threadIdFor(ME, "char_nyx", false)), "", "the chat of another contact");
-    assert.match(sectionOf(h, "char_mira"), /Intimate profile: Mira[\s\S]*story scene[\s\S]*Stimulus: remote egg/);
+    assert.match(sectionOf(h, "char_mira"), /### Mira\nIn intimate moments, Mira [\s\S]*story scene[\s\S]*Stimulus: remote egg/);
     assert.equal(storyOf(h).sharedBody, "", "only while Mira is in the story scene");
     assert.deepEqual(Object.keys(h.getState().personas[ME].scenes), [], "no scene is made for the text");
     // Off, and at level 0.
@@ -2458,8 +2491,10 @@ test("40. The places decide between apart and in person", async () => {
     await h.sendHook(vibeOff("char_mira"));
     // The player wears it: only who is in the same room sees it.
     await h.sendHook(vibe(ME));
-    assert.match(bodyOf(h, DM), /^\[ Intimate state: Alex \(in person\) \][\s\S]*Stimulus: remote egg/);
-    assert.match(staticOf(h, DM), /never override consent/, "the agency rule goes in without a profile");
+    assert.match(bodyOf(h, DM), /^### Alex \(in person\)[\s\S]*Stimulus: remote egg[\s\S]*others only notice outward signs/);
+    assert.doesNotMatch(bodyOf(h, DM), /Urge:/, "player dynamic block omits internal urge");
+    assert.equal(h.host.contextSlots.chat_dynamic.header, "## Intimate Scene State");
+    assert.match(staticOf(h, DM), /Physical arousal colors reactions only\. Characters stay themselves/, "the agency rule goes in without a profile");
     assert.equal(bodyOf(h, threadIdFor(ME, "char_nyx", false)), "", "another room");
     assert.equal(bodyOf(h, "grp_adults"), "", "a text group");
     assert.match(sectionOf(h, ME), /Alex \(story scene\)[\s\S]*Stimulus: remote egg/);
@@ -3157,13 +3192,13 @@ test("60. pulse_checkin registration and <<<PULSE_DATA>>> round-trip for Phase 4
     assert.ok(h.host.registeredInstructions?.instructions?.pulse_checkin, "pulse_checkin instruction must be registered");
     await h.openApp();
     await h.clickButton(h.host.lastRender?.root, "Settings");
-    await h.clickButton(h.host.lastRender?.root, /Save <<<PULSE_DATA>>>/);
+    await h.clickButton(h.host.lastRender?.root, "Save to Lorebook");
     const h2 = createPulseHarness({ loreEntries: h.host.loreEntries });
     try {
       await h2.boot();
       await h2.openApp();
       await h2.clickButton(h2.host.lastRender?.root, "Settings");
-      await h2.clickButton(h2.host.lastRender?.root, /Load <<<PULSE_DATA>>>/);
+      await h2.clickButton(h2.host.lastRender?.root, "Load from Lorebook");
       const s2 = h2.getState().settings;
       assert.equal(s2.visualTags, false, "visual_tags should round-trip through <<<PULSE_DATA>>>");
       assert.equal(s2.backgroundCheckIns, true, "background_check_ins should round-trip through <<<PULSE_DATA>>>");
@@ -3198,16 +3233,16 @@ test("61. A voice call is apart, with cues for the words and not for typing", as
     await h.sendHook(turn("call", { callId: "k1" }));
     assert.equal(scene().mode, "call");
     assert.ok(["banter", "flirting", "suggestive", "explicit_tease", "mutual_play", "wind_down"].includes(scene().stage), scene().stage);
-    assert.match(bodyOf(h, DM), /Intimate state: Mira \(voice call, apart\)/);
-    assert.doesNotMatch(bodyOf(h, DM), /typing|Sexting:|Position:|Displaced:/);
-    assert.doesNotMatch(staticOf(h, DM), /sexting:/);
-    assert.match(staticOf(h, DM), /voice: /);
+    assert.match(bodyOf(h, DM), /### Mira \(voice call, apart\)/);
+    assert.doesNotMatch(bodyOf(h, DM), /typing|Sexting:|Position:|Displaced:|Clothing:/);
+    assert.doesNotMatch(staticOf(h, DM), /Over text,/);
+    assert.match(staticOf(h, DM), /vocal and expressive|mostly quiet and restrained|talkative and verbal|blunt and direct/);
     // The host sends this one too when the scene card changes. Both must agree.
     await h.sendHook({ type: "naiphone:scene:switched", characterId: "char_mira", threadId: DM, inPerson: false, personaId: ME });
     assert.equal(scene().mode, "call");
     await h.sendHook(change("text", "ended"));
     assert.equal(scene().mode, "sexting");
-    assert.match(bodyOf(h, DM), /sexting, apart/);
+    assert.match(bodyOf(h, DM), /texting, apart/);
   } finally { h.dispose(); }
 });
 
@@ -3223,8 +3258,914 @@ test("62. The cues of a call, and a running toy of the player", async () => {
     await h.sendHook(vibe(ME));
     const b = bodyOf(h, DM);
     assert.match(b, /On the call: touching self secretly \(uneven breath, short answers\); keeps the voice low, afraid that someone hears; voice unsteady, loses the thread\./);
-    assert.doesNotMatch(b, /on the bed|bite on the neck|Intimate state: Alex|Device:/);
+    assert.doesNotMatch(b, /on the bed|bite on the neck|### Alex|Device:/);
   } finally { h.dispose(); }
+});
+
+test("63. UI/UX fixes: speed slider, Body conflicts, Quick Modal group switch, Links, anatomy, confirmations, marks, and nav bar", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: { char_mira: { overrides: { anatomy: "slim waist, faint freckles" } } },
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "cascade", staminaPref: "normal", traits: ["orgasm_lock", "quick_peak"], fantasyNote: "" },
+        physiology: {
+          char_mira: { arousal: 60, composure: 50, sensitivity: 45, stamina: 80, excitation: 55, focusBrake: 10, riskBrake: 0, brakeReasons: [], justSurged: false, totalClimaxCount: 0, overstimulated: false, refractoryUntilTs: null, afterglowUntilTs: null, marks: [{ id: "mk_aft", text: "flushed and damp", kind: "aftermath", expiresAtTs: 1120, clearsOnBathe: true }], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], lastUpdatedTs: 1000 }
+        },
+        links: [
+          { linkId: "lnk_m_n", source: "player", fromId: "char_mira", toId: "char_nyx", direction: "one_way", transfer: "mirror", strength: 1.0, feel: "phantom_touch", scope: "full_body", climaxMode: "can_climax", anatomyMap: "vague", bleed: "physical_only", polarity: "normal", resonance: false, activeWhen: "always", delay: "instant", knowsSource: true, note: "", expiresAt: null, updatedAt: 1000 }
+        ],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {
+          [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "explicit_tease", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 60, counted: false } } }
+        }
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    await h.openApp();
+
+    // 1. Sticky nav bar & status bar
+    assert.equal(h.host.lastRender.statusBar.showLastChat, true);
+    assert.equal(h.host.lastRender.statusBar.showSettings, false);
+    assert.equal(h.host.lastRender.root.content.length, 2, "root should have sticky nav + scroll container");
+    assert.equal(h.host.lastRender.root.content[1].style.overflowY, "auto");
+
+    // 2. Anatomy note appears in static context and round-trips through <<<PULSE_DATA>>>
+    assert.match(staticOf(h, DM), /Anatomy: slim waist, faint freckles/);
+
+    // 3. Marks edit preserves existing aftermath kind and clearsOnBathe (open Continuity & marks first)
+    await h.clickButton(h.host.lastRender.root, /Continuity & marks/);
+    const marksInp = findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira");
+    assert.ok(marksInp, "marks input should exist");
+    assert.equal(marksInp.immediate, undefined, "text inputs should not fire immediate IPC by default");
+    await h.sendUiEvent({ actionId: "noop", eventKind: "click", drafts: { marks_char_mira: "flushed and damp, light bite mark" } });
+    const afterMarks = h.getState().personas.__PROTAGONIST__.physiology.char_mira.marks;
+    assert.equal(afterMarks.length, 2);
+    assert.equal(afterMarks[0].kind, "aftermath");
+    assert.equal(afterMarks[0].clearsOnBathe, true);
+    assert.equal(afterMarks[1].kind, "mark");
+
+    // 4. Two-tap confirmation on Clear scene
+    await h.clickButton(h.host.lastRender.root, "Clear scene");
+    assert.ok(h.getState().personas.__PROTAGONIST__.scenes[DM], "first tap must not delete scene");
+    await h.clickButton(h.host.lastRender.root, /Tap again: delete scene/);
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM], undefined, "second tap should delete scene");
+
+    // 5. Body screen displays conflict warnings and Traits (2/6) inside Fantasy / Unrealistic
+    await h.clickButton(h.host.lastRender.root, "Body");
+    await h.clickButton(h.host.lastRender.root, /Fantasy \/ Unrealistic/);
+    const bodyText = collectText(h.host.lastRender.root).join("\n");
+    assert.match(bodyText, /orgasm_lock overrides quick_peak/);
+    assert.match(bodyText, /orgasm_lock overrides refractory=cascade/);
+    assert.match(bodyText, /Traits \(2\/6\)/);
+
+    // 6. Settings speed slider sends app:update-parts
+    await h.clickButton(h.host.lastRender.root, "Settings");
+    const speedSlider = findNode(h.host.lastRender.root, n => n.fieldKey === "pulse_speed");
+    assert.ok(speedSlider, "speed slider should exist");
+    await h.sendUiEvent({ actionId: speedSlider.changeActionId, eventKind: "change", value: 1.5, drafts: {} });
+    const upd = h.host.partUpdates.find(u => Array.isArray(u.parts) && u.parts.some(p => p.id === "pulse_speed_label"));
+    assert.ok(upd, "speed slider must update label via app:update-parts");
+    assert.match(upd.parts[0].text, /1\.5x/);
+
+    // 7. Save/Load round-trips anatomy note
+    await h.clickButton(h.host.lastRender.root, "Save to Lorebook");
+    const saved = h.host.loreEntries.find(e => String(e.text || "").includes("<<<PULSE_DATA>>>"));
+    assert.match(saved.text, /anatomy: slim waist, faint freckles/);
+
+    // 8. Links tab allows NPC-to-NPC link creation and full options
+    await h.clickButton(h.host.lastRender.root, "Links");
+    const linksText = collectText(h.host.lastRender.root).join("\n");
+    assert.match(linksText, /More link options/);
+    assert.match(linksText, /From/);
+    assert.match(linksText, /To/);
+
+    // 9. Quick Modal in group chat switches partners, shows 4 meters, 8 nudges, and propagates links on Log climax
+    await h.sendCommand("chat_status_bar", {
+      contactId: "grp_test",
+      threadId: "grp_test",
+      isGroup: true,
+      memberIds: ["char_mira", "char_nyx", "__PROTAGONIST__"]
+    });
+    const qmRoot = { kind: "column", content: h.host.modals.pulse_quick.content };
+    const qmText = collectText(qmRoot).join(" | ");
+    assert.match(qmText, /Sensitivity/);
+    assert.match(qmText, /Stamina/);
+    assert.match(qmText, /Touch self/);
+    assert.match(qmText, /Afterglow/);
+    await h.clickButton(qmRoot, "Nyx", "pulse_quick");
+    const qmRoot2 = { kind: "column", content: h.host.modals.pulse_quick.content };
+    assert.match(collectText(qmRoot2).join(" | "), /Nyx/);
+    await h.clickButton(qmRoot2, "Mira", "pulse_quick");
+    const qmRoot3 = { kind: "column", content: h.host.modals.pulse_quick.content };
+    await h.clickButton(qmRoot3, "Log climax", "pulse_quick");
+    assert.ok(!(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.excitation > 0), "the first tap only asks to confirm");
+    const qmRoot4 = { kind: "column", content: h.host.modals.pulse_quick.content };
+    await h.clickButton(qmRoot4, "Tap again: log climax", "pulse_quick");
+    assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.excitation > 0, "Quick Modal Log climax should propagate link to Nyx");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("64. Trait conflict warning flags next to checkboxes without disabling them", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "cascade", staminaPref: "normal", traits: ["orgasm_lock", "quick_peak", "energy_drain", "numbed"], fantasyNote: "" },
+        physiology: {},
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    await h.openApp();
+    await h.clickButton(h.host.lastRender?.root, "Body");
+    await h.clickButton(h.host.lastRender?.root, /Fantasy \/ Unrealistic/);
+    const root = h.host.lastRender?.root;
+
+    const getChk = (id) => findNode(root, n => n.kind === "checkboxInput" && n.fieldKey === `ptr_${id}`);
+    const orgasmLock = getChk("orgasm_lock");
+    const quickPeak = getChk("quick_peak");
+    const hardToPeak = getChk("hard_to_peak");
+    const energyDrain = getChk("energy_drain");
+    const postPeakCollapse = getChk("post_peak_collapse");
+    const hypersensitive = getChk("hypersensitive");
+    const edgeAddict = getChk("edge_addict");
+
+    assert.ok(orgasmLock && !orgasmLock.disabled);
+    assert.match(orgasmLock.label, /⚠️.*conflicts with.*Quick peak.*Refractory: cascade/);
+    assert.match(quickPeak.label, /⚠️.*conflicts with.*Orgasm lock/);
+    assert.ok(hardToPeak && !hardToPeak.disabled);
+    assert.match(hardToPeak.label, /⚠️.*conflicts with.*Orgasm lock/);
+    assert.ok(energyDrain && !energyDrain.disabled);
+    assert.match(energyDrain.label, /⚠️.*conflicts with.*Orgasm lock/);
+    assert.ok(postPeakCollapse && !postPeakCollapse.disabled);
+    assert.match(postPeakCollapse.label, /⚠️.*conflicts with.*Orgasm lock.*Energy drain/);
+    assert.ok(hypersensitive && !hypersensitive.disabled);
+    assert.match(hypersensitive.label, /⚠️.*conflicts with.*Numbed/);
+    assert.ok(edgeAddict && !edgeAddict.disabled);
+    assert.match(edgeAddict.label, /⚠️.*conflicts with.*Numbed/);
+
+    // Check top-level conflict banners include previously unflagged engine contradictions
+    const banners = collectText(root).join("\n");
+    assert.match(banners, /orgasm_lock blocks energy_drain/);
+    assert.match(banners, /numbed blocks quick_peak/);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("65. 1.3.2 UI: Links tab from a scene, name pickers, typed link text, and a Quick modal tap without host calls", async () => {
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {},
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {},
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    const tid = ["__PROTAGONIST__", "char_nyx"].sort().join("_");
+    await h.openApp("deep_link", { threadId: tid, contactId: "char_nyx", isGroup: false, memberIds: ["char_nyx", "__PROTAGONIST__"] });
+    await h.clickButton(h.host.lastRender?.root, "Scene");
+    await h.clickButton(h.host.lastRender?.root, "Start");
+    await h.clickButton(h.host.lastRender?.root, "Links");
+    let text = collectText(h.host.lastRender?.root).join(" | ");
+    assert.match(text, /CREATE SHARED LINK/, "Links in a scene opens the Links tab");
+    assert.ok(!h.host.modals.pulse_links, "no links modal");
+    const toBtn = findButton(h.host.lastRender?.root, /▾/);
+    assert.ok(toBtn, "From and To are one button each");
+    const nameButtons = (root) => {
+      const out = [];
+      const walk = (n) => { if (!n) return; if (n.kind === "button") out.push(n.text); (n.content || []).forEach(walk); };
+      walk(root);
+      return out;
+    };
+    assert.equal(nameButtons(h.host.lastRender?.root).filter(t => t === "Mira").length, 0, "the name list is closed");
+    await h.clickButton(h.host.lastRender?.root, /▾/);
+    assert.equal(nameButtons(h.host.lastRender?.root).filter(t => t === "Mira").length, 1, "one name list opens");
+    await h.clickButton(h.host.lastRender?.root, "Mira");
+    await h.clickButton(h.host.lastRender?.root, /^\+ Link/);
+    const lnk = h.getState().personas.__PROTAGONIST__.links[0];
+    assert.ok(lnk, "the link exists");
+    text = collectText(h.host.lastRender?.root).join(" | ");
+    assert.match(text, /[→↔]/);
+    assert.doesNotMatch(text, /<->|->/);
+
+    // A typed note applies on any tap, without its Save button (open More link options first)
+    await h.clickButton(h.host.lastRender?.root, /More link options/);
+    await h.sendUiEvent({ actionId: "noop", eventKind: "click", drafts: { [`lnote_${lnk.linkId}`]: "twin rings" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.links[0].note, "twin rings");
+
+    // The Quick modal asks the host for contacts once, not at each tap
+    await h.sendCommand("chat_status_bar", { contactId: "char_nyx", threadId: tid, isGroup: false, memberIds: ["char_nyx", "__PROTAGONIST__"] });
+    const before = h.host.rpcCounts.getContacts || 0;
+    const qm = { kind: "column", content: h.host.modals.pulse_quick.content };
+    await h.clickButton(qm, "Hold back", "pulse_quick");
+    assert.equal(h.host.rpcCounts.getContacts || 0, before, "a tap in the Quick modal makes no host call");
+  } finally {
+    h.dispose();
+  }
+});
+
+test("66. 1.4.0 UI: handoff, manual nudge, confirm reset, presets, hints toggle, recentLog, and modals", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {
+      char_mira: { overrides: { traits: ["quick_peak"] }, learned: [], sourceHash: "" }
+    },
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_mira: { arousal: 40, excitation: 40, composure: 80, sensitivity: 100, stamina: 90, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] },
+          __PROTAGONIST__: { arousal: 25, excitation: 25, composure: 90, sensitivity: 100, stamina: 95, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] }
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {
+          [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "warm", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 40, counted: false } } }
+        }
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+    await h.openApp();
+
+    // 1. No unset-bodyWords redirect on open; lands on Scene
+    const openText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(openText, /Scene 1/, "nav bar shows compact Scene count");
+    assert.match(openText, /You \(/, "persona live strip shown on active Scene");
+
+    // 2. Nav buttons keep nowrap style
+    const sceneNav = findButton(h.host.lastRender.root, /Scene 1/);
+    assert.equal(sceneNav.style.whiteSpace, "nowrap");
+
+    // 3. Manual +15 / -15 Arousal & Poise buttons update meters and log recentLog
+    const arousalPlus = findNode(h.host.lastRender.root, n => n.kind === "button" && n.text === "+15" && String(n.actionId || "").includes("arousal"));
+    assert.ok(arousalPlus || findButton(h.host.lastRender.root, "+15"), "manual +15 button exists");
+    await h.clickButton(h.host.lastRender.root, "+15");
+    const phyAfter = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+    assert.equal(phyAfter.arousal, 55, "manual +15 increases arousal by 15");
+    assert.ok((phyAfter.recentLog || []).some(e => /Manual:/.test(e.text)), "manual adjustment logged in recentLog");
+
+    // 4. Plain trait phrase in static block (no raw trait id)
+    assert.match(staticOf(h, DM), /reaches climax quickly once close/i);
+    assert.doesNotMatch(staticOf(h, DM), /quick_peak/);
+
+    // 5. Confirm state auto-resets when clicking a different button
+    await h.clickButton(h.host.lastRender.root, "Cool down");
+    assert.ok(findButton(h.host.lastRender.root, /Tap again: reset meters/), "first tap arms Cool down confirm");
+    await h.clickButton(h.host.lastRender.root, "Log climax");
+    assert.ok(findButton(h.host.lastRender.root, /Tap again: log climax/), "tapping Log climax resets Cool down and arms Log climax");
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].active, true, "Cool down was not executed");
+
+    // 6. Toggle section stays open across redraws; Hints toggle works
+    await h.clickButton(h.host.lastRender.root, /Continuity & marks/);
+    assert.ok(findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira"));
+    await h.clickButton(h.host.lastRender.root, "Preview context");
+    assert.ok(findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira"), "Continuity & marks remains open after redraw");
+
+    // 7. Quick modal uses dark bg wrapper and medium size
+    await h.sendCommand("chat_status_bar", { contactId: "char_mira", threadId: DM, isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"] });
+    const qmModal = h.host.modals.pulse_quick;
+    assert.equal(qmModal.size, "medium", "Quick modal uses medium size");
+    assert.ok(qmModal.content && qmModal.content.length > 0 && qmModal.content[0].style?.background, "Quick modal wraps content in dark background column");
+    const qmRoot = { kind: "column", content: qmModal.content };
+    await h.clickButton(qmRoot, "Hold back", "pulse_quick");
+    const qmText2 = collectText({ kind: "column", content: h.host.modals.pulse_quick.content }).join(" | ");
+    assert.match(qmText2, /Queued beat:/);
+    assert.match(qmText2, /Clear/);
+    await h.clickButton({ kind: "column", content: h.host.modals.pulse_quick.content }, "Clear", "pulse_quick");
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].nudge, "");
+
+    // 8. Links presets and hints toggle
+    await h.clickButton(h.host.lastRender.root, "Links");
+    const linksText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(linksText, /Shared touch/);
+    assert.match(linksText, /Delayed echo/);
+    assert.match(linksText, /Tease lock/);
+    assert.match(linksText, /Hints: On/);
+    await h.clickButton(h.host.lastRender.root, /Hints: On/);
+    assert.match(collectText(h.host.lastRender.root).join(" | "), /Hints: Off/);
+  } finally {
+    h.dispose();
+  }
+});
+
+test("67. 1.4.0 UI: calm handoff, muted modal, group stop, submit/nudge, story empty state, links, log, and non-adult count", async () => {
+  const findNode = (node, pred) => {
+    if (!node || typeof node !== "object") return null;
+    if (pred(node)) return node;
+    for (const c of node.content || []) {
+      const hit = findNode(c, pred);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const findAllButtons = (node, pred, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (node.kind === "button" && pred(node)) out.push(node);
+    for (const c of node.content || []) findAllButtons(c, pred, out);
+    return out;
+  };
+  const seed = {
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {
+      char_mira: { overrides: { traits: ["heat_cycle"] }, learned: [], sourceHash: "" }
+    },
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_mira: { arousal: 50, excitation: 50, composure: 80, sensitivity: 100, stamina: 90, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] },
+          char_nyx: { arousal: 55, excitation: 55, composure: 75, sensitivity: 100, stamina: 90, afterglow: 0, afterglowEndsAt: 0, peakCount: 0, totalClimaxCount: 0, lastPeakAt: 0, lastDecayTs: 1000, refractoryUntil: 0, marks: [], recentLog: [] }
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {}
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  };
+
+  const h = createPulseHarness({ initialState: seed });
+  try {
+    await h.boot();
+
+    // 1. Calm-chat handoff with unset bodyWords -> Start tracking -> Cool down returns to idle Scene & shows non-adult count
+    await h.openApp("deep_link", { threadId: DM, contactId: "char_mira", isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"] });
+    const handoffText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(handoffText, /Start tracking this chat/, "calm handoff card is shown");
+    await h.clickButton(h.host.lastRender.root, "Start tracking this chat");
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].active, true, "Start tracking activates scene");
+
+    // 2. Manual -15 on heat_cycle contact clamps at 45 floor; Gas/Brake shows Recent changes log
+    await h.clickButton(h.host.lastRender.root, "-15");
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal, 45, "heat_cycle floor clamps manual -15 at 45");
+    await h.clickButton(h.host.lastRender.root, /Gas \d+ · Focus/);
+    assert.match(collectText(h.host.lastRender.root).join(" | "), /Recent changes/, "Recent changes log visible inside expanded Gas/Brake");
+
+    // 3. Continuity text input onSubmit saves value
+    await h.clickButton(h.host.lastRender.root, /Continuity & marks/);
+    const marksInp = findNode(h.host.lastRender.root, n => n.fieldKey === "marks_char_mira");
+    assert.ok(marksInp && marksInp.submitActionId, "marks input exposes submitActionId for Enter-to-save");
+    await h.sendUiEvent({ actionId: marksInp.submitActionId, eventKind: "submit", value: "red blush", drafts: { marks_char_mira: "red blush" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.marks[0]?.text, "red blush");
+
+    // 4. custom_nudge fieldKey rotation on Set and Scene Clear chip
+    const nudgeInp1 = findNode(h.host.lastRender.root, n => String(n.fieldKey || "").startsWith("custom_nudge_"));
+    assert.ok(nudgeInp1, "custom_nudge input has sequence fieldKey");
+    await h.sendUiEvent({ actionId: nudgeInp1.submitActionId, eventKind: "submit", value: "tease slowly", drafts: { [nudgeInp1.fieldKey]: "tease slowly" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].nudge, "tease slowly");
+    const nudgeInp2 = findNode(h.host.lastRender.root, n => String(n.fieldKey || "").startsWith("custom_nudge_"));
+    assert.notEqual(nudgeInp2.fieldKey, nudgeInp1.fieldKey, "custom_nudge fieldKey rotates after submit");
+    await h.clickButton(h.host.lastRender.root, /^Clear$/);
+    assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM].nudge, "", "Scene Clear chip clears queued beat");
+
+    // 5. Cool down clears _selectedSceneKey and returns to idle Scene screen with hidden non-adult count
+    await h.clickButton(h.host.lastRender.root, "Cool down");
+    await h.clickButton(h.host.lastRender.root, /Tap again: reset meters/);
+    const idleText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(idleText, /hidden \(age under 18 or unset\)/, "idle Scene shows hidden non-adult contact count");
+    assert.doesNotMatch(idleText, /Tap again: reset meters/, "ended scene is no longer stuck on screen");
+
+    // 6. Story scene empty-state guide and quick contact adder
+    await h.clickButton(h.host.lastRender.root, /Start Story scene/);
+    const storyText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(storyText, /No characters in this Story scene yet|add a contact|next story passage/i, "empty Story scene shows guide");
+    await h.clickButton(h.host.lastRender.root, /\+ Mira/);
+    const stStory = h.getState().personas.__PROTAGONIST__.scenes.story;
+    assert.ok(stStory && stStory.participantIds.includes("char_mira"), "quick contact adder adds Mira to Story scene");
+
+    // 7. Quick Modal muted view shows exactly one Unmute button and refreshes out of muted view
+    const mutedSeed = h.getState();
+    mutedSeed.personas.__PROTAGONIST__.mutedThreads = [DM];
+    const hMuted = createPulseHarness({ initialState: mutedSeed });
+    try {
+      await hMuted.boot();
+      await hMuted.sendCommand("chat_status_bar", { contactId: "char_mira", threadId: DM, isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"] });
+      const mutedModalRoot = { kind: "column", content: hMuted.host.modals.pulse_quick.content };
+      const unmuteBtns = findAllButtons(mutedModalRoot, b => /Unmute/i.test(b.text || ""));
+      assert.equal(unmuteBtns.length, 1, "muted Quick Modal shows exactly one Unmute button");
+      await hMuted.clickButton(mutedModalRoot, /Unmute/i, "pulse_quick");
+      assert.equal(hMuted.getState().personas.__PROTAGONIST__.mutedThreads.includes(DM), false, "clicking Unmute unmutes thread");
+      const unmutedModalText = collectText({ kind: "column", content: hMuted.host.modals.pulse_quick.content }).join(" | ");
+      assert.match(unmutedModalText, /Stop \/ Pull back/, "Quick Modal refreshes immediately out of muted view");
+    } finally {
+      hMuted.dispose();
+    }
+
+    // 8. Quick Modal group Stop / Pull back hits all adult members and emits toast
+    const toastsBefore = h.host.toasts.length;
+    await h.sendCommand("chat_status_bar", { contactId: "grp_adults", threadId: "grp_adults", isGroup: true, memberIds: ["char_mira", "char_nyx", "__PROTAGONIST__"] });
+    const grpRoot = { kind: "column", content: h.host.modals.pulse_quick.content };
+    const nyxBefore = h.getState().personas.__PROTAGONIST__.physiology.char_nyx.arousal;
+    await h.clickButton(grpRoot, "Stop / Pull back", "pulse_quick");
+    assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_nyx.arousal < nyxBefore, "group Stop / Pull back lowers Nyx's arousal too");
+    assert.ok(h.host.toasts.length > toastsBefore, "Quick Modal Stop / Pull back emits toast feedback");
+
+    // 9. Links: swap on same-character pick, overlapping-link warning, TTL display, and Pending Echoes
+    await h.clickButton(h.host.lastRender.root, "Links");
+    await h.clickButton(h.host.lastRender.root, /^\+ Link/);
+    const linksAfterAdd = h.getState().personas.__PROTAGONIST__.links;
+    assert.equal(linksAfterAdd.length, 1, "first link created");
+    const linksWarnText = collectText(h.host.lastRender.root).join(" | ");
+    assert.match(linksWarnText, /already|overlap/i, "overlapping-link warning banner shown after creating link");
+    const addBtnAgain = findButton(h.host.lastRender.root, /^\+ Link/);
+    assert.ok(addBtnAgain && !addBtnAgain.disabled, "+ Link remains enabled when warning is shown");
+
+    // Inject TTL and a pending delayed echo in a seeded harness and open Links
+    const linksSeed = h.getState();
+    linksSeed.personas.__PROTAGONIST__.links[0].expiresAt = 1000 + 25 * 60 * 1000;
+    linksSeed.personas.__PROTAGONIST__.pendingLinkEchoes = [{
+      echoId: "echo_1", linkId: linksSeed.personas.__PROTAGONIST__.links[0].linkId, fromId: "char_mira", toId: "char_nyx",
+      delta: 10, deliverAtTs: 1015, label: "phantom touch"
+    }];
+    const hLinks = createPulseHarness({ initialState: linksSeed });
+    try {
+      await hLinks.boot();
+      await hLinks.openApp();
+      await hLinks.clickButton(hLinks.host.lastRender.root, "Links");
+      const linksDetailText = collectText(hLinks.host.lastRender.root).join(" | ");
+      assert.match(linksDetailText, /Expires in/i, "link TTL displayed");
+      assert.match(linksDetailText, /Pending Echoes/i, "Pending Echoes section displayed");
+    } finally {
+      hLinks.dispose();
+    }
+  } finally {
+    h.dispose();
+  }
+});
+
+test("69. 1.4.1 Tier 1: refusals, negations, wind-down guards, reveals, and mundane neutral safety", async () => {
+  const sendDM = async (text, initialArousal = 40) => {
+    const h = createPulseHarness({
+      initialState: {
+        schemaVersion: 3, clockMode: "phone", lastClockTs: 1000,
+        settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+        profiles: {}, pairs: {},
+        personas: {
+          __PROTAGONIST__: {
+            mutedThreads: [],
+            body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { excitation: initialArousal, arousal: initialArousal, composure: 70, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, totalClimaxCount: 0, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [], pendingLinkEchoes: [], dismissedLoreLinks: [], scenes: {}
+          }
+        },
+        appliedStory: [], appliedChat: []
+      }
+    });
+    try {
+      await h.boot();
+      await h.sendHook(dm([{ msgId: "m1", senderId: "char_mira", text }]));
+      const phy = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+      return { arousal: phy.arousal, focusBrake: phy.focusBrake, riskBrake: phy.riskBrake, delta: phy.arousal - initialArousal };
+    } finally {
+      h.dispose();
+    }
+  };
+
+  // Direct refusals & negated actions never raise arousal and apply focus brake
+  for (const t of ["I don't want to kiss right now.", "Stop teasing me, I'm being serious.", "No, stop."]) {
+    const r = await sendDM(t, 40);
+    assert.ok(r.delta < 0, `Refusal should lower arousal: "${t}" got delta=${r.delta}`);
+    assert.ok(r.focusBrake >= 20, `Refusal should add focusBrake: "${t}" got focus=${r.focusBrake}`);
+  }
+
+  // Playful pull-back phrases raise arousal instead of dropping via wind-down
+  for (const t of ["I kiss you slowly, then pull back just enough to grin.", "I pull back your hair and kiss down your spine."]) {
+    const r = await sendDM(t, 40);
+    assert.ok(r.delta > 0, `Playful pull-back should raise arousal: "${t}" got delta=${r.delta}`);
+  }
+
+  // Undressing/reveal phrases raise arousal without tripping camera risk brake
+  const rJeans = await sendDM("I just slipped out of my jeans.", 20);
+  assert.ok(rJeans.delta > 0, `Undressing should raise arousal: got delta=${rJeans.delta}`);
+  const rCam = await sendDM("I tug my waistband down a couple inches for the camera.", 20);
+  assert.ok(rCam.delta > 0, `Photo tease mentioning camera should raise arousal: got delta=${rCam.delta}`);
+  assert.equal(rCam.riskBrake, 0, `Photo tease mentioning camera must not add riskBrake: got risk=${rCam.riskBrake}`);
+
+  // Mundane neutral chats produce zero arousal gain
+  for (const t of ["It's so hot outside today.", "That exam was really hard.", "I'm going to take a shower before dinner."]) {
+    const r = await sendDM(t, 0);
+    assert.equal(r.arousal, 0, `Mundane chat must not raise arousal: "${t}" got arousal=${r.arousal}`);
+  }
+});
+
+test("68. Trait fixes: modifier traits, pheromone_aura, hypersensitive, touch_starved, remote_sensitive, voice_trigger, fabric_sensitive, dynamic cues, heat_cycle/no_pleasure gating", async () => {
+  // 1. Modifier traitsAdd / traitsSuppress reflected in chat_static; conflicting traits still both emitted
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=no_pleasure,heat_cycle" }
+      ],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 45, excitation: 50, composure: 65, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {
+              [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "banter", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 45, counted: false } } }
+            }
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      const sBefore = staticOf(h, DM);
+      assert.match(sBefore, /feels zero physical pleasure or arousal/);
+      assert.match(sBefore, /constantly warm, restless, and on edge/);
+      await h.sendHook({ type: "naiphone:intimacy:setModifier", source: "remote", personaId: ME, characterId: "char_mira", modifierId: "mod_t", traitsAdd: ["voice_trigger"], traitsSuppress: ["heat_cycle"] });
+      const sAfter = staticOf(h, DM);
+      assert.match(sAfter, /turn-on words spike arousal and slip poise/);
+      assert.doesNotMatch(sAfter, /constantly warm, restless, and on edge/);
+      assert.match(sAfter, /feels zero physical pleasure or arousal/);
+      assert.match(bodyOf(h, DM), /feeling no physical pleasure/);
+    } finally { h.dispose(); }
+  }
+
+  // 2. pheromone_aura: in-person heated turn boosts other co-located adults (+10 exc, -10 focusBrake), not self;
+  //    mundane turn and apart (sexting) do NOT trigger it; undo reverts it.
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=pheromone_aura" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "" }
+      ],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 30, excitation: 20, composure: 65, sensitivity: 20, stamina: 100, focusBrake: 30, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 },
+              char_nyx: { arousal: 10, excitation: 10, composure: 65, sensitivity: 20, stamina: 100, focusBrake: 30, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {}
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      // Mundane in-person turn: does NOT trigger aura
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story", text: "Mira and Nyx discuss groceries quietly.",
+        contactIds: ["char_mira", "char_nyx"], inPerson: true, personaId: ME
+      });
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.excitation, 10);
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.focusBrake, 30);
+
+      // Sexting (apart) heated turn: does NOT trigger aura on Mira or persona
+      await h.sendHook(dm([{ msgId: "sa1", senderId: "char_mira", text: "I'm teasing you, biting my lip." }]));
+      const miraAfterApart = h.getState().personas[ME].physiology.char_mira;
+      assert.equal(miraAfterApart.focusBrake, 30, "apart mode must not trigger pheromone_aura");
+
+      // Heated in-person story turn: Nyx gets +10 exc and -10 focusBrake, Mira does NOT get self-aura focus reduction
+      const nyxBefore = JSON.parse(JSON.stringify(h.getState().personas[ME].physiology.char_nyx));
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story", text: "Mira presses close and kisses Nyx softly.",
+        contactIds: ["char_mira", "char_nyx"], inPerson: true, personaId: ME
+      });
+      const miraAfterInPerson = h.getState().personas[ME].physiology.char_mira;
+      const nyxAfterInPerson = h.getState().personas[ME].physiology.char_nyx;
+      assert.ok(nyxAfterInPerson.excitation >= nyxBefore.excitation + 10, `expected Nyx excitation boost from aura, got ${nyxAfterInPerson.excitation} vs ${nyxBefore.excitation}`);
+      assert.equal(nyxAfterInPerson.focusBrake, nyxBefore.focusBrake - 10, "expected Nyx focusBrake -10 from aura");
+      assert.equal(miraAfterInPerson.focusBrake, 30, "pheromone_aura must not boost self");
+      assert.match(storyOf(h)?.body || "", /radiating alluring warmth/);
+
+      // Undo reverts aura deltas cleanly
+      h.undoHistoryPop();
+      await h.openApp("launch");
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.focusBrake, nyxBefore.focusBrake, "undo must revert pheromone_aura focusBrake");
+      assert.equal(h.getState().personas[ME].physiology.char_nyx.excitation, nyxBefore.excitation, "undo must revert pheromone_aura excitation");
+    } finally { h.dispose(); }
+  }
+
+  // 3. hypersensitive: overstimulates on light stimulation in refractory AND in afterglow
+  {
+    const hyperLore = [{ id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=hypersensitive pulse:refractory=normal" }];
+    const h = await started({ loreEntries: hyperLore });
+    try {
+      await h.sendHook(dm([{ msgId: "h0", senderId: "char_mira", text: "I'm teasing you, biting my lip." }]));
+      const st = h.getState();
+      h.dispose();
+      Object.assign(st.personas[ME].physiology.char_mira, { refractoryUntilTs: 1030, overstimulated: false, focusBrake: 0, brakeReasons: [] });
+      st.clockMode = "phone";
+      st.lastClockTs = 1000;
+      const h2 = createPulseHarness({ loreEntries: hyperLore, initialState: st, initialHistoryHashes: h.getHistoryHashes() });
+      try {
+        await h2.boot();
+        await h2.sendHook(tick(2, 1000, 0));
+        await h2.sendHook(applyEvent("excitation_delta", { delta: 5 }));
+        assert.equal(h2.getState().personas[ME].physiology.char_mira.overstimulated, true, "hypersensitive must overstimulate on light refractory hit");
+
+        // Afterglow (outside refractory) with rawExc >= 10
+        const st2 = h2.getState();
+        Object.assign(st2.personas[ME].physiology.char_mira, { refractoryUntilTs: null, afterglowUntilTs: 1030, overstimulated: false, focusBrake: 0, brakeReasons: [] });
+        st2.clockMode = "phone";
+        st2.lastClockTs = 1000;
+        const h3 = createPulseHarness({ loreEntries: hyperLore, initialState: st2, initialHistoryHashes: h2.getHistoryHashes() });
+        try {
+          await h3.boot();
+          await h3.sendHook(tick(3, 1000, 0));
+          await h3.sendHook(applyEvent("excitation_delta", { delta: 10 }));
+          assert.equal(h3.getState().personas[ME].physiology.char_mira.overstimulated, true, "hypersensitive must overstimulate in afterglow");
+        } finally { h3.dispose(); }
+      } finally { h2.dispose(); }
+    } catch (e) { throw e; }
+  }
+
+  // 4. touch_starved: light touch lands at 30 excitation (above old 20 clamp)
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=touch_starved" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "" }
+      ]
+    });
+    try {
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story",
+        text: "Alex caresses Mira's shoulder softly.",
+        contactIds: ["char_mira"], inPerson: true, personaId: ME
+      });
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story",
+        text: "Alex caresses Nyx's shoulder softly.",
+        contactIds: ["char_nyx"], inPerson: true, personaId: ME
+      });
+      const miraExc = h.getState().personas[ME].physiology.char_mira.excitation;
+      const nyxExc = h.getState().personas[ME].physiology.char_nyx.excitation;
+      assert.equal(miraExc, 30, `touch_starved light touch must reach 30, got ${miraExc}`);
+      assert.equal(nyxExc, 10, `baseline light touch should be 10, got ${nyxExc}`);
+    } finally { h.dispose(); }
+  }
+
+  // 5. remote_sensitive: sexting explicit turn above 20 cap AND stimulus tick 1.25x
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=remote_sensitive" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "" }
+      ]
+    });
+    try {
+      await h.sendHook(dm([{ msgId: "rs1", senderId: "char_mira", text: "I'm wet, moaning, stroking myself, biting my lip." }]));
+      const miraExc = h.getState().personas[ME].physiology.char_mira.excitation;
+      assert.ok(miraExc > 20, `remote_sensitive apart explicit turn must exceed 20 cap, got ${miraExc}`);
+
+      // Compare 10-minute stimulus tick
+      await h.sendHook({ type: "naiphone:intimacy:setStimulus", source: "vibes", personaId: ME, characterId: "char_mira", stimulusId: "s1", intensity: 100, pattern: "steady" });
+      await h.sendHook({ type: "naiphone:intimacy:setStimulus", source: "vibes", personaId: ME, characterId: "char_nyx", stimulusId: "s2", intensity: 100, pattern: "steady" });
+      const beforeM = h.getState().personas[ME].physiology.char_mira.excitation;
+      const beforeN = h.getState().personas[ME].physiology.char_nyx.excitation;
+      await h.sendHook(tick(2, 1010, 10));
+      const gainM = h.getState().personas[ME].physiology.char_mira.excitation - beforeM;
+      const gainN = h.getState().personas[ME].physiology.char_nyx.excitation - beforeN;
+      assert.ok(gainM > gainN, `remote_sensitive stimulus tick must exceed control (${gainM} vs ${gainN})`);
+    } finally { h.dispose(); }
+  }
+
+  // 6. voice_trigger: matching turnOns word applies extra -15 composure drop
+  {
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=voice_trigger pulse:turn_ons=praise" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "## pulse:turn_ons=praise" }
+      ]
+    });
+    try {
+      await h.sendHook({
+        type: "naiphone:narrative:passage", source: "story", text: "Alex gives Mira and Nyx sweet praise.",
+        contactIds: ["char_mira", "char_nyx"], inPerson: true, personaId: ME
+      });
+      const miraComp = h.getState().personas[ME].physiology.char_mira.composure;
+      const nyxComp = h.getState().personas[ME].physiology.char_nyx.composure;
+      assert.ok(miraComp <= nyxComp - 15, `voice_trigger must drop composure by at least 15 extra (${miraComp} vs ${nyxComp})`);
+      assert.match(storyOf(h)?.body || "", /turn-on words spike arousal and slip poise/);
+    } finally { h.dispose(); }
+  }
+
+  // 7. fabric_sensitive: tight/lacy Dressr outfit adds +4/h excitation trickle on clock tick without raising arousal
+  {
+    const h = await started({
+      loreEntries: [{ id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=fabric_sensitive" }]
+    });
+    try {
+      await h.sendHook(applyEvent("excitation_delta", { delta: 0 }));
+      await h.sendHook({
+        type: "naiphone:outfit:coverageUpdated",
+        characterId: "char_mira",
+        diff: { isBaseline: true, newlyExposed: [] },
+        snapshot: { v5Tags: "tight lace lingerie", flags: {} }
+      });
+      await h.sendHook(tick(2, 1060, 60));
+      const phy = h.getState().personas[ME].physiology.char_mira;
+      assert.equal(phy.excitation, 4, `fabric_sensitive tight/lacy 1h trickle must be 4, got ${phy.excitation}`);
+      assert.equal(phy.arousal, 0, "fabric_sensitive passive trickle must not wake arousal");
+    } finally { h.dispose(); }
+  }
+
+  // 8. Dynamic-block cues: mind_fog (sexting & call), orgasm_lock at edge, visible_tell
+  {
+    const DM_CALL = threadIdFor(ME, "char_nyx", false);
+    const h = await started({
+      loreEntries: [
+        { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=mind_fog,orgasm_lock,visible_tell" },
+        { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "## pulse:traits=mind_fog" }
+      ],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 90, excitation: 80, composure: 60, sensitivity: 50, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 },
+              char_nyx: { arousal: 70, excitation: 65, composure: 60, sensitivity: 40, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {
+              [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "edge", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 90, counted: false } } },
+              [DM_CALL]: { contactId: "char_nyx", isGroup: false, participantIds: ["char_nyx"], mode: "call", stage: "escalation", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_nyx: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 70, counted: false } } }
+            }
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      const mDyn = bodyOf(h, DM);
+      assert.match(mDyn, /locked right on the edge and unable to climax/);
+      assert.match(mDyn, /hazy and dazed/);
+      assert.match(mDyn, /short, scattered texts/);
+      assert.match(mDyn, /showing clear physical signs despite composure/);
+
+      const nDyn = bodyOf(h, DM_CALL);
+      assert.match(nDyn, /hazy and dazed/);
+      assert.match(nDyn, /short, trailing speech/);
+    } finally { h.dispose(); }
+  }
+
+  // 9. heat_cycle: active scene at resting floor 45 emits full context; ended scene at 45 drops out of full mode
+  {
+    const h = await started({
+      loreEntries: [{ id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=heat_cycle" }],
+      initialState: {
+        schemaVersion: 3,
+        clockMode: "phone",
+        lastClockTs: 1000,
+        profiles: {},
+        pairs: {},
+        personas: {
+          [ME]: {
+            mutedThreads: [],
+            body: { bodyWords: "", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { arousal: 45, excitation: 50, composure: 45, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [],
+            pendingLinkEchoes: [],
+            dismissedLoreLinks: [],
+            scenes: {
+              [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "banter", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 45, counted: false } } }
+            }
+          }
+        },
+        appliedStory: [],
+        appliedChat: []
+      }
+    });
+    try {
+      assert.match(staticOf(h, DM), /constantly warm, restless, and on edge/, "active heat_cycle scene at 45 emits full context");
+      await h.sendHook(tick(2, 1070, 70));
+      assert.equal(h.getState().personas[ME].scenes[DM].active, false, "idle timeout ends heat_cycle scene");
+      assert.equal(staticOf(h, DM), "", "ended heat_cycle scene at resting floor 45 drops out of full context");
+      assert.equal(bodyOf(h, DM), "", "ended heat_cycle scene at resting floor 45 drops out of dynamic context");
+    } finally { h.dispose(); }
+  }
 });
 
 // ============================================================================

@@ -1,13 +1,13 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.14`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.8`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.18`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.9`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
 ## Lifecycle
 
-1. NAIPhone broadcasts `host:ready` (including `extHooksVersion: "1.5"`) and `naiphone:core:ready` (advertising `capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"]`) at start-up. An app that starts later broadcasts `host:discover` and gets both answers back. Since 9.1.11, NAIPhone also broadcasts both after the player deletes a contact, so an app must read `getContacts` again when they arrive.
-2. The app sends `app:register` with its manifest. The host answers `app:registered`. The icon now shows on the home screen.
+1. NAIPhone broadcasts `host:ready` (including `extHooksVersion: "1.9"`) and `naiphone:core:ready` (advertising `capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch"]`) at start-up. An app that starts later broadcasts `host:discover` and gets both answers back. Since 9.1.11, NAIPhone also broadcasts both after the player deletes a contact, so an app must read `getContacts` again when they arrive.
+2. The app sends `app:register` with its `manifest` (and optional `bus: { subscribe, provides }`, since 1.18). The host answers `app:registered`. The icon now shows on the home screen.
 3. Tapping the icon sends `app:open` (reason `launch`, `rerender`, `back`, or `deep_link` with `params`). The app answers with `app:render`.
 4. Taps and typing in the app's UI come back as `app:event`.
 5. Leaving the app sends `app:leave` with `nextScreen` (empty when the player closed the phone). The status-bar gear sends `app:open-settings`, background ticks send `app:background-tick`, and other host commands send `app:command`.
@@ -25,12 +25,15 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `homePartId` | Part id of the icon (lets the bridge style it). |
 | `adultOnly` | Hidden unless adult content is on. |
 | `hasSettings`, `settingsSummary` | Adds a row under Settings › Apps. |
-| `hasBackgroundActivity`, `backgroundWeight` | Takes a share of NAIPhone's background activity rolls. |
+| `hasBackgroundActivity`, `backgroundWeight` | Takes a share of NAIPhone's ambient background ticks (`app:background-tick`) for state changes or movements. Unaffected by **Settings › Sounds and alerts › Background Activity**. |
+| `playerActivity` | Since 1.15. For direct actions toward the player only (for example, texting an invite or asking for toy play). Adds a row with an on/off toggle, a `25%`–`400%` rate control, and an individual character filter to **Settings › Sounds and alerts › Background Activity**. Accepts `true` or `{ enabled?, weight?, label?, filterTitle?, filterSubtitle?, defaultCharactersIncluded?, adultContactsOnly? }`. `enabled` defaults to `true`, `weight` defaults to `20` (`1`–`100`), `defaultCharactersIncluded` defaults to `true`, and `adultContactsOnly` defaults to `adultOnly === true`. |
 | `skipCachedLaunchRender` | Do not redraw the last screen while waiting for the app. |
 | `supportsHexHitNow` | The app handles the Hex screen's "hit now" itself. |
 | `handlesReplyRewrite` | Since 1.13. The app gets `naiphone:thread:replyRewrite` before a Redo or Swipe, and answers it. |
 | `handlesChannelChange` | Since 1.14. Before the first words of a voice call, NAIPhone waits for the app's answer to `naiphone:thread:channelChanged`. |
 | `version` | The app's own version, such as `"1.0.42"` (since 1.8). Settings › Debug info lists it. |
+
+Since API `1.18`, the `app:register` envelope also accepts an optional sibling `bus` object (`{ subscribe?, provides?, replace? }`) to register Bus Switch routes in the same handshake message. See [Bus Switch](#bus-switch-api-118-hooks-19).
 
 ## App to host
 
@@ -43,6 +46,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `app:set-context` | Add a block to story or chat context: `slot` (since 1.13, default `"default"`), `header`, `body`, `enabled`, `priority`, `target` (since 1.13: `"story" \| "chat" \| "both"`, default `"story"`), `chatPlacement` (since 1.13: `"system" \| "reply_note"`, default `"system"`), and `adultOnly` (since 1.13). Blocks store under `appId:slot`, so one app can keep a static system block and a dynamic tail block at the same time. Since 1.9, `sections: [{ characterId, body }]` (up to 200) and `sharedBody` scope story text to characters in the scene (the persona, characters whose lorebook keys or first name appear in the last 3000 characters of the story, or characters at the persona's place when Hook D is on). Since 1.13, `threadSections: [{ threadId, body }]` (up to 200) scopes chat text to specific threads. With `sections` or `threadSections`, `sharedBody` carries shared text and `body` acts as the fallback for older hosts. For `adultOnly` blocks, the host skips chat blocks when any thread member fails `isAdult`, and skips story blocks when any non-adult character appears in the last 3000 characters of the story, in the last 3000 characters of the phone history that goes into the same context, or at the persona's location. |
 | `app:set-chat-button` (since 1.13) | Put an optional button in the Messenger status bar beside Director and CoT: `appId`, `enabled`, `iconId?`, `emoji?`, `label?`, `active?`, `openMode?` (`"modal"` default or `"app"`), and `adultOnly?`. Tapping sends `app:command` (`command: "chat_status_bar"`, `params: { contactId, threadId, isGroup, memberIds }`) for `"modal"`, or `app:open` (`reason: "deep_link"`, `params: { contactId, threadId, isGroup, memberIds }`) for `"app"`. The host hides `adultOnly` buttons when adult content is off or any thread member fails `isAdult`. |
 | `app:set-character-visual-tags` (since 1.13) | Push live-scene image tags per character: `appId`, `adultOnly?`, and `tagsByCharacterId: { [characterId]: { tags, updatedAt } }` (up to 200 characters). The host adds these tags alongside character conditions only on live-scene surfaces (`messenger`, `camera`, and `streamr`, never pinned or historic shots, static portraits, or profile shots). For `adultOnly` tags, the host requires adult content on, an adult persona, and every in-frame character to pass `isAdult` before it adds tags. |
+| `app:set-player-activity` (since 1.15) | Sync an app's own player-directed activity settings back to NAIPhone: `{ appId, enabled?, rate?, contactFilter?, reason?: "user_action" \| "sync" }`. NAIPhone ignores `reason: "sync"` when the host already stores saved values for that app. |
 | `app:unregister` | Remove the app. Only the script that registered the app can send this. The host also removes the app's context slots, chat button, visual tags, outfit provider, outfits, location provider, and active stream. |
 | `rpc:request` | Call a host method (below). Answered by `rpc:response` with the same `requestId`, `ok`, and `result` or `error`. Since 9.1.11, when the host cannot send a result (for example because it is too large), a short answer with `ok: false` and an `error` comes instead. |
 | `rpc:progress` (from the host, since 1.10) | Sent for `budgetGenerate`, with the same `requestId` and a `stage`. `"queued"` comes first: the call waits in NAIPhone's line, behind the phone's own generations, other apps' calls and NovelAI's input allowance. `"started"` comes when the call leaves the line. Start your timeout at `"started"`, and allow a long wait (Dressr uses 15 minutes) after `"queued"`. A timeout that also counts the time in line gives up while NAIPhone still runs the call later, so that generation goes to waste. An older host sends no `rpc:progress`, so keep your normal timeout until one comes. |
@@ -51,13 +55,13 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 
 Screens and pop-ups are trees of plain objects: `{ kind, id?, style?, content? }` where `kind` is `column`, `row`, `box`, `collapsibleSection`, `text`, `image`, `button`, `textInput`, `multilineTextInput`, `numberInput`, `sliderInput` or `checkboxInput`. Buttons carry an `actionId`; inputs carry a `fieldKey` and optional `changeActionId` / `submitActionId`. Each `app:render` puts a text input back to its `initialValue`, so text that the player typed and did not save is lost. Set `keepTyped: true` on a `textInput` or `multilineTextInput` (since 1.12) to keep it: the typed text stays until you send a different `initialValue`, or `resetDrafts: true`. A host older than 1.12 ignores `keepTyped`. Typed values travel back with every event as `drafts`, keyed by `fieldKey`.
 
-## Cross-App Hooks (`extHooksVersion: "1.8"`)
+## Cross-App Hooks (`extHooksVersion: "1.9"`)
 
 NAIPhone exposes four additive cross-app hooks so external apps can share clothing state, world time, gallery images, and character locations with core apps and with each other. All hooks are optional; when no provider is registered, core apps behave identically to stock NAIPhone.
 
 ### Discovery & Provider Registration
 
-- **Core → Broadcast:** `naiphone:core:ready` `{ coreScriptId, hostVersion, extHooksVersion: "1.5", capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"] }`
+- **Core → Broadcast:** `naiphone:core:ready` `{ coreScriptId, hostVersion, extHooksVersion: "1.9", capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch"] }`
 - **Provider → Core:** `naiphone:provider:register` `{ scriptId?, providerId, capability: "outfit_provider" | "location_provider", priority?, apiVersion?, handlesItems?, perCharacter? }` (default `priority: 60`). A location provider that sends places for single characters can set `perCharacter: true` (since 9.1.6), so Core treats its `"*"` as the player's place from the start. An outfit provider that takes `removeItem` / `addItem` / `discardItem` commands (a closet app such as Dressr) sets `handlesItems: true`.
 - **Core → Provider:** `naiphone:provider:ack` `{ ok: true, coreScriptId, extHooksVersion, providerId, capability, priority }`
 
@@ -86,6 +90,7 @@ Lets external wardrobe/outfit apps override or patch what a character is wearing
 | Message | Direction | Payload |
 | --- | --- | --- |
 | `naiphone:outfit:pushSnapshot` | Provider → Core | `{ providerId, characterId, mode, v5Tags, suppressTags?, proseSummary?, tier?, activeItemIds?, stickyAcrossApps?, updatedAt?, priority?, reason? }` |
+| `naiphone:outfit:pushBatch` *(since 1.9)* | Provider → Core | `{ snapshots: [...] }` — array of `pushSnapshot` payloads processed in one pass with one debounced persistence write; unchanged snapshots are skipped |
 | `naiphone:outfit:clear` | Provider → Core | `{ characterId \| "__all__", providerId?, reason? }` |
 | `naiphone:outfit:query` | Core → Provider | `{ requestId, characterId, appId, allowIntimate, baseSheetOutfit }` (300ms timeout) |
 | `naiphone:outfit:result` | Provider → Core | `{ requestId, snapshot }` |
@@ -151,6 +156,7 @@ Lets external map/location apps override or patch where a character (or the glob
 | --- | --- | --- |
 | `naiphone:location:pushSnapshot` | Provider → Core | `{ providerId, characterId \| "*", mode, locationId?, locationName?, areaName?, roomName?, districtName?, v5Tags?, suppressTags?, proseSummary?, lightingTags?, indoorOutdoor?: "indoors" \| "outdoors" \| "", suggestedOutfitCategory?, isHome?, placeCategory?, isPublic?, stickyAcrossApps?, updatedAt? }` (`isHome`: true when this place is the character's home, false when it is not; leave it out when unknown. `placeCategory` (since 1.7): the kind of place, such as `"home"`, `"dining"`, `"outdoors"`, `"nightlife"` or `"private"`. `isPublic` (since 1.7): true when strangers can be there, false for a home, a private place or a private room. `getEffectiveLocation` passes both on, also from a `"*"` snapshot. `roomName` and `districtName` (since 1.13): the room inside the place and the district around it. Send `roomName: ""` when you know of no room. `areaName` stays the text for display. Two characters are together when `locationId` is the same and `roomName` is the same or empty for one of them. When one snapshot has no `roomName` field, Core compares `areaName` in its place) |
 | `naiphone:location:clear` | Provider → Core | `{ characterId \| "__all__", providerId? }` |
+| `naiphone:location:pushBatch` *(since 1.9)* | Provider → Core | `{ snapshots: [...], clears?: [{ characterId, providerId? }] }` — array of `pushSnapshot` payloads and optional clears processed in one pass with one debounced persistence write; unchanged snapshots are skipped |
 | `naiphone:location:query` | Core → Provider | `{ requestId, characterId, appId, baseLocation }` (300ms timeout) |
 | `naiphone:location:result` | Provider → Core | `{ requestId, snapshot }` |
 | `naiphone:location:invalidated` | Core → Broadcast | `{ characterId, source ("provider" \| "base"), providerId, locationId, locationName, suggestedOutfitCategory, isHome?, updatedAt }` |
@@ -204,6 +210,15 @@ A call can be live when the app starts. Ask with `getChatChannel` after `host:re
 
 `naiphone:scene:switched` (Core → Broadcast): `{ characterId, personaId, inPerson, updatedAt }`. Core sends it when a character takes their own one-to-one chat in person (`inPerson: true`: they come to the player's place) or goes back to texting (`false`: they leave). It is sent only while a location provider runs and Hook D is on for Messenger, and not for the player's own scene button. A location app should move the character and push the new snapshot. The scene card in Core then follows that snapshot. Mapr does this since 1.0.57.
 
+### Player-directed activity (since API 1.15)
+
+Use `playerActivity` only for proactive outreach aimed at the player (for example, texting an event invite, asking for toy play, or starting a check-in text). Keep ambient state updates and character movements on `hasBackgroundActivity` / `app:background-tick` so turning off an app, lowering its rate, or unchecking characters in **Settings › Sounds and alerts › Background Activity** does not stop world simulation.
+
+- **Registration and `getHostInfo`:** For an app with `playerActivity`, `app:registered` and `getHostInfo` include `playerActivity: { enabled, rate, configured, contactFilter, eligibleContactIds }`. When `configured` is `true`, adopt the host values. When `configured` is `false`, the app may send one `app:set-player-activity` with `reason: "sync"` to import its existing local state. Manual edits inside the app send `reason: "user_action"`.
+- **Persistence:** NAIPhone stores per-app values in `UserPrefs.externalPlayerActivity` (not `historyStorage`), so choices survive reloads, `app:unregister`, and story Undo.
+- **Host → App updates:** When the player changes the app's toggle, rate, or character filter in **Settings › Sounds and alerts › Background Activity**, NAIPhone sends `host:player-activity-changed` `{ appId, enabled, rate, effectiveWeight, contactFilter, eligibleContactIds, updatedAt }` to that app.
+- **Host → App rolls:** When an app wins a roll (and has at least one eligible contact), NAIPhone sends `app:player-activity-tick` `{ appId, probabilityFactor, baseProbabilityFactor, activityRate, adultContentEnabled, personaId, activeChatContactId, eligibleContactIds, context }`. `probabilityFactor` is `baseProbabilityFactor * (activityRate / 100)`. Always pick targets from `eligibleContactIds`.
+
 ## Host methods (`rpc:request`)
 
 | Method | Params | Returns |
@@ -211,7 +226,7 @@ A call can be live when the app starts. Ask with `getChatChannel` after `host:re
 | `getHostInfo` | `appId` (only when the calling script has no registered app) | host, API, and `extHooksVersion`, `capabilities`, current screen, adult setting, `socialEditMode` (the Settings edit mode, since 1.7), persona, clock, theme. Since 1.11 also `lorebookDataInMemory`: true when the player turned on Settings › Data › "Keep lorebook data out of the story file". Then NAIPhone reads its `<<<NAIPHONE_DATA>>>` blocks once per session, and the story storage keeps only the contact, sheet, Bloomr and Lustron data that differs from them. An app with its own lorebook data can follow the same choice. Also `lorebookDataAutoSaveMinutes`: the real minutes between timed Saves of that data to the lorebook, or 0 when the player turned the auto-save off. Every host snapshot (`context` of `app:open` and the other app messages) has the field too. Since 1.8 also `locationProvider: { running, enabledForApp }`: `running` is true while a location provider (Hook D) is registered, and `enabledForApp` is false when the player turned Hook D off for the calling app. The `"location_provider"` entry in `capabilities` says only that the host supports Hook D. With both true, a `source: "base"` answer from `getEffectiveLocation` means that the provider has no place for that character. Ask again before each check, because a provider can register or leave at any time. The `host:ready` snapshot has `running` but no `enabledForApp`, and it can come before the provider registers |
 | `getPersona` | | `personaId`, `displayName`, `isProtagonist` |
 | `getTtsVoices` | | `defaults` (`browser`, `voice`, `rate`, `pitch`) and non-group `contacts` (`lorebookId`, `displayName`, `rawName`, `fullName`, `charId`, `ttsVoice`, `ttsRate`, `ttsPitch`) (since 1.13) |
-| `getContacts` | `includeHidden`, `avatarSize` | contacts with avatars, and `age` when known (since 1.4). Also `socialEditMode` (since 1.7) |
+| `getContacts` | `includeHidden`, `avatarSize`, `includeAvatars?` | contacts with avatars (omitted when `includeAvatars: false`, default `true`, since 1.18), and `age` when known (since 1.4). Since 1.18 `avatarRaw` is left empty when `avatar` already carries the image. Also `socialEditMode` (since 1.7) |
 | `isAdult` | `contactId`, or `contactIds` (up to 200) | `{ contactId, isAdult }`, or `{ results: { id: boolean } }`. `true` for a known age of 18 or more, or when "Treat as adult" (`adultOverride` / `sheet.adult_override: true`) is ticked on the character sheet. The character sheet age wins, and the lorebook entry counts only when the sheet has no age (since host 9.1.9). An unknown age without `adultOverride` gives `false`. Ignores the adult content setting (since 1.4) |
 | `resolveDisplayNames` | `ids` | `names` |
 | `registerLlmInstructions` | `categoryFilters`, `instructions` | adds the app's prompts to the Instructions manager |
@@ -230,11 +245,11 @@ A call can be live when the app starts. Ask with `getChatChannel` after `host:re
 | `syncStreamToLocationChat` | `streamId`, `beatId`, `streamerId`, `streamerName`, `vtuberName`, `kayfabe`, `systemNotice?`, `action?`, `speech?`, `guestSpeakers?: [{ id, text }]`, `blurbs?: [{ source, text }]` (since 1.6: more narration cards, such as a guest's action), `chatHighlight?`, `closingNotice?` | `{ synced, reason?, added? }`. Writes one stream beat into the Location Chat (`action` as a narration card, `speech` as the streamer's line). The same `beatId` replaces its old lines. No reply, no outfit sync, no clock move. `reason: "not_colocated"` when the streamer is not at the player's place (since 1.5) |
 | `removeSyncedThreadMessages` | `contactId` (default `location-chat`), `beatId` or `streamId` | `{ removed }`. Removes the lines that `syncStreamToLocationChat` wrote (since 1.5) |
 | `getStreamPresence` | `streamerId` | `{ present, personaId, personaName, placeName, areaName }` (since 1.5). For the persona's own stream also `locationId`, `placeTags` and `roomMembers` (since 1.6) |
-| `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6) | `added`; adds lines to the private thread with no AI reply (since 1.4) |
+| `appendThreadMessages` | `contactId`, `messages: [{ from: "persona" \| "contact", text }]` (up to 6), `triggerReply?`, `replyNote?`, `locationChat?` | `{ added, triggered, contactId }`; adds lines to the private thread (since 1.4). Since 1.17, `locationChat: true` adds them to the Location Chat instead while the character is in it with the player. The lines still go to the private thread when the character is somewhere else or offline, when the Location Chat is hidden or not available, or when an `adultOnly` app has somebody under 18 or without an age in the room. The `contactId` in the answer is the chat that got the lines (`location-chat` or the contact). With no `triggerReply`, no AI reply comes. Since 1.16, `triggerReply: true` asks the character for a reply after the lines, and `replyNote` (600 characters at most) is a note to the AI for that one reply. `triggered` is false when another reply runs, or when the chat fails the adult gate of an `adultOnly` app |
 | `sendThreadRoleplay` | `contactId`, `text`, `source?`, `triggerReply?` | `{ msgId, triggered }`; posts a narration blurb to a private, group, or location chat and optionally triggers an AI reply, enforcing the chat adult gate for `adultOnly` apps |
 | `ensureContact` | `lorebookId`, `addToContacts` | With `addToContacts: false`, the host makes the record but does not show the character in the contact list (it ignored this before 9.1.11) |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes (`getHexState` includes numeric `dials` since 1.13) |
-| `getLorebookEntries` | `useCharacterSheets` | lorebook entries. Since 1.8 each entry also has `category` (the category id), `categoryName` and `categoryHeader` (the category's entry header), or empty strings when it has no category |
+| `getLorebookEntries` | `useCharacterSheets`, `includePictures?` | lorebook entries. Since 1.8 each entry also has `category` (the category id), `categoryName` and `categoryHeader` (the category's entry header), or empty strings when it has no category. Since 1.18 `NAIPhone Data (pictures)` is omitted unless `includePictures: true` |
 | `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr). Since 1.4 profiles store no `age`: `getBloomrState` fills it, and `saveBloomrData` drops it. |
 | `triggerBackgroundActivity` | `probabilityFactor` | runs NAIPhone's background activity |
 | `registerOutfitProvider`, `pushOutfitSnapshot`, `clearOutfitSnapshot` | Hook A provider/snapshot fields | Hook A registration / snapshot / clear result |
@@ -248,6 +263,58 @@ A call can be live when the app starts. Ask with `getChatChannel` after `host:re
 | `registerLocationProvider`, `pushLocationSnapshot`, `clearLocationSnapshot` | Hook D provider/snapshot fields | Hook D registration / snapshot / clear result |
 | `getEffectiveLocation` / `resolveEffectiveLocation` | `characterId`, `appId`, `localOverride`, `ignoreProviders`, `allowLiveQuery`, `baseLocation` | resolved effective location |
 | `registerGalleryEntry` / `unregisterGalleryEntries` | Hook C gallery fields | `{ ok, galleryEntryId, error }` / `{ ok, removedCount, purgedIds }` |
+
+## Bus Switch (API `1.18`, hooks `1.9`)
+
+NAIPhone Core acts as an in-memory packet switch on top of `api.v1.messaging.send(scriptId, payload)` so scripts do not wake every other script on every event. Hosts advertise `"bus_switch"` in `naiphone:core:ready.capabilities`.
+
+- **Bootstrap only:** `host:ready`, `naiphone:core:ready`, and `host:discover` stay broadcasts. Host-to-app replies (`rpc:response`, `app:open`, `app:event`, `app:leave`) go directly via `messaging.send`.
+- **Declare routes:** Include `bus: { subscribe, provides, replace? }` on `app:register`, or send `naiphone:bus:routes` directly (useful for standalone scripts with no Home icon).
+  - `subscribe`: list of exact topics, `"*"`, or trailing-prefix wildcards such as `"naiphone:outfit:*"` (max 64).
+  - `provides`: list of `{ topic, priority?, providerId? }` (default `priority: 60`, max 32).
+  - `replace`: set `false` to merge into existing routes; otherwise replaces the script's route entry.
+- **Routing rules:**
+  - `mode: "event"` delivers to every script whose `subscribe` list matches `topic` (plus `legacy` scripts), skipping the sender unless `excludeSelf: false`. Core preserves the original `senderScriptId`.
+  - `mode: "service"` filters to matching `provides` entries (excluding the sender). If `targetProviderId` is set, Core filters to that `providerId` or `scriptId` first, then picks the highest `priority` (tie-break: most recent registration). If no route matches and `requestId` is set, Core replies immediately with `naiphone:bus:noRoute`.
+- **Batch snapshots:** Providers may send `naiphone:location:pushBatch` `{ snapshots, clears? }` and `naiphone:outfit:pushBatch` `{ snapshots }` so Core updates in one pass with debounced persistence. Unchanged snapshots are skipped without emitting invalidations.
+- **RPC trims:** `getContacts` accepts `includeAvatars: false` (default `true`) and leaves `avatarRaw` empty when `avatar` already carries the image. `getLorebookEntries` omits `NAIPhone Data (pictures)` unless `includePictures: true`.
+- **Lifecycle & legacy compatibility:** Any script that sends `app:register` or `naiphone:provider:register` without routes is marked `legacy` and continues receiving switched events automatically. Core removes a script's routes on `app:unregister` when no other registered app shares that script ID. **Settings › Debug info** lists the live route table.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:bus:routes` | App / script → Core | `{ subscribe?: string[], provides?: Array<{ topic, priority?, providerId? }>, replace?: boolean }` |
+| `naiphone:bus:routesAck` | Core → App / script | `{ ok: true, coreScriptId, busVersion: 1, subscribeCount, serviceCount }` |
+| `naiphone:bus:packet` | App / script → Core | `{ mode: "event" \| "service", topic, payload, targetProviderId?, excludeSelf?: true, requestId? }` |
+| `naiphone:bus:noRoute` | Core → Caller | `{ requestId, topic, ok: false, error: "no_route" }` |
+
+```js
+// 1. Standalone third-party script registers routes (no Home icon required)
+await api.v1.messaging.send(coreScriptId, {
+  protocol: "naiphone-ext/1.0",
+  type: "naiphone:bus:routes",
+  subscribe: ["naiphone:clock:tick", "naiphone:outfit:*"],
+  provides: [{ topic: "mycustom:service", priority: 90, providerId: "my-app" }]
+});
+
+// 2. Emit an event packet to matching subscribers only
+await api.v1.messaging.send(coreScriptId, {
+  protocol: "naiphone-ext/1.0",
+  type: "naiphone:bus:packet",
+  mode: "event",
+  topic: "mycustom:updated",
+  payload: { value: 42 }
+});
+
+// 3. Call a service topic (routed to highest-priority provider; handles noRoute)
+await api.v1.messaging.send(coreScriptId, {
+  protocol: "naiphone-ext/1.0",
+  type: "naiphone:bus:packet",
+  mode: "service",
+  topic: "mycustom:service",
+  requestId: "req_1",
+  payload: { action: "run" }
+});
+```
 
 ## Notes
 

@@ -153,6 +153,251 @@ async function uploadAvatar(contactId: string) {
     }
 }
 
+let _avatarWebpConvertBusy = false;
+
+function isConvertibleContactAvatar(avatar: unknown): avatar is string {
+    if (typeof avatar !== "string") return false;
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,/i.exec(avatar);
+    if (!m) return false;
+    const mime = m[1].toLowerCase();
+    return mime !== "image/webp" && mime !== "image/gif" && mime !== "image/svg+xml";
+}
+
+async function convertAllContactAvatarsToWebp(refreshCallback: () => void): Promise<void> {
+    if (_avatarWebpConvertBusy) {
+        api.v1.ui.toast("Contact picture conversion is already running.", { type: "info" });
+        return;
+    }
+    const state = await getChatState();
+    const eligible: { lorebookId: string; displayName: string; orig: string }[] = [];
+    for (const c of state.contacts || []) {
+        if (!c || !isConvertibleContactAvatar(c.avatar)) continue;
+        eligible.push({
+            lorebookId: c.lorebookId,
+            displayName: c.displayName || "Contact",
+            orig: c.avatar
+        });
+    }
+    if (eligible.length === 0) {
+        api.v1.ui.toast("No non-WebP contact pictures to convert.", { type: "info" });
+        return;
+    }
+    const totalKb = Math.max(1, Math.round(eligible.reduce((sum, x) => sum + x.orig.length * 0.75, 0) / 1024));
+    const memOn = await npdMemIsOn();
+    const desc = `Convert ${eligible.length} existing contact picture${eligible.length === 1 ? "" : "s"} (about ${totalKb} KB) to WebP?\n\nPictures that are already WebP, GIF, or SVG stay unchanged. Each picture is replaced only when the WebP copy is smaller. Needs bridge 8.4.43 or newer (not supported in Safari).`
+        + (memOn ? `\n\nPress Save to Lorebook afterward to update the "NAIPhone Data (pictures)" entry too.` : "");
+    let _confirmHandle: any = null;
+    _confirmHandle = await navModalOpen({
+        title: "Convert Contact Pictures to WebP",
+        size: "small",
+        content: [
+            api.v1.ui.part.text({ text: desc, style: { whiteSpace: "pre-wrap" } }),
+            api.v1.ui.part.row({
+                style: { justifyContent: "flex-end", gap: "8px", marginTop: "12px" },
+                content: [
+                    api.v1.ui.part.button({
+                        iconId: "check",
+                        text: "Convert",
+                        style: { backgroundColor: "#1a3d1a", borderColor: "#2d7a2d", color: "#ffffff" },
+                        callback: async () => {
+                            if (_confirmHandle) {
+                                if (typeof _confirmHandle.finish === "function") await _confirmHandle.finish();
+                                else await _confirmHandle.close();
+                            }
+                            await runConvertContactAvatarsToWebp(eligible, refreshCallback);
+                        }
+                    }),
+                    api.v1.ui.part.button({
+                        iconId: "x",
+                        text: "Cancel",
+                        callback: async () => {
+                            if (_confirmHandle) {
+                                if (typeof _confirmHandle.finish === "function") await _confirmHandle.finish();
+                                else await _confirmHandle.close();
+                            }
+                        }
+                    })
+                ]
+            })
+        ]
+    });
+}
+
+async function runConvertContactAvatarsToWebp(
+    items: { lorebookId: string; displayName: string; orig: string }[],
+    refreshCallback: () => void
+): Promise<void> {
+    if (_avatarWebpConvertBusy) return;
+    _avatarWebpConvertBusy = true;
+    const job = api.v1.uuid();
+    let cancelled = false;
+    let finished = false;
+    let bridgeMissing = false;
+    let unsupported = false;
+    let skippedNotSmaller = 0;
+    let failed = 0;
+    let pendingSeq = -1;
+    let pendingResolve: ((r: any) => void) | null = null;
+    const converted = new Map<string, { orig: string; next: string }>();
+    let progressHandle: any = null;
+    const resolvePending = (res: any) => {
+        if (!pendingResolve) return;
+        const r = pendingResolve;
+        pendingResolve = null;
+        r(res);
+    };
+    try {
+        progressHandle = await api.v1.ui.modal.open({
+            title: "Converting Contact Pictures",
+            size: "small",
+            content: [
+                api.v1.ui.part.text({ id: "nai-webp-conv-status", text: "Starting conversion…" }),
+                api.v1.ui.part.row({
+                    style: { justifyContent: "flex-end", gap: "8px", marginTop: "12px" },
+                    content: [
+                        api.v1.ui.part.button({
+                            iconId: "x",
+                            text: "Cancel",
+                            callback: async () => {
+                                cancelled = true;
+                                resolvePending({ status: "cancelled" });
+                                try { await progressHandle?.close(); } catch {}
+                            }
+                        })
+                    ]
+                }),
+                api.v1.ui.part.text({
+                    id: "nai-webp-conv-req",
+                    text: "",
+                    style: {
+                        fontSize: "0px", lineHeight: "0", height: "0px", width: "0px",
+                        overflow: "hidden", opacity: "0", pointerEvents: "none",
+                        margin: "0", padding: "0"
+                    }
+                }),
+                api.v1.ui.part.multilineTextInput({
+                    id: "nai-webp-conv-res",
+                    initialValue: "",
+                    placeholder: "",
+                    style: {
+                        width: "0", height: "0", padding: "0", margin: "0", border: "none",
+                        background: "transparent", fontSize: "0px", opacity: "0",
+                        position: "absolute", pointerEvents: "none", overflow: "hidden"
+                    },
+                    onChange: (val: string) => {
+                        const raw = String(val || "").trim();
+                        if (!raw) return;
+                        try {
+                            const d = JSON.parse(raw);
+                            if (d && d.job === job && d.seq === pendingSeq) {
+                                resolvePending(d);
+                            }
+                        } catch {}
+                    }
+                })
+            ]
+        });
+        progressHandle?.closed?.then?.(() => {
+            if (!finished) {
+                cancelled = true;
+                resolvePending({ status: "cancelled" });
+            }
+        })?.catch?.(() => {});
+
+        for (let i = 0; i < items.length; i++) {
+            if (cancelled) break;
+            const item = items[i];
+            pendingSeq = i;
+            let timer: any = null;
+            const replyPromise = new Promise<any>((resolve) => {
+                pendingResolve = resolve;
+                timer = api.v1.timers.setTimeout(() => {
+                    if (pendingSeq === i) resolvePending({ status: "timeout" });
+                }, i === 0 ? 6000 : 10000);
+            });
+            try {
+                await api.v1.ui.updateParts([
+                    { id: "nai-webp-conv-status", text: `Converting ${i + 1} / ${items.length}: ${item.displayName}…` },
+                    { id: "nai-webp-conv-req", text: JSON.stringify({ job, seq: i, url: item.orig }) }
+                ] as any);
+            } catch {
+                clearPendingTimer(timer);
+                resolvePending({ status: "error" });
+            }
+            const res = await replyPromise;
+            clearPendingTimer(timer);
+            const status = res && typeof res.status === "string" ? res.status : "error";
+            if (status === "cancelled") { cancelled = true; break; }
+            if (status === "timeout") {
+                if (i === 0) { bridgeMissing = true; break; }
+                failed++;
+                continue;
+            }
+            if (status === "unsupported") { unsupported = true; break; }
+            if (status === "ok" && typeof res.url === "string" && /^data:image\/webp;base64,/i.test(res.url) && res.url.length < item.orig.length) {
+                converted.set(item.lorebookId, { orig: item.orig, next: res.url });
+            } else if (status === "not_smaller") {
+                skippedNotSmaller++;
+            } else {
+                failed++;
+            }
+        }
+    } finally {
+        finished = true;
+        try { await progressHandle?.close(); } catch {}
+        _avatarWebpConvertBusy = false;
+    }
+
+    if (cancelled) {
+        api.v1.ui.toast("Conversion cancelled. No contact pictures were changed.", { type: "info" });
+        return;
+    }
+    if (bridgeMissing) {
+        api.v1.ui.toast("Could not reach the NAIPhone bridge. Make sure bridge 8.4.43 or newer is installed and active.", { type: "error" });
+        return;
+    }
+    if (unsupported) {
+        api.v1.ui.toast("This browser cannot make WebP images (not supported in Safari). Existing contact pictures were not changed.", { type: "warning" });
+        return;
+    }
+    if (converted.size === 0) {
+        if (skippedNotSmaller > 0 && failed === 0) {
+            api.v1.ui.toast("WebP was not smaller for any contact picture. Existing pictures were kept as they are.", { type: "info" });
+        } else {
+            api.v1.ui.toast("Could not convert any contact pictures to WebP.", { type: "error" });
+        }
+        return;
+    }
+
+    const fresh = await getChatState();
+    let applied = 0;
+    let beforeChars = 0;
+    let afterChars = 0;
+    for (const c of fresh.contacts || []) {
+        const entry = converted.get(c.lorebookId);
+        if (!entry || c.avatar !== entry.orig) continue;
+        c.avatar = entry.next;
+        applied++;
+        beforeChars += entry.orig.length;
+        afterChars += entry.next.length;
+    }
+    if (applied === 0) {
+        api.v1.ui.toast("Contact pictures changed while converting, so nothing was replaced.", { type: "info" });
+        return;
+    }
+    await saveChatState(fresh);
+    await maybeBackupContacts(splitChatState(fresh).contactsData, true);
+    refreshCallback();
+    const beforeKb = Math.round(beforeChars * 0.75 / 1024);
+    const afterKb = Math.round(afterChars * 0.75 / 1024);
+    const extras: string[] = [];
+    if (skippedNotSmaller > 0) extras.push(`${skippedNotSmaller} already smaller`);
+    if (failed > 0) extras.push(`${failed} failed`);
+    const extraNote = extras.length ? ` (${extras.join(", ")})` : "";
+    const memNote = (await npdMemIsOn()) ? " Press Save to Lorebook to update the pictures entry." : "";
+    api.v1.ui.toast(`Converted ${applied} contact picture${applied === 1 ? "" : "s"} to WebP (${beforeKb} KB to ${afterKb} KB)${extraNote}.${memNote}`, { type: "success" });
+}
+
 // Removes the last message from a contact's thread.
 async function deleteLastMessage(contactId: string) {
     const state = await getChatState();

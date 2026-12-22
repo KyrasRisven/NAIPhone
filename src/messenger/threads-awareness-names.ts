@@ -122,6 +122,11 @@ async function buildThreadAwarenessCandidates(
 // names once per contact or message; each ask was a full lorebook read. Two
 // seconds covers one redraw and is short enough that an edit shows up at once.
 var _lorebookBriefCache: { at: number; p: Promise<any[]> } | null = null;
+var _lorebookCategoriesBriefCache: { at: number; p: Promise<any[]> } | null = null;
+function invalidateLorebookBriefCache(): void {
+    _lorebookBriefCache = null;
+    _lorebookCategoriesBriefCache = null;
+}
 async function getLorebookEntriesBrief(): Promise<any[]> {
     const now = Date.now();
     if (!_lorebookBriefCache || now - _lorebookBriefCache.at > 2000) {
@@ -133,6 +138,18 @@ async function getLorebookEntriesBrief(): Promise<any[]> {
         p.catch(() => { _lorebookBriefCache = null; });
     }
     return _lorebookBriefCache.p;
+}
+async function getLorebookCategoriesBrief(): Promise<any[]> {
+    const now = Date.now();
+    if (!_lorebookCategoriesBriefCache || now - _lorebookCategoriesBriefCache.at > 2000) {
+        const p = (async () => {
+            const r = await api.v1.lorebook.categories();
+            return Array.isArray(r) ? r : [];
+        })();
+        _lorebookCategoriesBriefCache = { at: now, p };
+        p.catch(() => { _lorebookCategoriesBriefCache = null; });
+    }
+    return _lorebookCategoriesBriefCache.p;
 }
 
 async function resolveDisplayName(id: string): Promise<string> {

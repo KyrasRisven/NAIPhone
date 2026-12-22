@@ -61,12 +61,14 @@ async function bridgeUpdateReposPart(): Promise<UIPart> {
 // 9.1.12: the versions in this story, for the update notification that the bridge (8.4.37+)
 // puts on the home screen: "versions:main=9.1.12 mapr=1.0.58". "lite" stands in for "main"
 // in NAIPhone Lite, because a nightly Lite can have a version of its own.
+// "adult=hide" or "adult=show" (bridge 8.4.42+): if the bridge leaves adult-only apps out of
+// its own release list and out of "Update all", by the same rule as the App Store.
 // Left out: adult-only apps that the App Store hides, and several Helper copies, which
 // the bridge cannot update (canInstallApp).
 const PHONE_VERSIONS_PART_ID = "nai-bridge-versions";
 async function phoneVersionsPartText(): Promise<string> {
     const hideAdult = shouldHideAdultApps(await getPrefs(), (await getConfigValue("enable_adult_content")) === true);
-    const list: string[] = [`${NAIPHONE_LITE ? "lite" : "main"}=${SCRIPT_VERSION}`];
+    const list: string[] = [`${NAIPHONE_LITE ? "lite" : "main"}=${SCRIPT_VERSION}`, `adult=${hideAdult ? "hide" : "show"}`];
     const add = (id: string, version: unknown) => { if (/^\d+(\.\d+)*$/.test(String(version || ""))) list.push(`${id}=${version}`); };
     for (const m of _externalApps.values()) if (!(hideAdult && m.adultOnly === true)) add(m.appId, m.version);
     if (_phoneHelpers.size === 1) for (const h of _phoneHelpers.values()) add("helper", h.version);

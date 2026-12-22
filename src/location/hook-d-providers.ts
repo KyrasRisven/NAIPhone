@@ -73,6 +73,36 @@ async function _hydrateLocationSnapshotCache(): Promise<void> {
     } catch { }
 }
 
+let _locationPersistTimer: any = null;
+function _schedulePersistLocationSnapshotCache(): void {
+    if (_locationPersistTimer !== null) return;
+    _locationPersistTimer = api.v1.timers.setTimeout(() => {
+        _locationPersistTimer = null;
+        void _persistLocationSnapshotCache();
+    }, 50);
+}
+
+function _locationSnapEquivalent(a: ExtLocationSnapshot | null, b: ExtLocationSnapshot | null): boolean {
+    if (!a || !b) return false;
+    return a.providerId === b.providerId
+        && a.mode === b.mode
+        && a.locationId === b.locationId
+        && a.locationName === b.locationName
+        && a.areaName === b.areaName
+        && (a.roomName ?? "") === (b.roomName ?? "")
+        && (a.districtName ?? "") === (b.districtName ?? "")
+        && a.v5Tags === b.v5Tags
+        && a.suppressTags === b.suppressTags
+        && a.proseSummary === b.proseSummary
+        && a.lightingTags === b.lightingTags
+        && a.indoorOutdoor === b.indoorOutdoor
+        && (a.suggestedOutfitCategory || "") === (b.suggestedOutfitCategory || "")
+        && a.isHome === b.isHome
+        && (a.placeCategory || "") === (b.placeCategory || "")
+        && a.isPublic === b.isPublic
+        && a.stickyAcrossApps === b.stickyAcrossApps;
+}
+
 async function _persistLocationSnapshotCache(): Promise<void> {
     try {
         const record: Record<string, ExtLocationSnapshot> = {};
@@ -108,6 +138,7 @@ async function registerLocationProvider(fromScriptId: string, payload: any): Pro
             ...(payload && payload.perCharacter === true ? { perCharacter: true } : {})
         };
         locationProviders.set(providerId, record);
+        ensureBusKnownScript(scriptId);
         // 9.1.9: a stream app learns at once that a location app now decides presence.
         void notifyStreamPresence(true).catch(() => { });
         await _sendDirectHookMessage(scriptId, {
@@ -144,6 +175,7 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
                 apiVersion: EXT_HOOKS_VERSION,
                 registeredAt: Date.now()
             });
+            ensureBusKnownScript(fromScriptId);
         }
         const hasContent = _locationSnapshotHasContent(snap);
         const prevLoc = _locationSnapshotCache.get(snap.characterId) || null;
@@ -153,18 +185,23 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
             && _locationProviderPriority(prevLoc.providerId) > _locationProviderPriority(snap.providerId)) {
             return null;
         }
-        scheduleLocationChatSync();
         // 9.1.6: a snapshot with no place in it is a clear, whatever its mode. Before, an empty
         // push without a mode became an "override" with no place, and that entry hid the "*"
         // fallback and the live query for that character.
         const removed = !hasContent;
+        if (removed && !prevLoc) return snap;
+        if (!removed && prevLoc && _locationSnapEquivalent(prevLoc, snap)) {
+            prevLoc.updatedAt = snap.updatedAt;
+            return prevLoc;
+        }
+        scheduleLocationChatSync();
         if (removed) {
             _locationSnapshotCache.delete(snap.characterId);
         } else {
             _locationSnapshotCache.set(snap.characterId, snap);
             if (snap.characterId !== "*") _perCharLocationProviders.add(snap.providerId);
         }
-        await _persistLocationSnapshotCache();
+        _schedulePersistLocationSnapshotCache();
         // 9.1.5: a character who moved somewhere else is no longer in the clothes
         // the story/texts left them in: drop their narrative_sync outfit layer.
         // Only a real move counts (a known place before, a different one now);
@@ -192,6 +229,19 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
         api.v1.error(`[ExtHooks] upsertLocationSnapshot failed: ${formatExtHostError(e)}`);
         return null;
     }
+}
+
+async function upsertLocationSnapshotBatch(fromScriptId: string, payload: any): Promise<void> {
+    const snaps = Array.isArray(payload && payload.snapshots) ? payload.snapshots : [];
+    for (let i = 0; i < snaps.length; i++) {
+        await upsertLocationSnapshot(fromScriptId, snaps[i]);
+    }
+    const clears = Array.isArray(payload && payload.clears) ? payload.clears : [];
+    for (let i = 0; i < clears.length; i++) {
+        const c = clears[i];
+        if (c && typeof c === "object") await clearLocationSnapshot(fromScriptId, c);
+    }
+    _schedulePersistLocationSnapshotCache();
 }
 
 function _locationSnapshotHasContent(snap: ExtLocationSnapshot): boolean {
@@ -588,10 +638,11 @@ function buildLocationV5TagList(loc: ResolvedEffectiveLocation | null | undefine
 // 9.1.6: the location tags in four groups. In "override" mode a caption loses only the groups that
 // the provider sends tags for. Before, one list removed all of them, so a place with no weather tags
 // still took "night, rain" out of the photo.
-const LOC_PLACE_RE = /\b(?:bedroom|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|beach|ocean|sea|forest|woods|park|street|alley|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|scenery|landscape|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
+const LOC_KEEP_FRAMING_RE = /\b(?:selfie|mirror\s+shot|reflection|close-up|bust\s+shot|upper\s+body|cowboy\s+shot|full\s+body|from\s+(?:above|below|side|behind)|pov|foreshortening|dutch\s+angle|holding\s+smartphone|smartphone\s+in\s+hand|phone\s+visible)\b/i;
+const LOC_PLACE_RE = /\b(?:location|bedroom|boudoir|living\s+room|kitchen|bathroom|shower|bathtub|hallway|balcony|rooftop|office|classroom|library|cafe|coffee\s+shop|restaurant|bar|pub|club|gym|locker\s+room|pool|poolside|beach|ocean|sea|forest|woods|park|street|alley|alleyway|city|cityscape|town|village|train|station|bus|car\s+interior|parking\s+lot|hotel|motel|dorm|apartment|house|home|couch|sofa|bed|bedsheets?|sheets|mattress|pillows?|headboard|desk|school|campus|mall|store|shop|supermarket|hospital|clinic|shrine|temple|church|garden|yard|backyard|patio|porch|terrace|sidewalk|plaza|courtyard|meadow|field|trail|dock|pier|mountains?|river|lake|bridge|dungeon|cave|castle|ruins|(?:photo\s+)?studio|dressing\s+room|changing\s+room|closet|wardrobe|sauna|hot\s+spring|onsen|spa|jacuzzi|warehouse|lab(?:oratory)?|basement|attic|garage|staircase|stairs|corridor|lobby|lounge|penthouse|suite|loft|stage|auditorium|theater|cinema|booth|counter(?:top)?|table|chair|window|curtains?|wall|floor|carpet|rug|tiles?|vanity|bookshelf|shelves|fireplace|lamp|scenery|scenic|landscape|background|detailed\s+background|simple\s+background|white\s+background|blurry\s+background)\b/i;
 const LOC_INDOOR_OUTDOOR_RE = /\b(?:indoors?|outdoors?|interior|exterior)\b/i;
-const LOC_LIGHTING_RE = /\b(?:dim\s+lighting|warm\s+lighting|neon\s+lights?|fluorescent\s+lighting|candlelight|backlighting|moonlight|sunlight|lighting)\b/i;
-const LOC_TIME_WEATHER_RE = /\b(?:sky|clouds|night|day|morning|afternoon|evening|sunset|sunrise|twilight|dusk|dawn|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny)\b/i;
+const LOC_LIGHTING_RE = /\b(?:dim\s+lighting|warm\s+lighting|neon\s+lights?|neon\s+glow|neon\s+sign|ring\s+light|fairy\s+lights?|string\s+lights?|spotlight|ambient\s+light(?:ing)?|soft\s+light(?:ing)?|natural\s+light(?:ing)?|warm\s+glow|fluorescent\s+lighting|candlelight|backlighting|backlit|rim\s+light(?:ing)?|moonlight|sunlight|daylight|sunbeams?|cinematic\s+lighting|dramatic\s+lighting|studio\s+lighting|mood\s+lighting|low\s+light|bright\s+light|dimly\s+lit|well-lit|glow|lighting)\b/i;
+const LOC_TIME_WEATHER_RE = /\b(?:sky|clouds|night|nighttime|day|daytime|morning|afternoon|evening|midday|midnight|golden\s+hour|blue\s+hour|sunset|sunrise|twilight|dusk|dawn|rain|raining|snow|snowing|fog|mist|storm|overcast|cloudy|sunny)\b/i;
 // 9.1.6: a segment with a person or an action in it is a sentence about the scene (the scene
 // description), not a place tag, so "override" keeps it ("she sits on the bed watching the rain").
 const LOC_CLAUSE_RE = /\b(?:she|he|they|we|i|someone|sitting|sits|lying|lies|leaning|leans|standing|stands|walking|walks|running|runs|holding|holds|hugging|hugs|watching|watches|looking|looks|resting|rests|sleeping|sleeps)\b/i;
@@ -621,7 +672,7 @@ function applyLocationToBaseCaption(
         if (loc.mode === "override") {
             const ioOn = !!loc.indoorOutdoor || wantTags.some(t => LOC_INDOOR_OUTDOOR_RE.test(t));
             const lightOn = !!loc.lightingTags || wantTags.some(t => LOC_LIGHTING_RE.test(t));
-            const timeOn = wantTags.some(t => LOC_TIME_WEATHER_RE.test(t));
+            const timeOn = wantTags.some(t => LOC_TIME_WEATHER_RE.test(t) || /\b(?:sunlight|daylight|moonlight)\b/i.test(t));
             // A tag in none of the other groups is a place tag ("flower shop", "wooden tables").
             const placeOn = wantTags.some(t => !LOC_INDOOR_OUTDOOR_RE.test(t) && !LOC_LIGHTING_RE.test(t) && !LOC_TIME_WEATHER_RE.test(t));
             kept = parts.filter((tag, idx) => {
@@ -632,6 +683,7 @@ function applyLocationToBaseCaption(
                 if (/^(?:solo|pov|\d+\s*(?:girls?|boys?|others?)|multiple\s+(?:girls|boys))$/i.test(tag)) {
                     return true;
                 }
+                if (LOC_KEEP_FRAMING_RE.test(tag)) return true;
                 if (_locSegmentIsClause(tag)) return true;
                 if (placeOn && LOC_PLACE_RE.test(tag)) return false;
                 if (ioOn && LOC_INDOOR_OUTDOOR_RE.test(tag)) return false;

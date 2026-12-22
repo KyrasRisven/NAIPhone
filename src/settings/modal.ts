@@ -39,6 +39,7 @@ async function openSettingsModal(
     let tempEnableGenShortcut = (cur as any).enableGenShortcut === true;
     let tempEnableChatImages  = (cur as any).enableChatImages !== false;
     let tempFilterSameEmos    = (cur as any).filterSameEmos !== false;
+    let tempGroupTwoStepSpeaker = (cur as any).groupTwoStepSpeaker === true;
     let tempTheme             = cur.colorTheme || DEFAULT_THEME;
     let tempCustomBg          = _customBgOverride !== undefined ? _customBgOverride : (cur.customBackground || "");
     let tempCustomBgVerified  = _customBgVerifiedOverride !== undefined ? _customBgVerifiedOverride : (cur.customBackgroundVerified === true);
@@ -340,6 +341,7 @@ async function openSettingsModal(
                     style: { margin: "0 0 8px 0", fontSize: "0.85em" },
                     onChange: async (val: boolean) => {
                         await _hsSave({ hideAdultApps: val === true });
+                        onInstalledVersionsChanged();   // 9.1.12: the bridge follows this switch too
                         await _reopenHomeSettings();
                     }
                 }),
@@ -1604,6 +1606,30 @@ async function openSettingsModal(
                         })
                     ]
                 }),
+                api.v1.ui.part.row({
+                    style: { alignItems: "center", gap: "6px", margin: "0", padding: "0", flexWrap: "nowrap" },
+                    content: [
+                        api.v1.ui.part.box({
+                            style: { flexGrow: 1, minWidth: 0, margin: "0", padding: "0", border: "none", outline: "none", boxShadow: "none", background: "transparent" },
+                            content: [api.v1.ui.part.checkboxInput({
+                                label: "Pick group speaker in two steps (+1 short AI call)",
+                                initialValue: tempGroupTwoStepSpeaker,
+                                style: { border: "none", outline: "none", boxShadow: "none", background: "transparent" },
+                                onChange: (val) => { tempGroupTwoStepSpeaker = val; }
+                            })]
+                        }),
+                        api.v1.ui.part.button({
+                            iconId: "users",
+                            text: "",
+                            style: { width: "18px", minWidth: "18px", height: "18px", padding: "0", margin: "0", marginLeft: "auto", border: "none", background: "transparent", opacity: "0.7", pointerEvents: "none" },
+                            callback: async () => {}
+                        })
+                    ]
+                }),
+                api.v1.ui.part.text({
+                    text: "When nobody is named in a group chat, a short first AI call picks who replies next, then the reply runs as that character alone. Skipped when the speaker is already known.",
+                    style: { fontSize: "0.72em", opacity: "0.6", margin: "0 0 4px", lineHeight: "1.35" }
+                }),
     ];
     const _msgDisplayB: UIPart[] = [
                 (() => {
@@ -1862,6 +1888,7 @@ async function openSettingsModal(
                         ...buildBackgroundActivityRateControls({
                             rate: tempLustronActivityRate,
                             rateFirst: "minus",
+                            disabled: !_settingsAdultContentEnabled,
                             onRateChange: async (next) => {
                                 if (!_settingsAdultContentEnabled) return;
                                 tempLustronActivityRate = next;
@@ -1892,7 +1919,81 @@ async function openSettingsModal(
                             }
                         })
                     ]
-                })
+                }),
+                ...(() => {
+                    const extAppsWithPlayerAct = Array.from(_externalApps.values())
+                        .filter(m => !!m.playerActivity)
+                        .sort((a, b) => (a.playerActivity?.label || a.label).toLowerCase().localeCompare((b.playerActivity?.label || b.label).toLowerCase()));
+                    const extRows: UIPart[] = [];
+                    for (const m of extAppsWithPlayerAct) {
+                        if (m.adultOnly === true && shouldHideAdultApps(cur, _settingsAdultContentEnabled))
+                            continue;
+                        const isAdultBlocked = m.adultOnly === true && !_settingsAdultContentEnabled;
+                        const resolved = resolveExternalPlayerActivity(m, cur);
+                        const rowLabel = m.playerActivity!.label || `${m.emoji ? `${m.emoji} ` : ""}${m.label}`;
+                        extRows.push(api.v1.ui.part.row({
+                            style: { alignItems: "center", gap: "4px", margin: "0 0 6px 0", padding: "0", opacity: isAdultBlocked ? "0.45" : "1" },
+                            content: [
+                                api.v1.ui.part.box({
+                                    style: { flexGrow: "1", minWidth: 0, background: "transparent", border: "none", outline: "none", boxShadow: "none", margin: "0", padding: "0" },
+                                    content: [api.v1.ui.part.checkboxInput({
+                                        label: rowLabel,
+                                        initialValue: resolved.enabled,
+                                        disabled: isAdultBlocked,
+                                        style: { margin: "0", marginLeft: "0", padding: "0", paddingLeft: "0", border: "none", background: "transparent", outline: "none", boxShadow: "none" },
+                                        onChange: async (v) => {
+                                            if (isAdultBlocked) return;
+                                            await setExternalPlayerActivity(m.appId, { enabled: !!v }, true);
+                                        }
+                                    })]
+                                }),
+                                ...buildBackgroundActivityRateControls({
+                                    rate: resolved.rate,
+                                    rateFirst: "minus",
+                                    disabled: isAdultBlocked,
+                                    onRateChange: async (next) => {
+                                        if (isAdultBlocked) return;
+                                        await setExternalPlayerActivity(m.appId, { rate: next }, true);
+                                        await _reopenBgSettings();
+                                    }
+                                }),
+                                api.v1.ui.part.button({
+                                    iconId: "filter",
+                                    text: "",
+                                    disabled: isAdultBlocked,
+                                    style: {
+                                        width: "20px",
+                                        minWidth: "20px",
+                                        height: "20px",
+                                        padding: "0",
+                                        margin: "0",
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "center",
+                                        textAlign: "center",
+                                        opacity: isAdultBlocked ? "0.45" : "1"
+                                    },
+                                    callback: async () => {
+                                        if (isAdultBlocked) return;
+                                        if (modalHandle) modalHandle.close();
+                                        await openExternalPlayerActivityFilterModal(m.appId, async () => {
+                                            await _persistDraft();
+                                            await openSettingsModal(refreshCallback);
+                                        });
+                                    }
+                                })
+                            ]
+                        }));
+                    }
+                    if (!extRows.length) return [];
+                    return [
+                        api.v1.ui.part.text({
+                            text: "External apps",
+                            style: { fontSize: "0.75em", opacity: "0.65", margin: "8px 0 4px 0" }
+                        }),
+                        ...extRows
+                    ];
+                })()
             ];
         })());
     const _scrollrSection =         // ── Scrollr Preferences ──────────────────────────────────────────
@@ -3241,7 +3342,19 @@ async function openSettingsModal(
                 initialValue: _avatarWebp,
                 onChange: async (v: boolean) => { _avatarWebp = v; const ac = await getAppCache(); ac.avatar_webp = v; await saveAppCache(ac); }
             }),
-            api.v1.ui.part.text({ text: "WebP files are smaller, so more pictures fit under the 300 KB limit. Needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } })
+            api.v1.ui.part.text({ text: "WebP files are smaller, so more pictures fit under the 300 KB limit. Needs the bridge 8.4.27 or newer. Safari cannot make WebP, so there the picture stays as it is.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 2px", lineHeight: "1.3" } }),
+            api.v1.ui.part.row({
+                style: { alignItems: "center", gap: "6px", margin: "4px 0 0 0", width: "100%" },
+                content: [
+                    api.v1.ui.part.button({
+                        iconId: "image",
+                        text: "Convert Existing Contact Pictures to WebP",
+                        style: { flexGrow: 1, height: "24px", margin: "0", ..._leftAlignedBtn },
+                        callback: async () => { await convertAllContactAvatarsToWebp(refreshCallback); }
+                    })
+                ]
+            }),
+            api.v1.ui.part.text({ text: "Turns existing PNG and JPEG contact pictures into smaller WebP files. Needs the bridge 8.4.43 or newer.", style: { fontSize: "0.8em", opacity: 0.7, margin: "2px 0 2px", lineHeight: "1.3" } })
         ];
 
         return collapsibleSection(
@@ -3361,6 +3474,7 @@ async function openSettingsModal(
                             enableGenShortcut:  tempEnableGenShortcut,
                             enableChatImages:   tempEnableChatImages,
                             filterSameEmos:     tempFilterSameEmos,
+                            groupTwoStepSpeaker: tempGroupTwoStepSpeaker,
                             chatJustifyText:    tempChatJustifyText,
                             chatNewestAtTop:    tempChatNewestAtTop,
                             chatFontSize:       tempChatFontSize,

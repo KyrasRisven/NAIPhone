@@ -1,10 +1,10 @@
-# Planr plans bus (`naiphone:plans:*`, version 1.0)
+# Planr plans bus (`naiphone:plans:*`, version 1.2)
 
-**Target version:** Planr 1.1.0 and later. The `community` and `rsvp` fields need Planr 1.2.0.
+**Target version:** Planr 1.1.0 and later. The `community` and `rsvp` fields need Planr 1.2.0. The add message (section 10) needs Planr 1.8.0 and bus version 1.1. Its question to the player (`askPlayer`) needs Planr 1.9.0 and bus version 1.2.
 
 Planr shares its plans with other scripts over NovelAI's script messaging (`api.v1.messaging`). A reader can be Mapr, the main NAIPhone script, or any external app. The reader learns which characters are expected, where, and when. What the reader does with a plan is the reader's work: for example, it can add a line to a chat prompt or move a character to the place.
 
-Planr only answers. It sends no message into a chat and it moves no character.
+Planr only answers. It sends no message into a chat and it moves no character. Since bus version 1.1, another app can also add a plan (section 10).
 
 ## 1. Rules
 
@@ -23,6 +23,8 @@ Planr only answers. It sends no message into a chat and it moves no character.
 | `naiphone:plans:query` | Reader → Planr | `{ requestId, characterIds?, characterId?, fromTs?, toTs?, includeAllDay?, includeDone?, includeCancelled? }` |
 | `naiphone:plans:result` | Planr → Reader | `{ requestId, providerId, plansApiVersion, ok, error?, currTimestamp, personaId, plans, byCharacter }` |
 | `naiphone:plans:pushSnapshot` | Planr → Broadcast | `{ providerId, plansApiVersion, currTimestamp, personaId, plans, byCharacter }` |
+| `naiphone:plans:add` | Reader → Planr | `{ requestId, requesterId, appName?, kind?, title, note?, atTs, durationMin?, attendeeIds, placeText?, locationId?, subZoneId?, askPlayer? }` (bus 1.1, section 10) |
+| `naiphone:plans:addResult` | Planr → Reader | `{ requestId, providerId, plansApiVersion, ok, error?, planId, merged, status }` (bus 1.1, section 10) |
 
 ### Query
 
@@ -62,7 +64,7 @@ Each entry of `plans` is one plan on one day.
 | `placeText` | The place as words, or an empty string. |
 | `locationId`, `subZoneId` | Ids of the location provider's place and room, when the player picked a known place in the editor (since Planr 1.4.0). Empty strings for a place as words only. |
 | `status` | `confirmed` (in the future), `now` (in progress), `done`, `missed` or `cancelled`. |
-| `source` | `player` or `lorebook`. |
+| `source` | `player`, `lorebook`, `chat` or `story` (a found plan), or `app` (a plan from another app, since Planr 1.8.0). |
 | `community` | True for a community event: a plan that is open to every contact (since Planr 1.2.0). |
 | `major` | True for a major event: Planr keeps the plan in the story context however far away it is (since Planr 1.6.0). |
 | `rsvp` | The answers so far for a community event, by character id: `{ answer: "yes" \| "no" \| "maybe", reason }`. An empty object for other plans. A contact with no entry has no answer yet. |
@@ -185,3 +187,33 @@ The player can set hosts for a plan in the editor (**Hosts**), from the contacts
 - The player picks contacts under **With** in the plan editor.
 - A contact's name in the title or the note of a plan also adds that contact when the player saves. The full name always counts. A first name counts only when one contact has it.
 - Only a name that is new in the text adds a contact. So the player can remove such a contact under **With**, and the contact stays out.
+
+## 10. Add a plan (since Planr 1.8.0, bus version 1.1)
+
+Another app can add a plan to Planr. For example, Mapr suggests a plan when a character answers "later" to an invite. Since Planr 1.9.0, such a plan waits for the player's answer. A confirmed plan goes into a new snapshot, so each reader of the bus learns about the plan.
+
+| Field | Meaning |
+| --- | --- |
+| `requestId` | Any text. The answer has the same `requestId`. |
+| `requesterId`, `appName` | The app that adds the plan. The agenda shows "from" and `appName` (or `requesterId`). |
+| `kind` | `meetup`, `date`, `call`, `deadline` or `reminder`. Any other value counts as `meetup`. |
+| `title`, `note` | Text of the plan. 80 and 400 characters at most. |
+| `atTs` | Start time on the Hook B scale. It must be in the future. |
+| `durationMin` | Length in minutes. Without it, the length of the kind. |
+| `attendeeIds` | The characters of the plan. Planr leaves out the player and each id that is no contact. |
+| `placeText`, `locationId`, `subZoneId` | The place, as in a plan record. |
+| `askPlayer` | Since bus 1.2. Default `true`: the characters suggest the plan, and the player says yes or no first. `false`: the plan is confirmed at once. |
+
+- Send the message as a broadcast. Planr sends `naiphone:plans:addResult` directly to the script that asked.
+- Planr adds the plan with the source `app` and the reminder time of Planr's settings. `status` in the answer is `proposed` (a suggestion that waits for the player) or `confirmed`. Planr 1.8.0 sends no `status` and confirms at once.
+- A suggestion waits under **Proposed** in the agenda, with **Yes** and **No**. It is in no snapshot, and in no story context, until the player says yes. A save in the editor also counts as yes. A suggestion that is still open at its start time goes away.
+- Yes and No put the player's line into the chat of each character of the plan: **Sounds good.** or **Sorry, another time then.** (Planr's settings). Then Planr asks the host for a reply of the character in character, with a note that says the answer (`appendThreadMessages` with `triggerReply`, host API 1.16). With more than one character, Planr waits for each reply to end. An older host adds the line with no reply.
+- A plan of the same kind at the same place that starts 30 minutes or less apart gets the new characters instead: an open suggestion for a suggestion, a confirmed plan for a plan with `askPlayer: false`. Then `merged` is true, and `planId` names that plan. The same place means the same `locationId`, or, with no ids, the same `placeText`.
+- A repeated plan and a community event never get new characters this way.
+- `ok: false` comes with one of these errors:
+  - `sharing_off`: the player turned off **Share plans with other apps**.
+  - `clock_unknown`: Planr has no clock time yet.
+  - `time_past`: `atTs` is not in the future.
+  - `calendar_full`: Planr holds the most plans that it can keep.
+  - `bad_plan`: Planr could not read the plan.
+- A reader must not wait long for the answer. An older Planr does not answer at all.

@@ -3,7 +3,8 @@
 # There are two types of release, and you choose one when you run the workflow:
 #
 #   full release   tag v9.1.11, text from RELEASE_NOTES.md, with one .zip of the
-#                  scripts, the bridge and the apps
+#                  scripts, the bridge and the non-adult-only apps (adult-only
+#                  apps ship as individual app releases)
 #   one app        tag mapr-v1.0.57, text from apps/mapr/RELEASE_NOTES.md, with
 #                  the .naiscript file of that app
 #
@@ -154,7 +155,10 @@ jobs:
           cp dist/NAIPhone.naiscript "out/NAIPhone-v$VERSION.naiscript"
           cp dist/NAIPhone-Lite.naiscript "out/NAIPhone-Lite-v$VERSION.naiscript"
           cp bridge/NAIPhone-bridge.user.js out/
-          cp apps/*/*.naiscript out/
+          # Exclude adultOnly apps from the main distribution zip (they ship as individual app releases).
+          while IFS= read -r f; do
+            cp "$f" out/
+          done < <(jq -r '.apps[] | select(.adultOnly != true) | .file' apps/apps.json)
           # -j: all files at the top level, where pages-site.mjs looks for the bridge.
           zip -j "NAIPhone-$VERSION.zip" out/*
           echo "file=NAIPhone-$VERSION.zip" >> "$GITHUB_OUTPUT"

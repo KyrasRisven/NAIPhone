@@ -1,4 +1,4 @@
-# Pulse 1.3.0 — Live Test Checklist (NovelAI)
+# Pulse 1.4.0 — Live Test Checklist (NovelAI)
 
 Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.full.naiscript`) and `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` into a NovelAI story.
 
@@ -7,7 +7,7 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] Paste the built NAIPhone script and `apps/pulse/NAIPhone-ExtApp-Pulse.naiscript` into the story script settings.
 - [ ] Open the browser console and confirm zero QuickJS errors or parse errors during script load.
 - [ ] Open the phone home screen and confirm the `💓 Pulse` icon appears when adult content is on.
-- [ ] Open **Settings › Debug info** and confirm Pulse reports version `1.3.0` and Host API reports `1.14`.
+- [ ] Open **Settings › Debug info** and confirm Pulse reports version `1.4.0` and Host API reports `1.14`.
 
 ## 2. Adult Gate and Live Lock Screen
 
@@ -18,13 +18,15 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 - [ ] Open Pulse and confirm the lock screen shows the exact help text: `Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Pulse.`
 - [ ] Tick **Treat as adult** on the persona sheet (or set age to 18+) and tap **Re-check** to confirm Pulse unlocks.
 
-## 3. First-Run Persona Body and UI Layout
+## 3. First-Run Onboarding, Collapsible Sections, and UI Layout
 
-- [ ] Open Pulse for the first time with an adult persona and confirm it opens on the **Body** tab.
-- [ ] Select **Your body** (`penis`, `vulva`, or `both`) and confirm the prompt line disappears.
-- [ ] Open **Profiles**, pick an adult contact, type into **Turn-ons**, and toggle a chip to confirm `keepTyped` keeps unsaved text across redraws.
-- [ ] Expand **Fantasy / Unrealistic** and confirm all 19 trait checkboxes and the 6-trait cap toast work cleanly.
-- [ ] Resize the phone window around `380x600` and confirm tabs, meter bars, sliders, and collapsible sections scroll without clipping.
+- [ ] Open Pulse for the first time with an adult persona and `bodyWords` unset; confirm it stays on the **Scene** tab instead of redirecting to **Body**.
+- [ ] Open **Profiles**, pick an adult contact, expand **Fine-tune response** and **Fantasy / Unrealistic**, and toggle a checkbox or chip; confirm both sections stay open across redraws.
+- [ ] Open **Continuity & marks** on **Scene** and **More link options** on **Links**; confirm they stay open across taps and pressing **Enter** saves text inputs without requiring a button tap.
+- [ ] Type a custom beat nudge, tap **Set** (or press **Enter**), and confirm the text input clears and a **Clear** button appears next to `Queued beat:`.
+- [ ] Test `-15` / `+15` buttons for **Arousal** and **Poise** on a partner card and expand **Gas / Brake** to confirm the **Recent changes** log displays entries.
+- [ ] Open **💓** Quick Modal and **Suggest profile from lorebook** under a light NovelAI theme and confirm both modals keep a readable dark background.
+- [ ] Resize the phone window around `380x600` and confirm nav tabs (`Scene`, `Profiles`, `Links`, `Body`, `Settings`, with active counts) do not wrap unevenly and scroll cleanly.
 
 ## 4. Messenger and Roleplay Context Injection (API 1.13)
 
@@ -37,11 +39,11 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 
 ## 5. Messenger Status Bar Button and Quick Modal
 
-- [ ] In **Pulse › Settings**, set **Messenger status bar button** to `Quick modal`, return to an adult chat, and confirm the `💓` button sits beside Director and CoT.
-- [ ] Tap `💓` and confirm the Quick Modal shows partner meters, Gas / Brake balance, pace lock, self-touch, nudges, **Stop / Pull back**, **Log climax**, **Cool down**, **Mute this chat**, and **Open Pulse ›**.
+- [ ] In a new story, confirm **Pulse › Settings › 💓 button in Messenger chats** is on `Quick modal`, return to an adult chat, and confirm the `💓` button sits beside Director and CoT.
+- [ ] Tap `💓` and confirm the Quick Modal shows partner meters, Gas / Brake balance, pace lock, self-touch, nudges, **Stop / Pull back**, **Log climax**, **Cool down**, **Mute this chat**, and **Open Pulse ›**. Confirm **Log climax** asks for a second tap, and that taps in the modal respond without a delay.
 - [ ] Tap **Mute this chat** and confirm Pulse context vanishes from Context Preview for that thread.
 - [ ] Tap **Unmute Pulse** in the Quick Modal banner and confirm context returns.
-- [ ] Switch **Messenger status bar button** to `Open Pulse` and confirm tapping `💓` opens the full Pulse app directly on that chat scene (`deep_link`).
+- [ ] Switch **💓 button in Messenger chats** to `Open Pulse` and confirm tapping `💓` opens the full Pulse app directly on that chat scene (`deep_link`).
 - [ ] Open a chat with an underage or unknown-age contact and confirm the `💓` button does not render.
 
 ## 6. Live AI Simulation Quality
@@ -92,12 +94,12 @@ Use this checklist after you paste `dist/NAIPhone.naiscript` (or `dist/NAIPhone.
 
 ## 11. Shared Sensation Links
 
-- [ ] Open the **Links** modal from **Scene** or **Profile**, add and remove a link, and change `delay` (`instant`, `next_turn`, `5m`–`120m`), `anatomyMap` (`vague`, `converted`, `actual`), and `climaxMode` (`edge_only`, `can_climax`, `force_sync`, `mutual_lock`).
+- [ ] Tap **Links** in a scene or **Shared links** on a profile, confirm the **Links** tab opens with that character as **To**, confirm **From** and **To** open one name list at a time, add and remove a link, and change `delay` (`instant`, `next_turn`, `5m`–`120m`), `anatomyMap` (`vague`, `converted`, `actual`), and `climaxMode` (`edge_only`, `can_climax`, `force_sync`, `mutual_lock`).
 - [ ] Confirm conflict warnings appear when combining `mutual_lock` with `orgasm_lock` or a non-instant delay.
-- [ ] Add a `## pulse:link=` tag to a character's lorebook entry, confirm it syncs into Pulse, delete it in the **Links** modal, and reload to confirm `dismissedLoreLinks` keeps it dismissed.
+- [ ] Add a `## pulse:link=` tag to a character's lorebook entry, confirm it syncs into Pulse, delete it in the **Links** tab, and reload to confirm `dismissedLoreLinks` keeps it dismissed.
 - [ ] Verify `mirror`, `steal`, and `split` transfer scaling and `anatomyMap` wording in **Context Preview**.
 - [ ] Queue a `next_turn` or phone-clock-minute delayed echo, confirm it delivers on time, and confirm Undo / Redo / Delete cancels pending echoes from the undone passage.
-- [ ] Trigger a link while the receiving contact is off-screen and confirm the hit appears in the **Links** modal and as a calm ambient whisper, flips to `[seen]` when the contact returns on-screen, and reverts to `[new]` on Undo.
+- [ ] Trigger a link while the receiving contact is off-screen and confirm the hit appears in the **Links** tab and as a calm ambient whisper, flips to `[seen]` when the contact returns on-screen, and reverts to `[new]` on Undo.
 - [ ] Confirm links cannot target or propagate to an underage or unknown-age contact.
 
 ## 12. Cross-App Integrations

@@ -252,6 +252,6 @@ function textingStyleInstruction(level: number): string {
     const rule = TEXTING_STYLE_RULE[Math.max(0, Math.min(4, level))];
     if (!rule) return "";
     // 9.1.12: shorter. The two example sentences only said the first one again.
-    return `[ Texting style: ${rule} This is only how they type, not what they say or how smart they are. It does not apply to narration, thoughts or actions. ]`;
+    return `- **Texting style:** ${rule} This is only how they type, not what they say or how smart they are. It does not apply to narration, thoughts, or actions.`;
 }
 

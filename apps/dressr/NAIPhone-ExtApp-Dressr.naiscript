@@ -2,7 +2,7 @@
 compatibilityVersion: naiscript-1.0
 id: naiphone-ext-dressr
 name: NAIPhone ExtApp - Dressr
-version: 1.17.1
+version: 1.18.0
 description: Closet manager for NAIPhone characters - what they own and wear, saved outfits, try-on photos, and the slot-based wardrobe outfit provider.
 author: NAIPhone
 memoryLimit: 16
@@ -17,12 +17,12 @@ memoryLimit: 16
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const NAIPHONE_EXT_API_VERSION = "1.5";
 // 1.3.0: this app's own version, sent in the manifest for NAIPhone's Settings › Debug info.
-const DRESSR_VERSION = "1.17.1";
+const DRESSR_VERSION = "1.18.0";
 const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
 const DRESSR_STORAGE_KEY = "dressr_state_v1";
-const DRESSR_CONTEXT_HEADER = "[ 👗 Dressr Wardrobe ]";
+const DRESSR_CONTEXT_HEADER = "## Current Outfits";
 const DRESSR_DATA_START = "<<<DRESSR_DATA>>>";
 const DRESSR_DATA_END = "<<<END_DRESSR_DATA>>>";
 
@@ -828,7 +828,9 @@ const DEFAULT_SETTINGS: DressrSettings = {
     storyContextSyncEnabled: true,
     storyContextSceneOnly: true,
     followTimeAndWeather: false,
-    autoMatchLocationOutfits: false,
+    // 1.18.0: on by default. A player with a location app most likely wants the
+    // clothes to follow the place. A saved story keeps its own value.
+    autoMatchLocationOutfits: true,
     autoGenerateLocationOutfits: false,
     autoParseLoreDressrData: true,
     ignoreLoreDressrData: false,
@@ -1652,18 +1654,38 @@ function ensureWardrobe(state: DressrState, characterId: string): CharacterWardr
 // NAIPhone External Protocol & RPC Client
 // =============================================================================
 
+let _hostSupportsBusSwitch = false;
+let _dressrContextSyncTimer: any = null;
+const _lastWardrobePushKey: Record<string, string> = {};
+function _scheduleDressrStoryContextSync(): void {
+    if (_dressrContextSyncTimer !== null) return;
+    try {
+        _dressrContextSyncTimer = api.v1.timers.setTimeout(async () => {
+            _dressrContextSyncTimer = null;
+            try {
+                await syncDressrStoryContext(await loadState());
+            } catch { }
+        }, 100);
+    } catch { }
+}
+
 async function sendToHost(payload: Record<string, any>): Promise<void> {
+    const isDiscover = payload && payload.type === "host:discover";
     const msg = {
         protocol: NAIPHONE_EXT_PROTOCOL,
         apiVersion: NAIPHONE_EXT_API_VERSION,
         appId: DRESSR_APP_ID,
         senderScriptId: getSelfScriptId(),
-        ...(_hostScriptId ? { targetScriptId: _hostScriptId } : {}),
+        ...(!isDiscover && _hostScriptId ? { targetScriptId: _hostScriptId } : {}),
         ...payload
     };
     try {
         const msgApi = (api.v1 as any).messaging;
         if (!msgApi) return;
+        if (!isDiscover && _hostScriptId && typeof msgApi.send === "function") {
+            await msgApi.send(_hostScriptId, msg);
+            return;
+        }
         if (typeof msgApi.broadcast === "function") {
             await msgApi.broadcast(msg);
             return;
@@ -1742,6 +1764,19 @@ async function registerWithHost(): Promise<void> {
             // 1.1.0: nothing left to do in the background without wishlists and shipping.
             hasBackgroundActivity: false,
             skipCachedLaunchRender: true
+        },
+        bus: {
+            subscribe: [
+                "naiphone:clock:tick",
+                "naiphone:gallery:purged",
+                "naiphone:location:invalidated",
+                "naiphone:outfit:*",
+                "dressr:outfit:*"
+            ],
+            provides: [
+                { topic: "naiphone:outfit:*", priority: 60, providerId: DRESSR_PROVIDER_ID },
+                { topic: "dressr:outfit:*", priority: 60, providerId: DRESSR_PROVIDER_ID }
+            ]
         }
     });
 
@@ -3801,19 +3836,34 @@ function computeCoverageDiff(
     return diff;
 }
 
-// Sends to every script, with no target, so any app can listen.
+// Sends to every subscribed script via Core bus switch (or broadcast on older hosts).
 async function broadcastToApps(payload: Record<string, any>): Promise<void> {
     try {
         const msgApi = (api.v1 as any).messaging;
-        if (!msgApi || typeof msgApi.broadcast !== "function") return;
-        await msgApi.broadcast({
+        if (!msgApi) return;
+        const inner = {
             protocol: NAIPHONE_EXT_PROTOCOL,
             apiVersion: NAIPHONE_EXT_API_VERSION,
             appId: DRESSR_APP_ID,
             providerId: DRESSR_PROVIDER_ID,
             senderScriptId: getSelfScriptId(),
             ...payload
-        });
+        };
+        if (_hostSupportsBusSwitch && _hostScriptId && typeof msgApi.send === "function" && payload?.type) {
+            await msgApi.send(_hostScriptId, {
+                protocol: NAIPHONE_EXT_PROTOCOL,
+                apiVersion: NAIPHONE_EXT_API_VERSION,
+                type: "naiphone:bus:packet",
+                mode: "event",
+                topic: String(payload.type),
+                payload: inner,
+                senderScriptId: getSelfScriptId(),
+                targetScriptId: _hostScriptId
+            });
+            return;
+        }
+        if (typeof msgApi.broadcast !== "function") return;
+        await msgApi.broadcast(inner);
     } catch (e) {
         api.v1.error(`[Dressr] broadcast(${String(payload.type || "?")}) failed: ${formatErr(e)}`);
     }
@@ -4396,20 +4446,29 @@ async function pushAllActiveOutfitSnapshots(
 ): Promise<void> {
     // 1.14.0: the places first, several at a time. pushWardrobeForCharacter reads them from the cache.
     await forEachLimited(Object.keys(state.wardrobes), 8, async cid => { await fetchCharacterLocationStatus(cid); });
+    const batchSnaps: Record<string, any>[] = [];
     for (const cid of Object.keys(state.wardrobes)) {
         const snap = assembleOutfitSnapshot(state, cid);
         const coverage = computeCoverageForCharacter(state, cid);
         if (snap.mode !== "default") {
-            await sendToHost({
+            const p = {
                 type: "naiphone:outfit:pushSnapshot",
                 ...buildCorePushSnapshotPayload(snap, reason, coverage)
-            });
+            };
+            if (_hostSupportsBusSwitch) {
+                batchSnaps.push(p);
+            } else {
+                await sendToHost(p);
+            }
         }
         await publishCoverageForCharacter(state, cid, coverageReason || reason, {
             next: coverage,
             force: coverageReason === "adult_toggle"
         });
         await pushWardrobeForCharacter(state, cid);
+    }
+    if (_hostSupportsBusSwitch && batchSnaps.length) {
+        await sendToHost({ type: "naiphone:outfit:pushBatch", snapshots: batchSnaps });
     }
     await syncDressrStoryContext(state);
 }
@@ -4465,7 +4524,7 @@ async function forEachLimited<T>(list: T[], limit: number, fn: (x: T) => Promise
 
 // ── Outfits for a place, made by AI (1.13.0) ────────────────────────────────
 // With the setting "autoGenerateLocationOutfits" on, a character who goes to
-// a place whose outfit hint (Mapr's suggestedOutfitCategory) has no saved
+// a place whose outfit hint (suggestedOutfitCategory of the location hook) has no saved
 // outfit of that category gets one from ✨ Generate Outfit. One generation
 // runs at a time, so a schedule that moves many characters at once does not
 // start a burst of them. A failed generation waits LOCATION_GEN_RETRY_MS
@@ -4481,7 +4540,7 @@ const _lastLocationCategory: Record<string, OutfitCategory> = {};
 
 // =============================================================================
 // 1.15.0: Follow the time and the weather (setting followTimeAndWeather, off by default)
-// Night at home (or at no known place): a saved Sleepwear outfit goes on, and
+// Night at home: a saved Sleepwear outfit goes on, and
 // the earlier clothes come back in the morning or when they leave. Outdoors in
 // wet or cold weather: a coat or jacket from the closet goes on over the
 // clothes, and comes off again. Both happen once: after the player changes the
@@ -4564,7 +4623,9 @@ async function ambientCheckFor(state: DressrState, cid: string): Promise<boolean
     if (on && loc.known && !loc.isHome && badWeather && loc.outdoors === undefined) loc = await fetchCharacterLocationStatus(cid, true);
     const away = loc.known && !loc.isHome;
     const wantCoat = on && away && badWeather && loc.outdoors === true;
-    const wantSleepwear = on && clock.night && !away;
+    // 1.17.2: only at a known home. Before, a character at no known place (no
+    // location app, or a place that the app does not know) also went to bed.
+    const wantSleepwear = on && clock.night && loc.known && loc.isHome;
     const amb: AmbientWear = { ...(w.ambient || {}) };
     const store = () => { if (amb.night || amb.coat) w.ambient = amb; else delete w.ambient; };
     let changed = false;
@@ -9411,12 +9472,12 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
     // the story context only while that character is in the scene. body keeps
     // all the lines for an older NAIPhone, which ignores sections.
     const sections: { characterId: string; body: string }[] = [];
-    for (const [cid, w] of Object.entries(state.wardrobes)) {
+    for (const [cid] of Object.entries(state.wardrobes)) {
         const lines: string[] = [];
         // A wardrobe whose contact is gone (or a stray id) has no name to show.
         const contact = getContactById(cid);
         if (!contact) continue;
-        const { wearable, props } = getEquippedItemsForCharacter(state, cid);
+        const { wearable } = getEquippedItemsForCharacter(state, cid);
         const charName = contact.displayName;
         const snap = assembleOutfitSnapshot(state, cid);
         const extOv = _externalOverrideByChar[cid];
@@ -9434,27 +9495,11 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
             if (closetWearable.length > 0) {
                 // 1.5.0: the story is told which pieces are locked on.
                 const desc = closetWearable.map(it => (it.proseSummary || it.name) + (it.lock ? lockStoryNote(it.lock) : "")).join(", ");
-                lines.push(`${charName} is currently wearing: ${desc}${stateNoteStr}.`);
+                lines.push(`- ${charName} is wearing ${desc}${stateNoteStr}.`);
             } else if (snap.mode !== "default" && snap.emptySlotProseNotes.some(n => n === "nude" || n === "topless" || n === "bottomless" || n === "topless and bottomless underneath")) {
-                lines.push(`${charName} is currently wearing: ${snap.proseSummary}.`);
+                const pureState = /^(?:nude|topless|bottomless|barefoot|braless|no\s+)/i.test(snap.proseSummary.trim());
+                lines.push(pureState ? `- ${charName} is ${snap.proseSummary}.` : `- ${charName} is wearing ${snap.proseSummary}.`);
             }
-        }
-        if (props.length > 0) {
-            const propDesc = props.map(it => it.proseSummary || it.name).join(", ");
-            lines.push(`${charName} has in their room: ${propDesc}.`);
-        }
-        // 1.0.21: the rest of the closet, and whether they can get to it from where they are.
-        const wornIds = new Set(Object.values(w.equippedBySlot).filter(Boolean) as string[]);
-        const spare = w.ownedItemIds.map(id => state.itemsById[id])
-            .filter((it): it is DressrItem => !!it && !wornIds.has(it.id) && it.slot !== "room_prop" && (isIntimateAllowed(state, cid) || !isIntimateItem(it)))
-            .map(it => it.name);
-        if (spare.length > 0) {
-            const loc = _characterLocationCache[cid];
-            const away = !!(loc && loc.known && !loc.isHome);
-            const listed = spare.length > 12 ? `${spare.slice(0, 12).join(", ")} and ${spare.length - 12} more` : spare.join(", ");
-            lines.push(away
-                ? `${charName}'s other clothes are at home, out of reach while they are ${placePhrase(loc!.locationLabel)}: ${listed}.`
-                : `${charName}'s other clothes, at home: ${listed}.`);
         }
         if (lines.length) sections.push({ characterId: cid, body: lines.join("\n") });
     }
@@ -12077,7 +12122,7 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                 {
                     kind: "checkboxInput",
                     fieldKey: "opt_autoMatchLocationOutfits",
-                    label: "Auto-equip a matching Saved Outfit on Mapr category change (rotates non-recent outfits; stays put if same category)",
+                    label: "Match outfits to the place: when a location app sends an outfit hint for the place of a character (such as Office or Sleepwear), a saved outfit of that type goes on. It picks one not worn lately, and changes nothing when the clothes already match",
                     initialValue: s.autoMatchLocationOutfits,
                     changeActionId: "toggle_setting",
                     payload: { key: "autoMatchLocationOutfits" }
@@ -12095,7 +12140,7 @@ function buildOptionsScreen(state: DressrState): ExternalUiNode[] {
                 {
                     kind: "checkboxInput",
                     fieldKey: "opt_autoGenerateLocationOutfits",
-                    label: "Generate a missing outfit with AI: when a character goes to a place whose outfit type (such as Pool or Office) has no saved outfit, ✨ Generate Outfit makes one. With Auto-equip on, it also goes on. Each outfit uses one AI generation",
+                    label: "Generate a missing outfit with AI: when a character goes to a place whose outfit type (such as Pool or Office) has no saved outfit, ✨ Generate Outfit makes one. With Match outfits to the place on, it also goes on. Each outfit uses one AI generation",
                     initialValue: s.autoGenerateLocationOutfits,
                     changeActionId: "toggle_setting",
                     payload: { key: "autoGenerateLocationOutfits" }
@@ -14344,6 +14389,8 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     // Host Ready / Core Ready
     if (msgType === "host:ready" || msgType === "naiphone:core:ready") {
         _hostReady = true;
+        if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) _hostSupportsBusSwitch = true;
+        else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) _hostSupportsBusSwitch = true;
         if (data.hostVersion) _hostVersion = String(data.hostVersion);
         if (data.extHooksVersion) _hostHooksVersion = String(data.extHooksVersion);
         syncAdultFlagFromPayload(data);
@@ -14493,6 +14540,8 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         if (!cid || cid === "*") return;
         const state = await loadState();
 
+        const prevLoc = _characterLocationCache[cid];
+        const prevAwayKey = prevLoc ? `${prevLoc.known ? 1 : 0}|${prevLoc.isHome ? 1 : 0}|${prevLoc.locationLabel || ""}` : "";
         const parsedLoc = parseLocationStatusFromPayload(cid, data);
         // 1.1.2: a cleared location clears "away" too. Before, the last known
         // place stayed cached, so the home closet stayed out of reach.
@@ -14501,11 +14550,13 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         } else {
             delete _characterLocationCache[cid];
         }
+        const nextAwayKey = parsedLoc.known ? `1|${parsedLoc.isHome ? 1 : 0}|${parsedLoc.locationLabel || ""}` : "";
         // 1.0.21: home closet in or out of reach. 1.1.2: the story text too,
         // which still said "out of reach while at Office" after they got home.
-        if (state.wardrobes[cid]) {
+        if (state.wardrobes[cid] && (prevAwayKey !== nextAwayKey || !_lastWardrobePushKey[cid])) {
+            _lastWardrobePushKey[cid] = nextAwayKey;
             await pushWardrobeForCharacter(state, cid);
-            await syncDressrStoryContext(state);
+            _scheduleDressrStoryContextSync();
         }
 
         // 1.13.0: the place's outfit category, for an outfit that the AI makes later.

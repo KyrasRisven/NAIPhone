@@ -476,7 +476,7 @@ async function fashionSenseFor(lorebookId: string, override?: string): Promise<s
         const sh = await getCharacterSheet(lorebookId);
         const cl = String((sh?.fields as any)?.clothing || "").trim();
         if (cl) return cl;
-        const ents = await api.v1.lorebook.entries();
+        const ents = await getLorebookEntriesBrief();
         const le = (ents || []).find((x: any) => x && x.id === lorebookId);
         const t = String(le?.text || "").trim();
         if (t) return `(work it out from their lorebook entry)\n${t.slice(0, 2500)}`;

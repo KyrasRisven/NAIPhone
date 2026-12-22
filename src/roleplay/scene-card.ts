@@ -104,19 +104,19 @@ async function saveSceneCard(threadId: string, card: SceneCard | null): Promise<
 }
 function sceneCardInstruction(card: SceneCard, name: string, userName = "the other person", onCall = false, askChanges = true): string {
     const lines: string[] = [];
-    if (onCall) lines.push(`ON A CALL: ${name} and ${userName} are in different places and talk on the phone. They hear each other. ${name} cannot see ${userName} or ${userName}'s place.`);
-    if (card.together === true && !onCall) lines.push(`IN PERSON: ${name} and ${userName} are together, face to face. They can see and hear each other.`);
-    if (card.together === false && !onCall) lines.push(`APART: ${name} and ${userName} are in different places, texting. ${name} knows only what ${userName} texts, not what narration says about ${userName}'s side.`);
-    if (card.place.trim()) lines.push(`Place: ${card.place.trim()}`);
-    if (card.present.trim()) lines.push(`Present: ${card.present.trim()}`);
-    if (card.wearing.trim()) lines.push(`${name} is wearing: ${card.wearing.trim()}`);
-    if (card.also.trim()) lines.push(`Also true: ${card.also.trim()}`);
+    if (onCall) lines.push(`- **Mode:** ON A CALL — ${name} and ${userName} are in different places talking on the phone. They hear each other but cannot see each other or what narration says about the other's side.`);
+    if (card.together === true && !onCall) lines.push(`- **Mode:** IN PERSON — ${name} and ${userName} are together, face to face. They can see and hear each other.`);
+    if (card.together === false && !onCall) lines.push(`- **Mode:** APART — ${name} and ${userName} are in different places, texting. ${name} knows only what ${userName} texts, not what narration says about ${userName}'s side.`);
+    if (card.place.trim()) lines.push(`- **Place:** ${card.place.trim()}`);
+    if (card.present.trim()) lines.push(`- **Present:** ${card.present.trim()}`);
+    if (card.wearing.trim()) lines.push(`- **Wearing (${name}):** ${card.wearing.trim()}`);
+    if (card.also.trim()) lines.push(`- **Also true:** ${card.also.trim()}`);
     const head = lines.length
-        ? `[ SCENE CARD: what is true right now. It beats anything said earlier about place or clothes.\n${lines.join("\n")} ]`
+        ? `## Scene Card (True Right Now)\nOverrides anything said earlier about place or clothes.\n${lines.join("\n")}`
         : "";
     if (!card.auto || !askChanges) return head;
     const rule = sceneChangeItem(card, name);
-    return head ? `${head}\n[ ${rule} ]` : `[ ${rule} ]`;
+    return head ? `${head}\n- ${rule}` : `- ${rule}`;
 }
 // 9.1.12: the SCENE line as one item of the OPTIONAL LINES list (reply-notes.ts).
 function sceneChangeItem(card: SceneCard, name: string): string {

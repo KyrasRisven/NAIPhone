@@ -3,8 +3,8 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
-updatedAt: 1797638400000
-version: 1.0.60
+updatedAt: 1797897600000
+version: 1.0.63
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,14 +16,14 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.60";
+const APP_VERSION = "1.0.63";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
 const STORAGE_KEY_STATE = "mapr_state_v1";
-const CONTEXT_HEADER = "[ 📍 Mapr Locations & Presence ]";
+const CONTEXT_HEADER = "## Locations and Presence";
 const CONTEXT_PRIORITY = 42;
 const MAX_TRAVEL_LOG = 60;
 const MAX_SCENE_PHOTOS = 16;
@@ -33,6 +33,10 @@ const PLAN_LOOK_AHEAD_MINUTES = 1440;  // how far ahead one question looks
 const PLAN_MIN_MINUTES = 30;           // a plan with no length holds a character this long
 const PLAN_MAX_LEAD_MINUTES = 90;      // the most minutes a character leaves early
 const PLAN_STALE_AHEAD_MINUTES = 3 * 1440;
+// 1.0.61: a "later" answer to an invite adds a Planr plan (naiphone:plans:add).
+const PLAN_ADD_WAIT_MS = 2500;         // how long Mapr waits for the answer of Planr
+const LATER_PLAN_MINUTES = 120;        // length of the plan, as the stay of an accepted invite
+const LATER_DEFAULT_MINUTES = 120;     // start of the plan when the answer names no time
 
 // ============================================================================
 // Constants: Categories, Time Blocks, Travel Modes & Default Prompts
@@ -537,9 +541,11 @@ const DEFAULT_PROMPTS = {
         "- Consider personality, relationship, current & upcoming schedule commitments (school, work, night classes), opening hours, and venue appropriateness.",
         "- If {{CHAR_NAME}} is OUT SICK today, they must DECLINE going out to other venues (they may only accept a quiet visit if the destination is their own home).",
         "- If a [School] or [Work] commitment is active right now or starts very soon, prefer 'later' (after it ends) or 'declined' unless they have a strong lore reason to skip.",
+        "- With 'later', set laterTime to the time when {{CHAR_NAME}} can be at {{DEST_NAME}}, today or tomorrow. The reply must name the same time.",
         "Return ONLY valid JSON with no markdown fences:",
         "{",
         "  \"decision\": \"accepted\" | \"later\" | \"declined\",",
+        "  \"laterTime\": \"HH:MM on a 24-hour clock (only for later)\",",
         "  \"etaMinutes\": 15,",
         "  \"reply\": \"1-2 short natural in-character text sentences\",",
         "  \"arrivalActivity\": \"short present-participle activity upon arriving\"",
@@ -625,6 +631,8 @@ const DEFAULT_SETTINGS = {
     narrativeMoves: true,
     // 1.0.47: characters go to the plans that Planr shares.
     followPlanrPlans: true,
+    // 1.0.61: a "later" answer to an invite adds a plan to Planr.
+    laterInvitePlans: true,
     // 1.0.33: places that serve alcohol need this age (1-99).
     drinkingAge: 21
 };
@@ -6058,18 +6066,20 @@ function unwrapEnvelope(arg0, arg1) {
     return null;
 }
 
+let _hostSupportsBusSwitch = false;
 async function sendToHost(payload, preferDirect) {
     const msgApi = api && api.v1 ? api.v1.messaging : null;
     if (!msgApi) return;
+    const isDiscover = payload && payload.type === "host:discover";
     const envelope = Object.assign({}, payload, {
         protocol: APP_PROTOCOL,
         apiVersion: APP_API_VERSION,
         extHooksVersion: HOOKS_API_VERSION,
         senderScriptId: getSelfScriptId(),
-        targetScriptId: _hostScriptId || undefined
+        targetScriptId: isDiscover ? undefined : (_hostScriptId || undefined)
     });
     try {
-        if (preferDirect && _hostScriptId && typeof msgApi.send === "function") {
+        if (!isDiscover && _hostScriptId && typeof msgApi.send === "function") {
             await msgApi.send(_hostScriptId, envelope);
             return;
         }
@@ -6149,6 +6159,22 @@ async function registerAppWithHost() {
             hasBackgroundActivity: true,
             backgroundWeight: 16,
             skipCachedLaunchRender: true
+        },
+        bus: {
+            subscribe: [
+                "naiphone:clock:tick",
+                "naiphone:gallery:purged",
+                "naiphone:outfit:invalidated",
+                "naiphone:narrative:passage",
+                "naiphone:scene:switched",
+                "naiphone:plans:*",
+                "naiphone:location:*",
+                "naiphone:schedule:*"
+            ],
+            provides: [
+                { topic: "naiphone:location:*", priority: 60, providerId: APP_ID },
+                { topic: "naiphone:schedule:*", priority: 60, providerId: APP_ID }
+            ]
         }
     }, false);
 }
@@ -6360,6 +6386,30 @@ async function pushAllHookDLocationSnapshots(state) {
     const cids = Object.keys(state.presence || {});
     for (let i = 0; i < cids.length; i++) if (ids.indexOf(cids[i]) === -1) ids.push(cids[i]);
     const pushed = new Set();
+    if (_hostSupportsBusSwitch) {
+        const batchSnaps = [];
+        const batchClears = [];
+        for (let i = 0; i < ids.length; i++) {
+            const id = ids[i];
+            const snap = buildLocationSnapshotForCharacter(state, id);
+            if (snap) {
+                batchSnaps.push(Object.assign({ type: "naiphone:location:pushSnapshot" }, snap));
+                pushed.add(id);
+            } else {
+                batchClears.push({ characterId: id, providerId: APP_ID });
+            }
+        }
+        _hookDPushedIds.forEach(function (id) {
+            if (!pushed.has(id) && ids.indexOf(String(id)) === -1) {
+                batchClears.push({ characterId: id, providerId: APP_ID });
+            }
+        });
+        if (batchSnaps.length || batchClears.length) {
+            await sendToHost({ type: "naiphone:location:pushBatch", snapshots: batchSnaps, clears: batchClears }, true);
+        }
+        _hookDPushedIds = pushed;
+        return;
+    }
     for (let i = 0; i < ids.length; i++) {
         const id = ids[i];
         const snap = buildLocationSnapshotForCharacter(state, id);
@@ -6749,20 +6799,21 @@ function buildContextParts(state) {
     const openText = isLocationOpenNow(protagLoc, hour) ? "open" : "closed to the public";
     const envKind = (protagSub ? protagSub.isIndoor : protagLoc.isIndoor) ? "indoors" : "outdoors";
 
+    const playerName = _personaInfo.displayName || "Player";
     const lines = [];
     const wherePhrase = protagSub
         ? (protagSub.name + " at " + protagLoc.name)
         : protagLoc.name;
     const distPhrase = isOffMapLocation(protagLoc)
-        ? (" (off-map, " + getOffMapDistanceUnits(protagLoc) + " units from town" + (dist ? (", " + dist.name) : "") + ")")
+        ? (" (outside town" + (dist ? (", " + dist.name) : "") + ")")
         : (dist ? (" in " + dist.name) : "");
     const protagUni = resolveActiveProtagonistUniform(state);
     const protagUniBit = protagUni
         ? (", " + (protagUni.prose || ("wearing " + protagUni.name)))
         : "";
     lines.push(
-        (_personaInfo.displayName || "Player") + " is currently at " + wherePhrase + distPhrase + protagUniBit +
-        " (" + envKind + ", " + openText + "; " + timeStr + ", " + wLabel + ")."
+        playerName + " is at " + wherePhrase + distPhrase + protagUniBit +
+        " (" + envKind + ", " + openText + ", " + timeStr + ", " + wLabel + ")."
     );
     if (protagLoc.description) {
         lines.push("Atmosphere: " + protagLoc.description);
@@ -6794,39 +6845,43 @@ function buildContextParts(state) {
             // the player's scene. A tag says the player cannot see it.
             const otherLoc = state.locations[pr.locationId];
             if (!otherLoc) continue;
-            const gpsTag = pr.sharingLocation === false ? " (GPS off: " + (_personaInfo.displayName || "Player") + " does not know this)" : "";
+            const hiddenTag = pr.sharingLocation === false ? " (" + playerName + " does not know this)" : "";
             if (pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]) {
                 const dest = state.locations[pr.travelTargetLocationId];
                 const rem = Math.max(1, (pr.travelEtaMinutes || 10) - (pr.travelElapsedMinutes || 0));
+                const etaText = rem === 1 ? "about 1 minute" : ("about " + rem + " minutes");
                 if (pr.travelPurpose === "change_at_home_for_uniform" && pr.travelFinalLocationId && state.locations[pr.travelFinalLocationId]) {
                     const finalDest = state.locations[pr.travelFinalLocationId];
                     const resDetour = resolveLocationUniformForCharacter(state, c.lorebookId, finalDest);
                     const detourUniName = resDetour ? resDetour.name : getLocationUniformLabel(finalDest);
-                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (~" + rem + "m)" + gpsTag);
+                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (" + etaText + " away)" + hiddenTag);
                 } else {
-                    elsewhere.push(c.displayName + " is en route to " + dest.name + " (~" + rem + "m away)" + gpsTag);
+                    elsewhere.push(c.displayName + " is on the way to " + dest.name + " (" + etaText + " away)" + hiddenTag);
                 }
             } else {
-                const uniTxt = pr.activeUniformLocationId ? (" [" + (pr.activeUniformProse || ("wearing " + pr.activeUniformName)) + "]") : "";
-                const act = pr.activityText ? (" — " + pr.activityText) : "";
-                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + act + gpsTag);
+                const uniTxt = pr.activeUniformLocationId ? (", " + (pr.activeUniformProse || ("wearing " + pr.activeUniformName))) : "";
+                const act = pr.activityText ? (" (" + pr.activityText + ")") : "";
+                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + act + hiddenTag);
             }
         }
     }
 
     if (coLocated.length > 0) {
-        lines.push((playerSubId ? ("In the same spot as " + (_personaInfo.displayName || "Player") + " (" + protagSub.name + "): ") : "Present here right now: ") + coLocated.join("; ") + ".");
+        lines.push(playerSubId ? ("### In " + protagSub.name + " with " + playerName) : "### Present Here");
+        for (let i = 0; i < coLocated.length; i++) lines.push("- " + coLocated[i] + ".");
     } else if (otherRooms.length === 0) {
-        lines.push("No known contacts are currently co-located here.");
+        lines.push("No other known characters are here.");
     } else {
-        lines.push("Nobody else is in the same spot as " + (_personaInfo.displayName || "Player") + " (" + protagSub.name + ").");
+        lines.push("Nobody else is in " + protagSub.name + " with " + playerName + ".");
     }
     if (otherRooms.length > 0) {
-        lines.push("Elsewhere at " + protagLoc.name + " (not in the same spot): " + otherRooms.join("; ") + ".");
+        lines.push("### Elsewhere at " + protagLoc.name);
+        for (let i = 0; i < otherRooms.length; i++) lines.push("- " + otherRooms[i] + ".");
     }
-
     if (elsewhere.length > 0) {
-        lines.push("Other known locations: " + elsewhere.slice(0, 10).join("; ") + ".");
+        lines.push("### Elsewhere");
+        const shown = elsewhere.slice(0, 10);
+        for (let i = 0; i < shown.length; i++) lines.push("- " + shown[i] + ".");
     }
 
     // 1.0.25: what each character has planned, so they leave for work or school
@@ -6849,14 +6904,22 @@ function buildContextParts(state) {
         } else {
             sections.push({
                 characterId: c.lorebookId,
-                body: "Schedule of " + c.displayName + " (work and school come first; casual plans can wait or change): " + plan + "."
+                body: "- " + c.displayName + "'s schedule: " + plan + " (work and school come first, casual plans can wait or change)."
             });
         }
     }
-    const scheduleHead = "Schedules (work and school come first and people leave for them on time; casual plans can wait or change): ";
+    const scheduleNote = "Work and school come first and people leave for them on time. Casual plans can wait or change.";
     const sharedLines = lines.slice();
-    if (planLines.length > 0) lines.push(scheduleHead + planLines.join("; ") + ".");
-    if (hereLines.length > 0) sharedLines.push(scheduleHead + hereLines.join("; ") + ".");
+    if (planLines.length > 0) {
+        lines.push("### Schedules");
+        lines.push(scheduleNote);
+        for (let i = 0; i < planLines.length; i++) lines.push("- " + planLines[i] + ".");
+    }
+    if (hereLines.length > 0) {
+        sharedLines.push("### Schedules");
+        sharedLines.push(scheduleNote);
+        for (let i = 0; i < hereLines.length; i++) sharedLines.push("- " + hereLines[i] + ".");
+    }
 
     return { body: lines.join("\n"), sharedBody: sharedLines.join("\n"), sections: sections };
 }
@@ -7298,6 +7361,9 @@ function getScheduleSegments(state, cid, fromOff, toOff) {
 // of the schedule, and the tick removes it when its time is over.
 // 1.0.50: an entry of a host of the plan (hostIds, Planr 1.5.0) also has
 // host: true. A host is there for certain, so that plan wins over a sick day.
+// 1.0.63: an entry with local: true is a "later" meet-up that Mapr keeps itself,
+// because no Planr plan came for it (keepLaterMeetup). A plan list of Planr and
+// the switch "Follow plans from Planr" leave such an entry alone.
 
 function normalizePlanOverrides(list, locations) {
     if (!Array.isArray(list)) return [];
@@ -7325,6 +7391,7 @@ function normalizePlanOverrides(list, locations) {
         };
         // 1.0.50: only a host has the key, so the saved plans of other characters keep their shape.
         if (p.host === true) entry.host = true;
+        if (p.local === true) entry.local = true;
         out.push(entry);
     }
     out.sort(function (a, b) { return a.startTs - b.startTs; });
@@ -7333,8 +7400,10 @@ function normalizePlanOverrides(list, locations) {
 
 // The saved plans by character id, or {} with the setting off.
 function planOverridesInUse(state) {
-    if (!state || !state.planOverrides || (state.settings && state.settings.followPlanrPlans === false)) return {};
-    return state.planOverrides;
+    if (!state || !state.planOverrides) return {};
+    if (!(state.settings && state.settings.followPlanrPlans === false)) return state.planOverrides;
+    // 1.0.63: with the switch off, only the meet-ups that Mapr keeps itself.
+    return localPlanOverrides(state.planOverrides);
 }
 
 function planClockMinute(clockObj) {
@@ -7479,6 +7548,132 @@ async function requestPlanrPlans(state) {
     }
 }
 
+// 1.0.61: the start of the meet-up for a "later" answer to an invite, as a
+// clock time. The answer can name the time ("laterTime": "18:30"). A time of
+// day that passed today means tomorrow. However, a time that passed less than
+// an hour ago means soon, so 30 minutes from now. With no usable time: the end
+// of the next work or school block plus the walk, else LATER_DEFAULT_MINUTES.
+// Returns { ts, fromAnswer }. ts is 15 minutes or more from now, on 5 minutes.
+function inviteLaterTs(laterTime, freeAfterTs, etaMinutes) {
+    const now = _clockInfo.currTimestamp || 0;
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
+    const raw = String(laterTime || "");
+    const m = raw.match(/(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?/i);
+    let delta = null;
+    let fromAnswer = false;
+    if (m && (m[2] || m[3])) {
+        let h = parseInt(m[1], 10);
+        const min = m[2] ? parseInt(m[2], 10) : 0;
+        const ap = m[3] ? m[3].charAt(0).toLowerCase() : "";
+        if (ap === "p" && h < 12) h += 12;
+        if (ap === "a" && h === 12) h = 0;
+        if (h >= 0 && h <= 24 && min >= 0 && min <= 59) {
+            delta = ((h % 24) * 60 + min - nowMin + 1440) % 1440;
+            if (/tomorrow/i.test(raw)) {
+                if (delta < 720) delta += 1440;
+            } else if (delta > 1440 - 60) delta = 30;
+            fromAnswer = true;
+        }
+    }
+    if (delta === null && typeof freeAfterTs === "number" && freeAfterTs > now) {
+        delta = freeAfterTs - now + Math.max(0, Math.round(etaMinutes || 0));
+    }
+    if (delta === null) delta = LATER_DEFAULT_MINUTES;
+    delta = Math.ceil(Math.max(15, delta) / 5) * 5;
+    return { ts: now + delta, fromAnswer: fromAnswer };
+}
+
+// "6:30 PM" or "tomorrow 10:00 AM", for a clock time from now on.
+function laterTimeText(ts) {
+    const now = _clockInfo.currTimestamp || 0;
+    const clk = _clockInfo.clock || { hour: 9, minute: 0 };
+    const nowMin = (typeof clk.hour === "number" ? clk.hour : 9) * 60 + (typeof clk.minute === "number" ? clk.minute : 0);
+    const total = nowMin + Math.max(0, ts - now);
+    const dayMin = total % 1440;
+    const day = Math.floor(total / 1440);
+    const text = formatHour12(Math.floor(dayMin / 60), dayMin % 60);
+    return day === 0 ? text : (day === 1 ? "tomorrow " + text : "in " + day + " days, " + text);
+}
+
+// 1.0.61: asks Planr to add a plan (naiphone:plans:add, section 10 of
+// apps/planr/Planr-Plans-Bus.md). Resolves with the answer of Planr, or null
+// when no answer comes in PLAN_ADD_WAIT_MS (no Planr, or Planr older than 1.8.0).
+// Planr then sends a new plan list, so applyPlanrPlans moves the character.
+const _planAddWaiters = new Map();
+
+function addPlanrPlan(plan) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi || typeof msgApi.broadcast !== "function") return Promise.resolve(null);
+    const reqId = "mapr_planadd_" + Date.now() + "_" + (++_rpcSeq);
+    return new Promise(function (resolve) {
+        let settled = false;
+        const finish = function (res) {
+            if (settled) return;
+            settled = true;
+            _planAddWaiters.delete(reqId);
+            resolve(res);
+        };
+        _planAddWaiters.set(reqId, finish);
+        setScriptTimer(function () { finish(null); }, PLAN_ADD_WAIT_MS);
+        Promise.resolve(msgApi.broadcast(Object.assign({
+            type: "naiphone:plans:add",
+            protocol: APP_PROTOCOL,
+            senderScriptId: getSelfScriptId(),
+            requestId: reqId,
+            requesterId: APP_ID,
+            appName: "Mapr"
+        }, plan))).catch(function (e) {
+            logError("Planr plan add failed", e);
+            finish(null);
+        });
+    });
+}
+
+// 1.0.63: only the entries with local: true, by character id.
+function localPlanOverrides(map) {
+    const out = {};
+    Object.keys(map || {}).forEach(function (cid) {
+        const list = (Array.isArray(map[cid]) ? map[cid] : []).filter(function (p) { return p && p.local === true; });
+        if (list.length > 0) out[cid] = list;
+    });
+    return out;
+}
+
+// 1.0.63: keeps a "later" meet-up as a one-time timed override, when no Planr
+// plan came for it. The character leaves in time (the walk), stays for
+// LATER_PLAN_MINUTES, and the tick removes the entry at its end. A new
+// meet-up of the same character that overlaps an older one replaces it.
+// Returns the entry, or null when Mapr cannot keep it.
+function keepLaterMeetup(state, cid, dest, subZoneId, startTs, activity) {
+    if (!state || !dest || !state.locations[dest.id] || !state.presence[cid]) return null;
+    const endTs = startTs + LATER_PLAN_MINUTES;
+    const sz = subZoneId && Array.isArray(dest.subZones) && dest.subZones.some(function (s) { return s.id === subZoneId; }) ? subZoneId : null;
+    const entry = {
+        id: "later_" + cid + "_" + startTs,
+        planId: "",
+        kind: "meetup",
+        title: ("Meet-up at " + dest.name).slice(0, 80),
+        startTs: startTs,
+        endTs: endTs,
+        leaveTs: startTs - planLeadMinutes(state, cid, dest, startTs),
+        locationId: dest.id,
+        subZoneId: sz,
+        activity: String(activity || ("Meeting " + (_personaInfo.displayName || "you") + " at " + dest.name)).slice(0, 140),
+        placeText: dest.name,
+        local: true
+    };
+    if (!state.planOverrides || typeof state.planOverrides !== "object") state.planOverrides = {};
+    const old = Array.isArray(state.planOverrides[cid]) ? state.planOverrides[cid] : [];
+    const kept = old.filter(function (p) { return !(p.local === true && p.startTs < endTs && p.endTs > startTs); });
+    const list = normalizePlanOverrides(kept.concat([entry]), state.locations);
+    if (!list.some(function (p) { return p.id === entry.id; })) return null;
+    state.planOverrides[cid] = list;
+    // The next tick checks the schedules at once.
+    state.lastScheduleEvalTs = null;
+    return entry;
+}
+
 // Saves the plans of an answer or of a plan list from Planr as temporary
 // overrides. The new set replaces the old one, so a plan that Planr no longer
 // lists (cancelled, moved) goes at once.
@@ -7546,6 +7741,9 @@ async function applyPlanrPlans(data) {
             });
         }
     }
+    // 1.0.63: the meet-ups that Mapr keeps itself stay. Planr does not know them.
+    const locals = localPlanOverrides(state.planOverrides);
+    Object.keys(locals).forEach(function (cid) { raw[cid] = (raw[cid] || []).concat(locals[cid]); });
     const next = {};
     Object.keys(raw).forEach(function (cid) {
         const list = normalizePlanOverrides(raw[cid], state.locations);
@@ -7854,7 +8052,8 @@ function getUpcomingBlockPlans(state, cid, maxHours) {
     }).map(function (s) {
         return {
             slot: s.slot, loc: state.locations[s.slot.locationId],
-            startTs: currTs + s.startOff, startMin: nowMin + s.startOff, endMin: nowMin + s.endOff,
+            // 1.0.61: endTs, for the end of a commitment (inviteLaterTs).
+            startTs: currTs + s.startOff, endTs: currTs + s.endOff, startMin: nowMin + s.startOff, endMin: nowMin + s.endOff,
             isCommitment: isCommitmentSlot(state, cid, s.slot)
         };
     });
@@ -12179,10 +12378,14 @@ async function syncCharactersToSchedules() {
 function buildUpcomingScheduleForInvite(state, cid, clockObj) {
     // 1.0.26: from schedule segments, so timed slots and overrides show.
     const sch = state && state.schedules ? state.schedules[cid] : null;
-    if (!sch) return { summary: "No fixed schedule on file.", nextCommitmentMinutes: null };
+    if (!sch) return { summary: "No fixed schedule on file.", nextCommitmentMinutes: null, freeAfterTs: null };
     const lines = [];
     let nextCommitmentMinutes = null;
+    // 1.0.61: the end of the first work or school block (now or later), for
+    // the time of a "later" answer.
+    let freeAfterTs = null;
     const cur = getCurrentBlockPlan(state, cid);
+    if (cur && cur.isCommitment) freeAfterTs = cur.endTs;
     const tagOf = function (p) {
         const isSchool = !!(sch.schoolLocationId && p.loc.id === sch.schoolLocationId) || (p.isCommitment && /\b(?:school|class|classes|lecture|lectures|exam|exams)\b/i.test(String(p.slot.activity || "")));
         return isSchool ? " [School]" : (p.isCommitment ? " [Work]" : "");
@@ -12198,9 +12401,10 @@ function buildUpcomingScheduleForInvite(state, cid, clockObj) {
         if (p.isCommitment && nextCommitmentMinutes === null) {
             nextCommitmentMinutes = Math.max(1, p.startTs - (_clockInfo.currTimestamp || 0));
         }
+        if (p.isCommitment && freeAfterTs === null) freeAfterTs = p.endTs;
     }
-    if (lines.length === 0) return { summary: "No upcoming scheduled blocks today.", nextCommitmentMinutes: null };
-    return { summary: lines.join(" | "), nextCommitmentMinutes: nextCommitmentMinutes };
+    if (lines.length === 0) return { summary: "No upcoming scheduled blocks today.", nextCommitmentMinutes: null, freeAfterTs: null };
+    return { summary: lines.join(" | "), nextCommitmentMinutes: nextCommitmentMinutes, freeAfterTs: freeAfterTs };
 }
 
 function getInviteDayStatus(state, cid, dest, clockObj, currTs) {
@@ -12396,7 +12600,42 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
                     appendTravelLog(state, cid, curLoc ? curLoc.id : null, dest.id, "walk", "Accepted invite (~" + shownEta + "m ETA)" + detourNote);
                     results.push("✅ " + cname + " (~" + shownEta + "m" + detourNote + "): \"" + reply + "\"");
                 } else if (decision === "later") {
-                    results.push("🕒 " + cname + " (later): \"" + reply + "\"");
+                    // 1.0.61: a "later" answer adds a meet-up plan to Planr, so the
+                    // character comes at that time (Mapr follows Planr plans). Planr
+                    // puts a second "later" at the same place and time into the same plan.
+                    // 1.0.62: the plan is a suggestion (askPlayer). It waits in Planr until
+                    // the player says yes, so the character comes only after a yes.
+                    // 1.0.63: with no Planr plan, Mapr keeps the meet-up itself.
+                    const later = inviteLaterTs(parsed && parsed.laterTime, upcomingInfo.freeAfterTs, eta);
+                    let planNote = "";
+                    if (state.settings.laterInvitePlans !== false) {
+                        const placeName = dest.name + (destSubZoneId && dest.subZones ? (function () {
+                            const sz = dest.subZones.find(function (s) { return s.id === destSubZoneId; });
+                            return sz ? " (" + sz.name + ")" : "";
+                        })() : "");
+                        const added = await addPlanrPlan({
+                            kind: "meetup",
+                            title: ("Meet-up at " + dest.name).slice(0, 80),
+                            note: (cname + ": \"" + reply + "\"").slice(0, 400),
+                            atTs: later.ts,
+                            durationMin: LATER_PLAN_MINUTES,
+                            attendeeIds: [cid],
+                            placeText: placeName.slice(0, 80),
+                            locationId: dest.id,
+                            subZoneId: destSubZoneId || "",
+                            askPlayer: true
+                        });
+                        // Planr 1.8.0 has no question, so its plan is confirmed at once.
+                        if (added && added.ok) planNote = added.status === "proposed" ? ", 📅 say yes or no in Planr" : ", 📅 in Planr";
+                        else {
+                            // 1.0.63: no Planr plan (no Planr, or Planr said no to the
+                            // message), so Mapr keeps the meet-up itself, with no question.
+                            const kept = keepLaterMeetup(state, cid, dest, destSubZoneId, later.ts, arrivalAct);
+                            if (kept) planNote = ", Mapr keeps the meet-up" + (added && added.error === "sharing_off" ? " (plan sharing is off in Planr)" : "");
+                            else if (added && added.error === "sharing_off") planNote = ", not in Planr: plan sharing is off there";
+                        }
+                    }
+                    results.push("🕒 " + cname + " (later, " + laterTimeText(later.ts) + planNote + "): \"" + reply + "\"");
                 } else {
                     results.push((dayStatus.isSick ? "🤒 " : "❌ ") + cname + (dayStatus.isSick ? " (out sick)" : " (declined)") + ": \"" + reply + "\"");
                 }
@@ -15564,7 +15803,8 @@ function buildRadarScreen(state) {
             }
             // 1.0.47: plans from Planr that override the schedule for a time.
             (planOverridesInUse(state)[cid] || []).forEach(function (p) {
-                slotRows.push(uiText("📅 Plan " + describePlanOverride(state, p), {
+                // 1.0.63: a "later" meet-up that Mapr keeps itself.
+                slotRows.push(uiText((p.local ? "📅 Later meet-up " : "📅 Plan ") + describePlanOverride(state, p), {
                     fontSize: "0.65em", color: "#f9a8d4", margin: "0 0 4px", lineHeight: "1.3"
                 }));
             });
@@ -16157,6 +16397,8 @@ function buildOptsScreen(state) {
             chk("Move characters by their schedules as the clock runs (checks every " + clampNum(s.scheduleCheckMinutes, 5, 240, 30) + "m and at each slot start)", "autoAdvanceScheduleOnTick", s.autoAdvanceScheduleOnTick),
             // 1.0.47
             chk("Follow plans from Planr (a character goes to the place of a plan, and leaves when the plan is over)", "followPlanrPlans", s.followPlanrPlans !== false),
+            // 1.0.61
+            chk("Keep a \"later\" answer to an invite as a meet-up (with Planr: a plan that you say yes or no to there; without Planr: Mapr moves the character at that time)", "laterInvitePlans", s.laterInvitePlans !== false),
             ...buildPlanrNoteRows(state),
             uiRow([
                 uiText("Schedule Check Interval (5-240 min)", { fontSize: "0.72em", color: "#cbd5e1", flex: "1", margin: "0" }),
@@ -19693,7 +19935,8 @@ async function handleUiEvent(data) {
                 if (value === true) {
                     await requestPlanrPlans(state);
                 } else {
-                    state.planOverrides = {};
+                    // 1.0.63: the meet-ups that Mapr keeps itself stay.
+                    state.planOverrides = localPlanOverrides(state.planOverrides);
                     _planInfo.unplaced = [];
                 }
             }
@@ -21530,6 +21773,8 @@ async function handleIncomingMessage(arg0, arg1) {
     // ── Host Ready / Registration Handshake ─────────────────────────────────
     if (msgType === "host:ready" || msgType === "naiphone:core:ready") {
         _hostScriptId = String(data.hostScriptId || data.coreScriptId || fromId || _hostScriptId);
+        if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) _hostSupportsBusSwitch = true;
+        else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) _hostSupportsBusSwitch = true;
         if (typeof data.adultContentEnabled === "boolean") {
             _adultContentEnabled = data.adultContentEnabled;
         }
@@ -21630,6 +21875,12 @@ async function handleIncomingMessage(arg0, arg1) {
     }
     if (msgType === "naiphone:plans:pushSnapshot") {
         await applyPlanrPlans(data);
+        return;
+    }
+    // 1.0.61: the answer of Planr to naiphone:plans:add (addPlanrPlan).
+    if (msgType === "naiphone:plans:addResult") {
+        const waiter = _planAddWaiters.get(String(data.requestId || ""));
+        if (waiter) waiter(data);
         return;
     }
     // 1.0.48: another app asks for schedules (Planr, before an attendance question).

@@ -434,11 +434,12 @@ function findContactByAngleName(
     namePart: string,
     allContacts: ChatContact[],
     loreKeysById: Map<string, string[]>,
-    fallbackContact?: ChatContact | null
+    fallbackContact?: ChatContact | null,
+    nameAliases?: Record<string, string>
 ): ChatContact | null {
     const trimmed = (namePart || "").trim();
     if (!trimmed) return fallbackContact || null;
-    return bestContactForImageName(trimmed, allContacts, loreKeysById);
+    return bestContactForImageName(trimmed, allContacts, loreKeysById, nameAliases);
 }
 
 // 8.38.0: the name in ⟨Name⟩ used to go to the FIRST contact that matched
@@ -446,10 +447,26 @@ function findContactByAngleName(
 // many contacts that is often the wrong person, so a character got someone
 // else's settings. One symptom: their appearance (⦇⦈) was dropped because
 // the wrong contact had lorebook traits switched off. Now the best match wins.
-function bestContactForImageName(name: string, contacts: ChatContact[], loreKeysById?: Map<string, string[]>): ChatContact | null {
+function bestContactForImageName(
+    name: string,
+    contacts: ChatContact[],
+    loreKeysById?: Map<string, string[]>,
+    nameAliases?: Record<string, string>
+): ChatContact | null {
     const lc = (name || "").trim().toLowerCase();
     if (!lc) return null;
+    const baseLc = lc.replace(/\s*\([^)]*\)\s*/g, " ").trim();
+    const parenMatch = lc.match(/\(([^)]+)\)/);
+    const innerLc = parenMatch ? parenMatch[1].trim() : "";
+    if (nameAliases) {
+        const aliasTargetId = nameAliases[lc] || (baseLc && baseLc !== lc ? nameAliases[baseLc] : "") || (innerLc ? nameAliases[innerLc] : "");
+        if (aliasTargetId) {
+            const aliasHit = (contacts || []).find(c => c && c.lorebookId === aliasTargetId);
+            if (aliasHit) return aliasHit;
+        }
+    }
     const lcFst = lc.split(/\s+/)[0] || lc;
+    const baseFst = baseLc ? (baseLc.split(/\s+/)[0] || baseLc) : lcFst;
     let best: ChatContact | null = null;
     let bestScore = 0;
     for (const c of contacts || []) {
@@ -462,12 +479,21 @@ function bestContactForImageName(name: string, contacts: ChatContact[], loreKeys
         const cLB = (c.lorebookId || "").toLowerCase();
         const keys = loreKeysById ? (loreKeysById.get(cLB) || []) : [];
         let sc = 0;
-        if (cDN === lc || cCtx === lc || cFull === lc || cId === lc || cLB === lc) sc = 100;
-        else if (keys.some(k => k === lc)) sc = 90;
-        else if (lc !== lcFst && (cDN === lcFst || cCtx === lcFst)) sc = 55;
-        else if (cDN.split(/\s+/)[0] === lcFst || cCtx.split(/\s+/)[0] === lcFst || cFull.split(/\s+/)[0] === lcFst || cId === lcFst) sc = 60;
-        else if (keys.some(k => k === lcFst || (k.split(/\s+/)[0] || "") === lc || (k.split(/\s+/)[0] || "") === lcFst)) sc = 45;
-        else if (lcFst.length >= 3 && cDN.startsWith(lcFst)) sc = 15;
+        if (
+            cDN === lc || cCtx === lc || cFull === lc || cId === lc || cLB === lc ||
+            (baseLc && (cDN === baseLc || cCtx === baseLc || cFull === baseLc || cId === baseLc || cLB === baseLc))
+        ) sc = 100;
+        else if (keys.some(k => k === lc || (baseLc && k === baseLc))) sc = 90;
+        else if (
+            (lc !== lcFst && (cDN === lcFst || cCtx === lcFst)) ||
+            (baseLc && baseLc !== baseFst && (cDN === baseFst || cCtx === baseFst))
+        ) sc = 55;
+        else if (
+            cDN.split(/\s+/)[0] === lcFst || cCtx.split(/\s+/)[0] === lcFst || cFull.split(/\s+/)[0] === lcFst || cId === lcFst ||
+            (baseFst && (cDN.split(/\s+/)[0] === baseFst || cCtx.split(/\s+/)[0] === baseFst || cFull.split(/\s+/)[0] === baseFst || cId === baseFst))
+        ) sc = 60;
+        else if (keys.some(k => k === lcFst || (k.split(/\s+/)[0] || "") === lc || (k.split(/\s+/)[0] || "") === lcFst || (baseFst && (k === baseFst || (k.split(/\s+/)[0] || "") === baseFst)))) sc = 45;
+        else if ((lcFst.length >= 3 && cDN.startsWith(lcFst)) || (baseFst && baseFst.length >= 3 && cDN.startsWith(baseFst))) sc = 15;
         if (sc > bestScore) { bestScore = sc; best = c; }
         if (sc === 100) break;
     }

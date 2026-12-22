@@ -48,7 +48,11 @@ async function lustronUnlockPostNow(creatorId: string, post: LustronPost): Promi
     if (stored.type === "image" && stored.content) {
         const chatState = await getChatState();
         const sender = chatState.contacts.find(c => c.lorebookId === creatorId) || null;
-        await upsertImgRequest(stored.id, stored.content, lustronAspectToGen(stored.aspect), true, false, sender, { sourceApp: "lustron" });
+        await upsertImgRequest(stored.id, stored.content, lustronAspectToGen(stored.aspect), true, false, sender, {
+            sourceApp: "lustron",
+            skipLocation: true,
+            nameAliases: lustronBuildNameAliasMap(data, chatState)
+        });
     }
     return true;
 }
@@ -142,7 +146,12 @@ async function buildLustronUnlockedImageCard(post: LustronPost, creatorId: strin
     // 8.71.0: only with "show images automatically" on. Otherwise drawing a long
     // feed requested (and paid for) every photo on it; the card's button does it.
     if (!req.seed && fullPrompt && prefs.autoViewImage === true) {
-        req = await upsertImgRequest(post.id, fullPrompt, genAspect, false, false, sender, { sourceApp: "lustron" });
+        const lustronData = await getLustronData();
+        req = await upsertImgRequest(post.id, fullPrompt, genAspect, false, false, sender, {
+            sourceApp: "lustron",
+            skipLocation: true,
+            nameAliases: lustronBuildNameAliasMap(lustronData, chatState)
+        });
     }
 
     const dimInfo = getImageRequestDimensions(req, genAspect);
@@ -164,7 +173,12 @@ async function buildLustronUnlockedImageCard(post: LustronPost, creatorId: strin
         const reqs = await getImageRequests() as Record<string, any> || {};
         const curReq = reqs[post.id] || {};
         const curAspect = getImageRequestDimensions(curReq, genAspect).aspect;
-        await upsertImgRequest(post.id, fullPrompt, curAspect, true, false, sender, { sourceApp: "lustron" });
+        const lustronData = await getLustronData();
+        await upsertImgRequest(post.id, fullPrompt, curAspect, true, false, sender, {
+            sourceApp: "lustron",
+            skipLocation: true,
+            nameAliases: lustronBuildNameAliasMap(lustronData, chatState)
+        });
         if (_currentScreen === "lustron") await renderLustronWindow();
     };
 
@@ -180,7 +194,12 @@ async function buildLustronUnlockedImageCard(post: LustronPost, creatorId: strin
         reqs[post.id] = curReq;
         _imageRequestCategoryIndex[post.id] = "lustron";
         await saveImageRequests(reqs);
-        await upsertImgRequest(post.id, fullPrompt, cycled.next, false, true, sender, { sourceApp: "lustron" });
+        const lustronData = await getLustronData();
+        await upsertImgRequest(post.id, fullPrompt, cycled.next, false, true, sender, {
+            sourceApp: "lustron",
+            skipLocation: true,
+            nameAliases: lustronBuildNameAliasMap(lustronData, chatState)
+        });
         if (_currentScreen === "lustron") await renderLustronWindow();
     };
 

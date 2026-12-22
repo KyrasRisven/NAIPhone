@@ -101,8 +101,11 @@ var _loreCapNoticed = new Set<string>();
 async function capLoreTextToBudget(loreText: string, model: string, capTokens: number, firstHeaders?: string[]): Promise<{ text: string; tokens: number; note: string }> {
     const total = await countTokens(loreText, model);
     if (total <= capTokens) return { text: loreText, tokens: total, note: "" };
-    const blocks = loreText.split(/\n(?=--- [^\n]+ ---\n)/).filter(b => b.trim());
-    const headerOf = (b: string) => { const m = b.match(/^\s*--- ([^\n]+) ---\n/); return m ? m[1] : ""; };
+    const blocks = loreText.split(/\n(?=--- [^\n]+ ---\n|### [^\n]+\n)/).filter(b => b.trim());
+    const headerOf = (b: string) => {
+        const m = b.match(/^\s*(?:--- ([^\n]+) ---|### ([^\n]+))\n/);
+        return m ? (m[1] || m[2] || "") : "";
+    };
     const first = new Set((firstHeaders || []).filter(Boolean));
     const order: number[] = [];
     for (let i = 0; i < blocks.length; i++) if (first.has(headerOf(blocks[i]))) order.push(i);

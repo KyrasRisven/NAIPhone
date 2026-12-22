@@ -1,4 +1,4 @@
-// Offline QuickJS-WASM sandbox integration test for Tether 1.1.1
+// Offline QuickJS-WASM sandbox integration test for Tether 1.2.0
 // Uses real NAIPhone.full.naiscript + real NAIPhone-ExtApp-Tether.naiscript + real strict UI validator.
 // Run with: node apps/tether/tether-sandbox-test.mjs
 
@@ -209,7 +209,11 @@ async function createVmHost(QuickJS, opts) {
         if (onModalOpen) onModalOpen(scriptId, args[0], res);
         return reply(true, { handleId: `modal_${nextHandle++}` });
       }
-      if (method === "ui.window.close" || method === "ui.modal.close" || method === "ui.modal.update" || method === "ui.updateParts" || method === "ui.toast") {
+      if (method === "ui.modal.update") {
+        validateUiTree("modal", args[1] || args[0], { strict: true });
+        return reply(true, true);
+      }
+      if (method === "ui.window.close" || method === "ui.modal.close" || method === "ui.updateParts" || method === "ui.toast") {
         return reply(true, true);
       }
       return reply(true, null);
@@ -331,7 +335,9 @@ async function main() {
   const hosts = new Map();
 
   const routeMessage = (fromId, targetId, data) => {
-    busLog.push({ fromId, targetId, type: data?.type, appId: data?.appId, method: data?.method, slot: data?.slot, data });
+    const isBusPkt = data?.type === "naiphone:bus:packet" && data?.payload && typeof data.payload === "object";
+    const effData = isBusPkt ? data.payload : data;
+    busLog.push({ fromId, targetId, type: isBusPkt ? (data.topic || effData?.type) : data?.type, appId: effData?.appId, method: effData?.method, slot: effData?.slot, data: effData });
     for (const [id, h] of hosts.entries()) {
       if (targetId && id !== targetId) continue;
       if (!targetId && id === fromId) continue;
@@ -400,7 +406,7 @@ async function main() {
   assert(regInstr?.data?.params?.instructions?.tether_keyholder_turn, "Missing tether_keyholder_turn registration");
   assert(busLog.some((m) => m.type === "naiphone:tether:ready" && m.fromId === "naiphone-ext-tether"), "Missing naiphone:tether:ready broadcast");
   const memTether = tetherHost.getMemoryUsed();
-  console.log(`[2.1c] Tether 1.1.1 booted in QuickJS-WASM (eval ${tetherHost.bootMs} ms, mem ${fmtMB(memTether.memory_used_size)} / ${tTether.header.memoryLimit} MB limit, both LLM instructions registered)`);
+  console.log(`[2.1c] Tether ${tTether.header.version} booted in QuickJS-WASM (eval ${tetherHost.bootMs} ms, mem ${fmtMB(memTether.memory_used_size)} / ${tTether.header.memoryLimit} MB limit, both LLM instructions registered)`);
 
   // Boot real companion apps (Pulse, Dressr, Mapr, Vibes) in isolated QuickJS-WASM workers
   const companions = [
@@ -537,31 +543,26 @@ async function main() {
   );
   console.log(`[2.6] Tether Quick Restraints Modal opened & passed strict UI validation`);
 
-  // 1.1.1: flows with the real apps (plan 2.4, 2.5, 2.10). Each step sends a UI action to Tether and
-  // waits for the next render.
+  // 1.2.0: full end-to-end standard use-case flows with real NAIPhone, Tether, Pulse, Dressr, Mapr, and Vibes.
+  // Every step asserts both UI output (under strict validateUiTree) and real cross-app bus / Dressr / Pulse / context side effects.
   const tetherRenders = () => busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").length;
-  const tetherEvent = async (actionId, payload = {}) => {
-    const before = tetherRenders();
-    routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
-      protocol: "naiphone-ext/1.0", type: "app:event", appId: "tether", actionId, eventKind: "click", payload, drafts: {}
-    });
-    await waitFor(() => tetherRenders() > before, `Tether render after ${actionId}`);
+  const tetherModalEvents = () => busLog.filter((m) => (m.type === "app:update-modal" || m.type === "app:close-modal" || m.type === "app:open-modal") && m.fromId === "naiphone-ext-tether").length;
+  const lastTetherRender = () => busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").pop();
+  const lastTetherModal = () => busLog.filter((m) => (m.type === "app:open-modal" || m.type === "app:update-modal") && m.fromId === "naiphone-ext-tether").pop();
+  const renderTexts = (node) => {
+    const out = [];
+    const walk = (n) => {
+      if (!n || typeof n !== "object") return;
+      if (Array.isArray(n)) { n.forEach(walk); return; }
+      if (typeof n.text === "string" && n.text) out.push(n.text);
+      if (typeof n.title === "string" && n.title) out.push(n.title);
+      if (typeof n.label === "string" && n.label) out.push(n.label);
+      if (n.root) walk(n.root);
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    };
+    walk(node);
+    return out.join(" ");
   };
-  const fromTether = (type, extra = () => true) => busLog.filter((m) => m.fromId === "naiphone-ext-tether" && m.type === type && extra(m));
-  const flowStart = busLog.length;
-  await tetherEvent("nav:tab", { tab: "gear" });
-  await tetherEvent("gear:wearer", { wearerId: "__PROTAGONIST__" });
-  await tetherEvent("form:arch", { archetype: "blindfold" });
-  await tetherEvent("form:equip");
-  await waitFor(() => fromTether("naiphone:intimacy:setModifier", (m) => busLog.indexOf(m) > flowStart).length > 0, "Pulse setModifier after equip");
-  const addReq = fromTether("rpc:request", (m) => m.method === "addOutfitItem" && busLog.indexOf(m) > flowStart)[0];
-  assert(addReq && addReq.data.params.accessorySlot === "eyes" && addReq.data.params.sourceApp === "tether", "Blindfold not sent to the eyes slot of Dressr");
-  assert(busLog.some((m) => m.fromId === "naiphone-ext-dressr" && m.type === "naiphone:outfit:addItemAck" && busLog.indexOf(m) > flowStart), "Real Dressr did not take the blindfold");
-  const mod1 = fromTether("naiphone:intimacy:setModifier").pop();
-  assert(mod1.data.scaleMods.sensitivity === 1.25 && mod1.data.scaleMods.focus === 0.9, `Blindfold modifier wrong: ${JSON.stringify(mod1.data.scaleMods)}`);
-  console.log(`[2.4] Equip from the Gear form: real Dressr took the blindfold, and Pulse got the modifier`);
-
-  // A tactical control sends one Pulse event with a new eventId (plan 2.5).
   const findAction = (node, actionId) => {
     if (!node || typeof node !== "object") return null;
     if (Array.isArray(node)) { for (const n of node) { const f = findAction(n, actionId); if (f) return f; } return null; }
@@ -569,65 +570,291 @@ async function main() {
     for (const k of Object.keys(node)) { const f = findAction(node[k], actionId); if (f) return f; }
     return null;
   };
+  const findAllActions = (node, actionId, out = []) => {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) { for (const n of node) findAllActions(n, actionId, out); return out; }
+    if (node.actionId === actionId) out.push(node);
+    for (const k of Object.keys(node)) findAllActions(node[k], actionId, out);
+    return out;
+  };
+  const findByIdDeep = (node, id) => {
+    if (!node || typeof node !== "object") return null;
+    if (Array.isArray(node)) { for (const n of node) { const f = findByIdDeep(n, id); if (f) return f; } return null; }
+    if (node.id === id) return node;
+    for (const k of Object.keys(node)) { const f = findByIdDeep(node[k], id); if (f) return f; }
+    return null;
+  };
+  const tetherEvent = async (actionId, payload = {}, drafts = {}, eventKind = "click") => {
+    const before = tetherRenders();
+    routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+      protocol: "naiphone-ext/1.0", type: "app:event", appId: "tether", actionId, eventKind, payload, drafts
+    });
+    await waitFor(() => tetherRenders() > before, `Tether render after ${actionId}`);
+  };
+  const tetherModalEvent = async (actionId, payload = {}) => {
+    const before = tetherModalEvents();
+    routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+      protocol: "naiphone-ext/1.0", type: "app:event", appId: "tether", actionId, eventKind: "click", payload, drafts: {}
+    });
+    await waitFor(() => tetherModalEvents() > before, `Tether modal update after ${actionId}`);
+  };
+  const fromTether = (type, extra = () => true) => busLog.filter((m) => m.fromId === "naiphone-ext-tether" && m.type === type && extra(m));
+  const lastContext = () => fromTether("app:set-context").pop();
+
+  // Flow 1: Empty Active quick-start & Quick Sets (#15, #24)
   await tetherEvent("nav:tab", { tab: "home" });
-  const lastRender = busLog.filter((m) => m.type === "app:render" && m.fromId === "naiphone-ext-tether").pop();
-  const tightenBtn = findAction(lastRender.data, "act:tighten");
-  assert(tightenBtn && tightenBtn.payload && tightenBtn.payload.id, "No Tighten button on the home card");
+  const emptyHomeTxt = renderTexts(lastTetherRender().data);
+  assert(emptyHomeTxt.includes("Light Tease") && emptyHomeTxt.includes("Collar & Leash"), "Empty Active missing starter Quick Sets");
+  await tetherEvent("set:open_confirm", { setId: "builtin_collar_leash", wearerId: "__PROTAGONIST__", openGear: true });
+  assert(renderTexts(lastTetherRender().data).includes("Keyholder role:"), "Collar & Leash confirm missing Keyholder role");
+  await tetherEvent("set:cancel_confirm");
+  await tetherEvent("set:open_confirm", { setId: "builtin_light_tease", wearerId: "__PROTAGONIST__" });
+  assert(!renderTexts(lastTetherRender().data).includes("Keyholder role:"), "Light Tease confirm should hide Keyholder role");
+  const flowStart = busLog.length;
+  await tetherEvent("set:apply_confirmed");
+  await waitFor(() => fromTether("naiphone:intimacy:setModifier", (m) => busLog.indexOf(m) > flowStart).length > 0, "Pulse setModifier after Light Tease");
+  assert(fromTether("rpc:request", (m) => m.method === "addOutfitItem" && busLog.indexOf(m) > flowStart).length >= 2, "Light Tease did not send both items to Dressr");
+  assert(busLog.some((m) => m.fromId === "naiphone-ext-dressr" && m.type === "naiphone:outfit:addItemAck" && busLog.indexOf(m) > flowStart), "Real Dressr did not accept Light Tease items");
+  const ctx1 = lastContext();
+  assert(ctx1 && ctx1.data.enabled === true, `Story context not enabled after Quick Set: ${JSON.stringify(ctx1 && ctx1.data)}`);
+  console.log(`[flow 1] Empty Active quick-start + Quick Sets (keyholder toggle, Dressr add, Pulse modifier, context)`);
+
+  // Flow 2: Edit in-place, More options note preservation, Dressr re-sync & Effect preview (Tier 0 A, #2, #5, #8, #21, #22)
+  await tetherEvent("nav:tab", { tab: "home" });
+  assert(renderTexts(lastTetherRender().data).includes("Visible"), "Active card missing Visible concealment badge");
+  const editBtns = findAllActions(lastTetherRender().data, "act:edit_restraint");
+  assert(editBtns.length >= 2, "Expected at least 2 Edit buttons on Active");
+  // Open and close More options first to cache empty hidden drafts, then edit
+  await tetherEvent("nav:tab", { tab: "gear" });
+  await tetherEvent("form:more");
+  await tetherEvent("form:more");
+  await tetherEvent("nav:tab", { tab: "home" });
+  const editTargetId = findAllActions(lastTetherRender().data, "act:edit_restraint")[0].payload.id;
+  await tetherEvent("act:edit_restraint", { id: editTargetId });
+  const editBodyNode = findByIdDeep(lastTetherRender().data, `tether-body-gear-edit-${editTargetId}`);
+  assert(editBodyNode, `Missing per-piece edit scroll ID tether-body-gear-edit-${editTargetId}`);
+  assert(renderTexts(lastTetherRender().data).includes("Effect preview:"), "Missing Effect preview on Edit card");
+  const editStart = busLog.length;
+  await tetherEvent("form:equip", {}, { form_name: "Velvet Sleep Mask", form_note: "Soft silk" });
+  await waitFor(() => fromTether("rpc:request", (m) => m.method === "removeOutfitItem" && busLog.indexOf(m) >= editStart).length >= 1, "Dressr removeOutfitItem on rename");
+  assert(fromTether("rpc:request", (m) => m.method === "addOutfitItem" && m.data.params.itemName === "Velvet Sleep Mask" && busLog.indexOf(m) >= editStart).length >= 1, "Dressr addOutfitItem with new name missing");
+  // Re-open Edit and open More options to confirm note survived
+  await tetherEvent("act:edit_restraint", { id: editTargetId });
+  assert(renderTexts(lastTetherRender().data).includes("More options (in use)"), "More options did not show (in use)");
+  await tetherEvent("form:more");
+  assert(JSON.stringify(lastTetherRender().data).includes("Soft silk"), "Saved note was not preserved on Edit");
+  await tetherEvent("form:cancel_edit");
+  console.log(`[flow 2] Edit in-place + Dressr rename re-sync + Effect preview + preserved note`);
+
+  // Flow 3: Saved Inventory unequip, re-equip, and zone-collision Swap (Tier 0 B/C/E, #9)
+  await tetherEvent("nav:tab", { tab: "home" });
+  await tetherEvent("act:unequip", { id: editTargetId });
+  await tetherEvent("act:unequip", { id: editTargetId });
+  await tetherEvent("nav:tab", { tab: "gear" });
+  await tetherEvent("form:arch", { archetype: "wrist_cuffs" });
+  await tetherEvent("form:equip");
+  await tetherEvent("toggle:inventory");
+  const reequipBtn = findAction(lastTetherRender().data, "inv:reequip");
+  assert(reequipBtn && reequipBtn.payload && reequipBtn.payload.id, "Saved Inventory missing Equip button");
+  await tetherEvent("inv:reequip", { id: reequipBtn.payload.id });
+  assert(findAction(lastTetherRender().data, "form:confirm_swap"), "inv:reequip collision did not show Swap prompt");
+  await tetherEvent("form:confirm_swap");
+  await tetherEvent("nav:tab", { tab: "home" });
+  assert(renderTexts(lastTetherRender().data).includes("Velvet Sleep Mask"), "Swapped inventory item missing on Active");
+  console.log(`[flow 3] Saved Inventory unequip -> collision swap -> re-equip verified`);
+
+  // Flow 4: Connections Editor presets & Unlink (#23)
+  await tetherEvent("nav:tab", { tab: "gear" });
+  await tetherEvent("form:arch", { archetype: "ankle_cuffs" });
+  await tetherEvent("form:equip");
+  await tetherEvent("form:arch", { archetype: "collar" });
+  await tetherEvent("form:equip");
+  await tetherEvent("toggle:connections");
+  const connTxt = renderTexts(lastTetherRender().data);
+  assert(connTxt.includes("Yoke (bar, short)") && connTxt.includes("Frogtie (rope, short)"), "Connections presets missing");
+  await tetherEvent("conn:preset", { presetId: "yoke" });
+  await tetherEvent("conn:preset", { presetId: "frogtie" });
+  await tetherEvent("nav:tab", { tab: "home" });
+  assert(renderTexts(lastTetherRender().data).includes("Movement: cannot move"), "Frogtie did not immobilize wearer");
+  const unlinkBtn = findAction(lastTetherRender().data, "conn:delete");
+  assert(unlinkBtn && unlinkBtn.payload && unlinkBtn.payload.id, "Active missing Unlink button");
+  await tetherEvent("conn:delete", { id: unlinkBtn.payload.id });
+  console.log(`[flow 4] Connections presets (Yoke + Frogtie) & Unlink verified`);
+
+  // Flow 5: Posture & Anchor presets + Active card Posture / Clear Anchor (#16, #25)
+  await tetherEvent("nav:tab", { tab: "gear" });
+  await tetherEvent("toggle:anchor");
+  assert(renderTexts(lastTetherRender().data).includes("Wooden stocks / pillory (no slack)"), "Capitalized stocks preset with slack missing");
+  await tetherEvent("anchor:preset", { idx: 0 });
+  await tetherEvent("nav:tab", { tab: "home" });
+  const anchoredTxt = renderTexts(lastTetherRender().data);
+  assert(anchoredTxt.includes("Anchor: wooden stocks / pillory (no slack)") && anchoredTxt.includes("Posture: bent over"), "Stocks anchor or bent_over posture missing on Active");
+  await tetherEvent("act:toggle_posture", { wearerId: "__PROTAGONIST__" });
+  await tetherEvent("anchor:posture", { val: "kneeling", wearerId: "__PROTAGONIST__" });
+  await tetherEvent("anchor:clear", { wearerId: "__PROTAGONIST__" });
+  const clearedAnchorTxt = renderTexts(lastTetherRender().data);
+  assert(clearedAnchorTxt.includes("Posture: kneeling") && !clearedAnchorTxt.includes("Anchor:"), "Active Posture change or Clear Anchor failed");
+  console.log(`[flow 5] Posture & Anchor presets + Active card controls verified`);
+
+  // Flow 6: Tactical actions (Tighten Pulse events, Struggle + Slip Free, pendingCue + Clear, Reassure) (#19, #20)
+  const tightenBtn = findAction(lastTetherRender().data, "act:tighten");
+  assert(tightenBtn && tightenBtn.payload && tightenBtn.payload.id, "No Tighten button on Active");
   const evBefore = fromTether("naiphone:intimacy:applyEvent").length;
   await tetherEvent("act:tighten", { id: tightenBtn.payload.id });
   await tetherEvent("act:tighten", { id: tightenBtn.payload.id });
   const evs = fromTether("naiphone:intimacy:applyEvent").slice(evBefore);
   assert(evs.length === 2 && evs[0].data.eventId !== evs[1].data.eventId, `Expected 2 Pulse events with new ids, got ${evs.length}`);
-  console.log(`[2.5] Tighten sent ${evs.length} Pulse events, each with a new eventId`);
+  await tetherEvent("act:reassure", { wearerId: "__PROTAGONIST__" });
+  await tetherEvent("act:release_all");
+  await tetherEvent("nav:tab", { tab: "gear" });
+  await tetherEvent("form:arch", { archetype: "wrist_cuffs" });
+  await tetherEvent("form:mat", { material: "silk" });
+  await tetherEvent("form:tight", { tightness: "light" });
+  await tetherEvent("form:equip");
+  await tetherEvent("nav:tab", { tab: "home" });
+  const silkId = findAction(lastTetherRender().data, "act:struggle").payload.id;
+  await tetherEvent("act:struggle", { id: silkId });
+  const struggleTxt = renderTexts(lastTetherRender().data);
+  assert(struggleTxt.includes("Slip Free") && struggleTxt.includes("Queued for next reply:"), "Struggle did not show Slip Free & pendingCue");
+  await tetherEvent("act:clear_cue", { wearerId: "__PROTAGONIST__" });
+  assert(!renderTexts(lastTetherRender().data).includes("Queued for next reply:"), "Clear cue did not remove queued cue");
+  await tetherEvent("act:slip_free", { id: silkId });
+  console.log(`[flow 6] Tactical actions (Tighten Pulse events, Reassure, Struggle/Slip Free, Clear cue) verified`);
 
-  // Locked chastity adds orgasm_lock (plan 2.10 Pulse).
+  // Flow 7: Timed lock (+Time, Enter submit, two-tap Unlock, and clock expiry) + Locked Chastity orgasm_lock
   await tetherEvent("nav:tab", { tab: "gear" });
   await tetherEvent("form:arch", { archetype: "chastity_belt" });
   await tetherEvent("form:lock", { val: "keyholder" });
-  const modCount = fromTether("naiphone:intimacy:setModifier").length;
+  const modCountCh = fromTether("naiphone:intimacy:setModifier").length;
   await tetherEvent("form:equip");
-  await waitFor(() => fromTether("naiphone:intimacy:setModifier").length > modCount, "Pulse setModifier after the chastity belt");
+  await waitFor(() => fromTether("naiphone:intimacy:setModifier").length > modCountCh, "Pulse setModifier after chastity belt");
   const mod2 = fromTether("naiphone:intimacy:setModifier").pop();
   assert((mod2.data.traitsAdd || []).includes("orgasm_lock"), `Locked chastity without orgasm_lock: ${JSON.stringify(mod2.data.traitsAdd)}`);
-  console.log(`[2.10] Locked chastity belt: Pulse modifier has orgasm_lock`);
 
-  // Release All takes the gear out of Dressr and clears the Pulse modifier (plan 2.5, 2.10).
-  const relStart = busLog.length;
+  await tetherEvent("form:arch", { archetype: "collar" });
+  await tetherEvent("form:lock", { val: "timed" });
+  await tetherEvent("form:equip", {}, { form_timer: "30m" });
+  await tetherEvent("nav:tab", { tab: "home" });
+  const addTimeBtn = findAction(lastTetherRender().data, "act:add_time");
+  assert(addTimeBtn && addTimeBtn.payload && addTimeBtn.payload.id, "Timed collar missing +15m button");
+  const timedCollarId = addTimeBtn.payload.id;
+  await tetherEvent("act:add_time", { id: timedCollarId, minutes: 15 });
+  await tetherEvent("act:add_time_custom", { id: timedCollarId }, { custom_add_time: "1h" }, "submit");
+  await tetherEvent("act:unlock", { id: timedCollarId });
+  assert(renderTexts(lastTetherRender().data).includes("Confirm Unlock?"), "Timed unlock did not ask for confirm");
+  await tetherEvent("act:unlock", { id: timedCollarId });
+  // Re-equip short timed collar and expire via clock tick
   await tetherEvent("act:release_all");
-  await waitFor(() => fromTether("naiphone:intimacy:clearModifier", (m) => busLog.indexOf(m) >= relStart).length > 0, "Pulse clearModifier after Release All");
-  assert(fromTether("rpc:request", (m) => m.method === "removeOutfitItem" && busLog.indexOf(m) >= relStart).length >= 1, "Release All sent no removeOutfitItem");
-  assert(!fromTether("naiphone:intimacy:setModifier", (m) => busLog.indexOf(m) >= relStart).length, "Release All sent a new modifier");
-  console.log(`[2.5] Release All: Dressr remove and Pulse clearModifier sent`);
+  await tetherEvent("nav:tab", { tab: "gear" });
+  await tetherEvent("form:arch", { archetype: "collar" });
+  await tetherEvent("form:lock", { val: "timed" });
+  await tetherEvent("form:equip", {}, { form_timer: "15m" });
+  const tickStart = busLog.length;
+  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+    type: "naiphone:clock:tick",
+    clock: { enabled: true, currTimestamp: 1030 }
+  });
+  await waitFor(() => fromTether("rpc:request", (m) => m.method === "notifyBanner" && busLog.indexOf(m) >= tickStart).length > 0, "Timer expiry banner after clock tick");
+  await tetherEvent("act:release_all");
+  console.log(`[flow 7] Locked chastity orgasm_lock, timed lock (+Time/submit/two-tap Unlock), and clock expiry verified`);
 
-  // Verify Save/Load <<<TETHER_DATA>>> in QuickJS-WASM via Settings UI buttons
+  // Flow 8: Quick Restraints Modal end-to-end (Tier 0 D, #3, #6, #7, #11, #12, #17, #18)
+  const modalOpenBefore = busLog.filter((m) => m.type === "app:open-modal" && m.fromId === "naiphone-ext-tether").length;
   routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
     protocol: "naiphone-ext/1.0",
-    type: "app:event",
+    type: "app:command",
     appId: "tether",
-    actionId: "data:save",
-    eventKind: "click",
-    payload: {},
-    drafts: {}
+    command: "chat_status_bar",
+    params: { contactId: "location-chat", threadId: "location-chat", isGroup: true, memberIds: ["__PROTAGONIST__"] },
+    context: { apiVersion: "1.13", adultContentEnabled: true, activePersona: { personaId: "__PROTAGONIST__", displayName: "Alex", isAdult: true }, clock: { enabled: true, currTimestamp: 1030 } }
   });
+  await waitFor(() => busLog.filter((m) => m.type === "app:open-modal" && m.fromId === "naiphone-ext-tether").length > modalOpenBefore, "Quick Modal open");
+  assert(lastTetherModal().data.size === "medium", `Expected Quick Modal size medium, got ${lastTetherModal().data.size}`);
+  await tetherModalEvent("modal:toggle_wrist_cuffs", { wearerId: "__PROTAGONIST__" });
+  await tetherModalEvent("modal:toggle_blindfold", { wearerId: "__PROTAGONIST__" });
+  const modalTxt = renderTexts(lastTetherModal().data);
+  assert(modalTxt.includes("Hands:") && modalTxt.includes("Sight:") && modalTxt.includes("Release All (2)"), "Quick Modal missing limit chips or Release All count");
+  await tetherModalEvent("modal:toggle_mute");
+  const closeBefore = busLog.filter((m) => m.type === "app:close-modal" && m.fromId === "naiphone-ext-tether").length;
+  await tetherEvent("modal:open_app", { wearerId: "__PROTAGONIST__", tab: "home" });
+  await waitFor(() => busLog.filter((m) => m.type === "app:close-modal" && m.fromId === "naiphone-ext-tether").length > closeBefore, "Quick Modal close on Open full Tether app");
+  assert(renderTexts(lastTetherRender().data).includes("Muted chats: Location Chat"), "Muted chat missing on Active");
+  await tetherEvent("nav:tab", { tab: "settings" });
+  assert(renderTexts(lastTetherRender().data).includes("Location Chat"), "Muted chat missing on Settings");
+  await tetherEvent("set:unmute_thread", { threadId: "location-chat" });
+  console.log(`[flow 8] Quick Modal (size medium, +Wrist Cuffs, +Blindfold, limit chips, Release All (N), Mute/Unmute, tab routing) verified`);
+
+  // Flow 9: Profiles (persona scope, hard limits + conflict Take off, safeword banner, Reset overrides) (#26)
+  await tetherEvent("nav:tab", { tab: "gear" });
+  await tetherEvent("form:arch", { archetype: "gag" });
+  await tetherEvent("form:equip");
+  await tetherEvent("nav:tab", { tab: "profiles" });
+  const profTxt = renderTexts(lastTetherRender().data);
+  assert(!profTxt.includes("Pulse limits (read-only):") && !profTxt.includes("Keyholder style"), "Persona profile should hide Pulse limits and Keyholder style");
+  await tetherEvent("prof:save", {}, { prof_safeword: "red", prof_limits: "gag" });
+  assert(renderTexts(lastTetherRender().data).includes("conflicts with"), "Hard limit conflict warning missing");
+  await tetherEvent("prof:remove_conflicts", { wearerId: "__PROTAGONIST__" });
+  const swStart = busLog.length;
+  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
+    type: "naiphone:narrative:passage",
+    source: "story",
+    text: `"Red!" Alex gasped.`
+  });
+  await waitFor(() => fromTether("rpc:request", (m) => m.method === "notifyBanner" && busLog.indexOf(m) >= swStart).length > 0, "Safeword banner not fired");
+  await tetherEvent("prof:role", { val: "sub" });
+  assert(renderTexts(lastTetherRender().data).includes("Role (edited)"), "Profile (edited) marker missing");
+  await tetherEvent("prof:reset_overrides");
+  await tetherEvent("prof:reset_overrides");
+  assert(!renderTexts(lastTetherRender().data).includes("Role (edited)"), "Profile reset did not clear overrides");
+  console.log(`[flow 9] Profiles (persona scope, limit conflict Take off, safeword banner, edited + reset) verified`);
+
+  // Flow 10: Real two-tap <<<TETHER_DATA>>> Save & Load roundtrip (#14)
+  await tetherEvent("nav:tab", { tab: "settings" });
+  await tetherEvent("data:save");
   await waitFor(
     () => (lorebook.entries || []).some((e) => e && String(e.displayName || "").trim() === "Tether Data"),
     "Tether Save <<<TETHER_DATA>>> lorebook entry"
   );
   const savedEntry = lorebook.entries.find((e) => e && String(e.displayName || "").trim() === "Tether Data");
   assert(savedEntry.text.includes("## APP IGNORE") && savedEntry.text.includes("<<<TETHER_DATA>>>"), "Saved entry missing header/markers");
-  routeMessage("chat-simulator-v3", "naiphone-ext-tether", {
-    protocol: "naiphone-ext/1.0",
-    type: "app:event",
-    appId: "tether",
-    actionId: "data:load",
-    eventKind: "click",
-    payload: {},
-    drafts: {}
-  });
-  await new Promise((r) => setTimeout(r, 100));
-  console.log(`[2.10] <<<TETHER_DATA>>> Save/Load roundtrip verified in QuickJS-WASM`);
+  await tetherEvent("nav:tab", { tab: "home" });
+  const relStart = busLog.length;
+  await tetherEvent("act:release_all");
+  await waitFor(() => fromTether("naiphone:intimacy:clearModifier", (m) => busLog.indexOf(m) >= relStart).length > 0, "Pulse clearModifier after Release All");
+  assert(fromTether("rpc:request", (m) => m.method === "removeOutfitItem" && busLog.indexOf(m) >= relStart).length >= 1, "Release All sent no removeOutfitItem");
+  assert(!fromTether("naiphone:intimacy:setModifier", (m) => busLog.indexOf(m) >= relStart).length, "Release All sent a new modifier");
 
-  // Adult-off takes worn gear out of Dressr and clears the Pulse modifier (plan 2.2).
+  await tetherEvent("nav:tab", { tab: "settings" });
+  await tetherEvent("data:load");
+  assert(renderTexts(lastTetherRender().data).includes("Confirm Load"), "First Load Backup tap did not ask to confirm");
+  const loadStart = busLog.length;
+  await tetherEvent("data:load");
+  await waitFor(() => fromTether("naiphone:intimacy:setModifier", (m) => busLog.indexOf(m) >= loadStart).length > 0, "Loaded backup did not restore worn gear to Pulse");
+  assert(renderTexts(lastTetherRender().data).includes("from the lorebook."), "Load Backup notice missing plain summary");
+  console.log(`[flow 10] Release All + two-tap <<<TETHER_DATA>>> Save/Load roundtrip verified`);
+
+  // Flow 11: Cross-app naiphone:tether:* bus (query/result & release command/ack)
+  const busQueryStart = busLog.length;
+  routeMessage("naiphone-ext-vibes", "naiphone-ext-tether", {
+    type: "naiphone:tether:query",
+    requestId: "sb_q_1"
+  });
+  await waitFor(() => fromTether("naiphone:tether:result", (m) => m.data.requestId === "sb_q_1" && busLog.indexOf(m) >= busQueryStart).length > 0, "naiphone:tether:result");
+  const qRes = fromTether("naiphone:tether:result", (m) => m.data.requestId === "sb_q_1").pop();
+  assert(qRes.data.wearers.length >= 1, "naiphone:tether:result returned no bound wearers");
+  const busCmdStart = busLog.length;
+  routeMessage("naiphone-ext-vibes", "naiphone-ext-tether", {
+    type: "naiphone:tether:command",
+    requestId: "sb_c_1",
+    source: "vibes",
+    action: "release",
+    wearerId: "__PROTAGONIST__"
+  });
+  await waitFor(() => fromTether("naiphone:tether:commandAck", (m) => m.data.requestId === "sb_c_1" && busLog.indexOf(m) >= busCmdStart).length > 0, "naiphone:tether:commandAck");
+  assert(fromTether("naiphone:tether:commandAck", (m) => m.data.requestId === "sb_c_1").pop().data.ok === true, "Bus release ack not ok");
+  console.log(`[flow 11] Cross-app naiphone:tether:* bus query/result & release command verified`);
+
+  // Flow 12: Adult-off takes worn gear out of Dressr, clears Pulse modifier, and hides chat button (plan 2.2)
   await tetherEvent("nav:tab", { tab: "gear" });
   await tetherEvent("form:arch", { archetype: "wrist_cuffs" });
   await tetherEvent("form:equip");
@@ -636,7 +863,7 @@ async function main() {
   await waitFor(() => fromTether("naiphone:intimacy:clearModifier", (m) => busLog.indexOf(m) >= offStart).length > 0, "Pulse clearModifier after adult-off");
   assert(fromTether("rpc:request", (m) => m.method === "removeOutfitItem" && busLog.indexOf(m) >= offStart).length >= 1, "Adult-off sent no removeOutfitItem");
   await waitFor(() => fromTether("app:set-chat-button", (m) => busLog.indexOf(m) >= offStart && m.data.enabled === false).length > 0, "Chat button off after adult-off");
-  console.log(`[2.2] Adult-off: Dressr remove, Pulse clearModifier, and the chat button goes`);
+  console.log(`[flow 12] Adult-off: Dressr remove, Pulse clearModifier, and chat button off verified`);
 
   // Verify no errors in Tether worker or companion workers
   const tetherErrors = logs.filter((l) => l.lvl === "error" && l.sid === "naiphone-ext-tether");

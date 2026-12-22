@@ -234,6 +234,7 @@ async function buildDebugInfoText(): Promise<string> {
     const stream = await getActiveStreamState();
     lines.push(`- Live stream: ${stream ? `${resolveHookProviderAppLabel(stream.appId, stream.scriptId)} is live (one app at a time, no priority)` : "no live stream"}`);
     lines.push("- Story passages: NAIPhone sends them to all apps (no priority)");
+    lines.push(...getBusRoutesDebugLines());
     return lines.join("\n");
 }
 async function openDebugInfoPage(refresh: () => void): Promise<void> {

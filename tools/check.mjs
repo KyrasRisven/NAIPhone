@@ -89,8 +89,10 @@ try {
     }
     // needsNaiphone (optional): the lowest NAIPhone version that the app works with.
     // The bridge and the App Store warn a player who has an older one.
-    for (const a of cat.apps || [])
+    for (const a of cat.apps || []) {
         if (a.needsNaiphone !== undefined && !/^\d+\.\d+\.\d+$/.test(a.needsNaiphone)) fail(`apps.json: needsNaiphone of ${a.id} must look like "9.1.11"`);
+        if (a.lorebookDoc !== undefined && !fs.existsSync(path.join(root, a.lorebookDoc))) fail(`apps.json: ${a.id} names a missing lorebookDoc ${a.lorebookDoc}`);
+    }
     // The "Draft release" workflow can release each app of the list.
     const wf = fs.readFileSync(path.join(root, ".github/workflows/draft-release.yml"), "utf8");
     const choices = ((wf.match(/\n +options:\n((?: +- .+\n)+)/) || [])[1] || "").split("\n").map(l => l.replace(/^ +- /, "").trim()).filter(l => l && l !== "full release");
@@ -98,6 +100,14 @@ try {
     if ([...choices].sort().join() !== [...ids].sort().join()) fail(`draft-release.yml offers the apps ${choices.join(", ") || "(none)"}, but apps.json lists ${ids.join(", ")}`);
     console.log(`app list: ${(cat.apps || []).length} apps`);
 } catch (e) { fail("apps/apps.json: " + e.message); }
+
+// 8. Generated combined lorebook docs match their source specs.
+try {
+    process.stdout.write(run("node", ["tools/join-lorebook-docs.mjs", "--check"], { quiet: true }));
+} catch (e) {
+    process.stdout.write(String(e.stdout || "") + String(e.stderr || ""));
+    fail("combined lorebook docs are out of date (run: node tools/join-lorebook-docs.mjs)");
+}
 
 console.log(failed ? "\nCHECKS FAILED" : "\nall checks passed");
 process.exit(failed ? 1 : 0);

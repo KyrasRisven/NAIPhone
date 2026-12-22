@@ -537,6 +537,88 @@ function lustronCreatorIdWithNewestPost(data: LustronData, excludeIds: string[] 
     return bestId;
 }
 
+function lustronBuildNameAliasMap(data: LustronData, chatState: ChatStorage): Record<string, string> {
+    const map: Record<string, string> = {};
+    for (const [cid, c] of Object.entries(data.creators || {})) {
+        const pseudo = String(c?.name || "").trim();
+        if (!pseudo) continue;
+        map[pseudo.toLowerCase()] = cid;
+        const contact = chatState.contacts.find(ct => ct.lorebookId === cid);
+        const dn = String(contact?.displayName || "").trim();
+        if (dn) {
+            map[`${dn} (${pseudo})`.toLowerCase()] = cid;
+        }
+    }
+    return map;
+}
+
+function lustronRepairImagePromptCharacters(
+    content: string,
+    creatorId: string,
+    realName: string,
+    pseudonym: string,
+    validCollabIds: string[],
+    data: LustronData,
+    chatState: ChatStorage
+): string {
+    const aliasToReal = new Map<string, string>();
+    const addAlias = (alias: string, target: string) => {
+        const k = (alias || "").trim().toLowerCase();
+        const t = (target || "").trim();
+        if (k && t) aliasToReal.set(k, t);
+    };
+    addAlias(pseudonym, realName);
+    if (pseudonym && realName) addAlias(`${realName} (${pseudonym})`, realName);
+    for (const ph of ["name", "sender", "creator", "author", "character", "self"]) {
+        addAlias(ph, realName);
+    }
+    let firstPartnerReal = "";
+    for (const cid of validCollabIds) {
+        if (/^unnamed (male|female)$/i.test(cid)) continue;
+        const contact = chatState.contacts.find(c => c.lorebookId === cid);
+        const partnerReal = String(contact?.displayName || "").trim();
+        if (!partnerReal) continue;
+        if (!firstPartnerReal) firstPartnerReal = partnerReal;
+        const partnerPseudo = String(data.creators[cid]?.name || "").trim();
+        addAlias(partnerPseudo, partnerReal);
+        if (partnerPseudo) addAlias(`${partnerReal} (${partnerPseudo})`, partnerReal);
+    }
+    if (firstPartnerReal) addAlias("partner", firstPartnerReal);
+
+    let out = repairImagePromptBrackets((content || "").trim());
+    if (!out) return out;
+    out = out.replace(/(\u27ec)([\s\S]*?)(\u27ed)/g, (_m, open, inner, close) => {
+        if (/\u27e8[\s\S]*?\u27e9/.test(inner)) {
+            const fixed = inner.replace(/\u27e8([^\u27e9]*)\u27e9/g, (_am: string, nameText: string) => {
+                const hit = aliasToReal.get(nameText.trim().toLowerCase());
+                return `\u27e8${hit || nameText.trim()}\u27e9`;
+            });
+            return open + fixed + close;
+        }
+        const leadWs = (inner.match(/^\s*/) || [""])[0];
+        const body = inner.slice(leadWs.length);
+        const commaIdx = body.indexOf(",");
+        const firstTag = (commaIdx === -1 ? body : body.slice(0, commaIdx)).trim();
+        const hit = aliasToReal.get(firstTag.toLowerCase());
+        if (!hit) return open + inner + close;
+        const rest = commaIdx === -1 ? "" : body.slice(commaIdx);
+        return open + leadWs + `\u27e8${hit}\u27e9` + rest + close;
+    });
+    const sceneMatch = out.match(/\u2997([\s\S]*?)\u2998/);
+    if (sceneMatch && !/\u27ec[\s\S]*?\u27ed/.test(out) && !/\b(?:no humans|background dataset)\b/i.test(sceneMatch[1])) {
+        out += `\n\u27ec\u27e8${realName}\u27e9\u27ed`;
+    }
+    return out;
+}
+
+function lustronBakeLocationIntoPrompt(content: string, loc: ResolvedEffectiveLocation): string {
+    const sceneMatch = (content || "").match(/\u2997([\s\S]*?)\u2998/);
+    if (!sceneMatch) return content;
+    const applied = applyLocationToBaseCaption(sceneMatch[1], "", loc);
+    const cleaned = trimPromptTagCommas(applied.prompt);
+    return content.slice(0, sceneMatch.index!) + `\u2997${cleaned}\u2998` + content.slice(sceneMatch.index! + sceneMatch[0].length);
+}
+
 async function lustronGeneratePost(creatorId: string, silent = false): Promise<boolean> {
     let data = await getLustronData();
     let creator = data.creators[creatorId];
@@ -596,6 +678,18 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
     let maxTokens = Math.max(600, Math.min(configuredOutputCap, 900));
     let pollKind: LustronPollKind = "fetish";
 
+    // 9.1.12: resolve Hook D location before building the prompt so imageExample and
+    // instruction stay aligned with the active override. Trivia-defined settings win
+    // over Mapr so the two locations never mix.
+    let _rlLus: ResolvedEffectiveLocation | null = null;
+    if (!(postType === "image" && (creator.trivia || []).length > 0)) {
+        try {
+            const rl = await resolveEffectiveLocation(creatorId, { appId: "lustron", allowLiveQuery: false });
+            if (rl && rl.source === "provider") _rlLus = rl;
+        } catch {}
+    }
+    const _lusHookLocOverride = postType === "image" && !!_rlLus && _rlLus.source === "provider" && _rlLus.mode === "override" && buildLocationV5TagList(_rlLus).length > 0;
+
     if (postType === "image") {
         const openness = lustronSpicinessLabel("image", spiciness);
         const _fetList = (creator.fetish || []).length > 0 ? (creator.fetish || []) : (creator.fetishes || []);
@@ -626,11 +720,14 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         const _gs = [await getContactNormalizedGender(creatorId), ...(hasCollab ? await Promise.all(validCollabIds.slice(0, 1).map(id => /^unnamed male$/i.test(id) ? Promise.resolve("male" as const) : /^unnamed female$/i.test(id) ? Promise.resolve("female" as const) : getContactNormalizedGender(id))) : [])];
         const _girls = _gs.filter(g => g !== "male").length, _boys = _gs.filter(g => g === "male").length;
         const exampleGirlCount = [_girls ? `${_girls}girl${_girls > 1 ? "s" : ""}` : "", _boys ? `${_boys}boy${_boys > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ") || "1girl";
+        const exampleLocLine = _lusHookLocOverride
+            ? `⦗rating:questionable, ${exampleGirlCount}, location, detailed background⦘`
+            : `⦗rating:questionable, ${exampleGirlCount}, location, detailed background, indoors, evening, warm lighting⦘`;
         let imageExample = `Caption line matching the creator's voice
-⦗rating:questionable, ${exampleGirlCount}, location, detailed background, indoors, evening, warm lighting⦘
-⟬⟨NAME⟩, ⦇hair colour, eye colour, build⦈, outfit from context, pose, expression, looking at camera⟭`;
+${exampleLocLine}
+⟬⟨${realName}⟩, ⦇hair colour, eye colour, build⦈, outfit from context, pose, expression, looking at camera⟭`;
         if (hasCollab) {
-            imageExample += `\n⟬⟨PARTNER⟩, ⦇hair colour, eye colour, build⦈, outfit from context, pose, expression⟭`;
+            imageExample += `\n⟬⟨${collabDisplayNames[0] || "PARTNER"}⟩, ⦇hair colour, eye colour, build⦈, outfit from context, pose, expression⟭`;
         }
         instruction = await getLlmInstructionText("lustron_post_image", undefined, {
             AUTHOR_LABEL: authorLabel,
@@ -639,7 +736,9 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
             COLLAB_PART: collabPart,
             TRIVIA_PART: triviaPart,
             IMAGE_EXAMPLE: imageExample
-        }) + _lustronDirLine;
+        }) + (_lusHookLocOverride
+            ? `\nSetting tags are injected automatically from the current location. In ⦗...⦘, write ONLY "location, detailed background" for LOCATION_TAGS and do NOT write room, place, scenery, time of day, or lighting tags.`
+            : "") + _lustronDirLine;
     } else if (postType === "story") {
         const openness = lustronSpicinessLabel("story", spiciness);
         instruction = await getLlmInstructionText("lustron_post_story", undefined, {
@@ -712,13 +811,14 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
         const _env = buildPhoneEnvironmentContext(chatState.virtualClock, await getPrefs()).trim();
         const _hx = (await hexInstructionFor(creatorId, realName, false)).trim();
         let _lusLoc = "";
-        try {
-            const _rlLus = await resolveEffectiveLocation(creatorId, { appId: "lustron", allowLiveQuery: false });
-            if (_rlLus.source === "provider") {
-                const _sum = formatLocationContextSummary(_rlLus);
-                if (_sum) _lusLoc = `[ Current location of ${realName}: ${_sum} ]`;
+        if (_rlLus && _rlLus.source === "provider") {
+            const _sum = formatLocationContextSummary(_rlLus);
+            if (_sum) {
+                _lusLoc = _lusHookLocOverride
+                    ? `[ Setting context for ${realName} (tags injected automatically — do not repeat place, time, or lighting tags in ⦗⦘): ${_sum} ]`
+                    : `[ Current location of ${realName}: ${_sum} ]`;
             }
-        } catch {}
+        }
         // 9.1.6: what they wear now (the wardrobe app's outfit), as Messenger already sends.
         let _lusWear = "";
         try {
@@ -756,6 +856,10 @@ async function lustronGeneratePost(creatorId: string, silent = false): Promise<b
             api.v1.log("[Lustron] image post skipped: the model wrote no picture prompt");
             if (!silent) api.v1.ui.toast("The model did not write a picture for that post. Try again.", { type: "warning" });
             return false;
+        }
+        postContent = lustronRepairImagePromptCharacters(postContent, creatorId, realName, pseudonym, validCollabIds, data, chatState);
+        if (_rlLus && _rlLus.source === "provider") {
+            postContent = lustronBakeLocationIntoPrompt(postContent, _rlLus);
         }
     } else if (postType === "poll") {
         const parsed = lustronParsePollPost(raw, pollKind);

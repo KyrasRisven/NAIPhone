@@ -74,6 +74,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const snap = await buildExternalHostSnapshot();
             const avSize = Math.max(16, Math.min(256, Math.trunc(Number(params.avatarSize) || 54)));
             const contacts = [];
+            const includeAvatars = params.includeAvatars !== false;
             // 9.1.6: the known age (character sheet, else Bloomr profile), so apps do not guess one.
             // Mapr gave a 27-year-old the age 34 when the lore had no age.
             const _ageSources = await loadAdultCheckSources();
@@ -82,6 +83,9 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     continue;
                 const disp = await resolveDisplayName(c.lorebookId);
                 const _ageNum = (await getContactKnownAge(c.lorebookId, _ageSources)) || 0;
+                const avatar = includeAvatars
+                    ? (c.avatar || makeAvatarSvg(getFirstLetter(disp || "?"), avSize, c.avatarColor))
+                    : "";
                 contacts.push({
                     lorebookId: c.lorebookId,
                     displayName: disp,
@@ -94,8 +98,9 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     inContacts: c.inContacts !== false,
                     online: !!(c as any).online,
                     bio: String((c as any).bio || ""),
-                    avatar: c.avatar || makeAvatarSvg(getFirstLetter(disp || "?"), avSize, c.avatarColor),
-                    avatarRaw: c.avatar || "",
+                    avatar,
+                    // 9.1.12: avoid duplicating base64 avatar data when avatar already equals c.avatar.
+                    avatarRaw: "",
                     avatarColor: c.avatarColor || "",
                     imageNegativeTags: String(c.imageNegativeTags || ""),
                     emojiType: c.emojiType ?? null,
@@ -505,15 +510,38 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             const contact = st.contacts.find(c => c.lorebookId === contactId && !c.isGroup);
             const list = Array.isArray(params.messages) ? params.messages.slice(0, 6) : [];
             if (!contact || !list.length) { await reply(false, undefined, "Unknown contact or no messages"); return; }
+            // 9.1.12 (API 1.17): locationChat puts the lines into the Location Chat while the character
+            // is in it with the player. In each other case they go to the private thread, as before.
+            const target = params.locationChat === true && await canAppUseLocationChat(fromScriptId, params, contact.lorebookId) ? LOCATION_CHAT_ID : contact.lorebookId;
             let added = 0;
             for (const m of list) {
                 const text = String(m?.text || "").trim().slice(0, 1000);
                 if (!text) continue;
                 const sender = m?.from === "persona" ? st.currentPersonaId : contact.lorebookId;
-                await insertMessageAs(contact.lorebookId, sender, text);
+                await insertMessageAs(target, sender, text);
                 added++;
             }
-            await reply(true, { added });
+            // 9.1.12 (API 1.16): triggerReply asks the character for a reply after the
+            // lines, and replyNote is a note for that one reply only (generateChatReply's
+            // transientInstruction). Planr uses it for the player's answer to a plan. No
+            // reply starts while another one runs, and an adultOnly app needs the same
+            // adult gate as sendThreadRoleplay.
+            let triggered = false;
+            if (params.triggerReply === true && added > 0 && !isGeneratingChat) {
+                const appId = extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId);
+                const manifest = appId ? _externalApps.get(appId) : null;
+                let allowed = true;
+                if (manifest?.adultOnly === true && target !== LOCATION_CHAT_ID) {
+                    const threadId = getThreadId(st.currentPersonaId, contact.lorebookId, false);
+                    allowed = (await readAdultContentEnabled()) && (await isExternalChatAllAdult(contact.lorebookId, threadId, [contact.lorebookId], st.currentPersonaId));
+                }
+                if (allowed) {
+                    const note = String(params.replyNote || "").replace(/[\[\]]/g, "").trim().slice(0, 600);
+                    void generateChatReply(target, null, false, false, undefined, undefined, note ? `[ ${note} ]` : undefined);
+                    triggered = true;
+                }
+            }
+            await reply(true, { added, triggered, contactId: target });
             return;
         }
         if (method === "sendThreadRoleplay") {
@@ -732,22 +760,25 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             return;
         }
         if (method === "getLorebookEntries") {
-            const rawEntries = params.useCharacterSheets !== false ? await loreEntriesForContext() : await api.v1.lorebook.entries();
+            const rawEntries = params.useCharacterSheets !== false ? await loreEntriesForContext() : await getLorebookEntriesBrief();
+            const includePictures = params.includePictures === true;
             // 9.1.9: each entry also carries its lorebook category (id, name and entry
             // header), so an app such as Mapr can treat a whole category as places.
             const catById: Record<string, any> = {};
-            try { for (const c of (await api.v1.lorebook.categories()) || []) if (c && c.id) catById[String(c.id)] = c; } catch { }
-            const entries = (rawEntries || []).map((e: any) => ({
-                id: String(e?.id || ""),
-                displayName: String(e?.displayName || ""),
-                text: String(e?.text || ""),
-                keys: Array.isArray(e?.keys) ? [...e.keys] : [],
-                category: String(e?.category || ""),
-                categoryName: String(catById[String(e?.category || "")]?.name || ""),
-                categoryHeader: String(catById[String(e?.category || "")]?.settings?.entryHeader || ""),
-                enabled: e?.enabled !== false,
-                alwaysOn: e?.alwaysOn === true || e?.forceActivation === true || e?.insertionSettings?.alwaysOn === true
-            }));
+            try { for (const c of (await getLorebookCategoriesBrief()) || []) if (c && c.id) catById[String(c.id)] = c; } catch { }
+            const entries = (rawEntries || [])
+                .filter((e: any) => includePictures || e?.displayName !== NPD_PICS)
+                .map((e: any) => ({
+                    id: String(e?.id || ""),
+                    displayName: String(e?.displayName || ""),
+                    text: String(e?.text || ""),
+                    keys: Array.isArray(e?.keys) ? [...e.keys] : [],
+                    category: String(e?.category || ""),
+                    categoryName: String(catById[String(e?.category || "")]?.name || ""),
+                    categoryHeader: String(catById[String(e?.category || "")]?.settings?.entryHeader || ""),
+                    enabled: e?.enabled !== false,
+                    alwaysOn: e?.alwaysOn === true || e?.forceActivation === true || e?.insertionSettings?.alwaysOn === true
+                }));
             await reply(true, { entries });
             return;
         }
