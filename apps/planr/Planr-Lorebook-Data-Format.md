@@ -1,56 +1,48 @@
-# Planr Lorebook Data Format (`<<<PLANR_DATA>>>`)
+# Planr Lorebook Data (`<<<PLANR_DATA>>>`)
 
-Planr can keep its plans as plain text in a lorebook entry. Planr reads and writes this text itself, with no AI calls. Use the text to take plans to another story, or to write plans by hand.
+**Target:** Planr 1.7.0+.
+Stores calendar plans/events in a data block and supports inline birthday/anniversary tags on character entries.
 
-## 1. How to use
+## Setup & Rules
 
-Both buttons are in Planr's settings, under "Plans in the lorebook".
+- Disabled entry (`enabled: false`, `keys: []`, `forceActivation: false`), starting with `## APP IGNORE`.
+- Wrap in `<<<PLANR_DATA>>>` ... `<<<END_PLANR_DATA>>>` (multiple blocks allowed; comments: `#` or `//`).
+- Section: `[PLAN: Title]`. Keys ignore case, spaces, `_`, `-`.
+- Booleans: `true|yes|on|1` / `false|no|off|0`.
+- Load never deletes plans; updates existing plan if `kind`, `title`, and time match, otherwise adds.
 
-| Button | What it does |
+## `[PLAN: Title]` Fields
+
+| Field | Values / Notes |
 | --- | --- |
-| **Save plans to Lorebook** | Writes all plans into the first `<<<PLANR_DATA>>>` block of the lorebook. With no block, Planr makes the entry "Planr Data". NovelAI asks once for the permission to change the lorebook. |
-| **Load plans from Lorebook** | Reads every `<<<PLANR_DATA>>>` block in the lorebook and puts the plans on the calendar. |
+| `kind` | `meetup` (default) \| `date` \| `call` \| `deadline` \| `reminder` \| `birthday` \| `anniversary` |
+| `date` | `MM-DD` (used when clock date is on; past date rolls to next year; required for `birthday`/`anniversary`) |
+| `in_days` | Integer days from today (`0` = today; used when clock date is off or `date` omitted) |
+| `time` | `HH:MM` 24-hour (default `12:00`) |
+| `length` | Duration in minutes (`0` = point in time) |
+| `repeat` | `none` \| `daily` \| `weekly` \| `biweekly` \| `monthly` |
+| `reminder` | Minutes before start (`0` = none) |
+| `with` | Comma list of contact names (full or unique first name) |
+| `hosts` | Comma list of host names (`player` = player) |
+| `place` | Place display text |
+| `location_id`, `sub_zone_id` | Mapr IDs (Save writes; omit by hand) |
+| `community`, `major` | bool |
+| `status` | `cancelled` |
+| `note` | Event note |
 
-Rules:
+`birthday` and `anniversary` use only `kind`, `date`, `with`, `major`, `status`, and `note`.
 
-- Save leaves out one-time plans that are over, proposed plans, and birthdays that come from character entries.
-- Load never deletes a plan.
-- If the calendar holds a plan with the same kind, title and time as a section, Load changes that plan. Otherwise, Load adds a plan.
-- The entry starts with `## APP IGNORE`, so that NAIPhone and its apps do not read the entry as a character. Keep the entry off, so that the story AI does not read the block.
+## Inline Character Tags (`## planr:`)
 
-## 2. Syntax
+On a character's own lorebook entry (`##` comment lines; skipped on `## APP IGNORE` entries). First valid value wins.
 
-- The data sits between `<<<PLANR_DATA>>>` and `<<<END_PLANR_DATA>>>`. One entry can hold more than one block.
-- A line that starts with `#` or `//` is a comment.
-- `[PLAN: Title]` starts a plan.
-- A field is `key: value`, on one line. Keys ignore case, spaces, `_` and `-`.
-- True or false: `true`, `yes`, `on`, `1` or `false`, `no`, `off`, `0`.
+- `## planr:birthday=MM-DD` — always month-day (a plain `Birthday: March 14` line in entry text or sheet also works, honoring Planr's `dateOrder` setting).
+- `## planr:anniversary=MM-DD` — always month-day.
+- `## planr:anniversary_note="first date"` — optional note (up to 200 chars; quotes stripped).
 
-## 3. Fields
+## Example
 
-| Field | What to write |
-| --- | --- |
-| `kind` | `meetup`, `date`, `call`, `deadline`, `reminder`, `birthday` or `anniversary`. Default: `meetup`. |
-| `date` | The day as `MM-DD`. Planr uses this field while the clock date is on. A date before today means that date of next year. A birthday or an anniversary needs this field. |
-| `in_days` | The day as a number of days from today: `0` is today. Planr uses this field while the clock date is off, or when the section has no `date`. |
-| `time` | The start as `HH:MM` on a 24-hour clock. Default: `12:00`. |
-| `length` | The length in minutes. `0` is a point in time. |
-| `repeat` | `none`, `daily`, `weekly`, `biweekly` or `monthly`. |
-| `reminder` | Minutes before the start for the reminder. `0` is no reminder. |
-| `with` | Names of contacts, as a comma list. Planr takes the name in the contact list, or a first name that only one contact has. |
-| `hosts` | Names of the hosts, as a comma list. `player` is the player. |
-| `place` | The place as words. |
-| `location_id`, `sub_zone_id` | The ids of a place of a map app (Mapr). Save writes them. Leave them out when you write a plan by hand. |
-| `community` | `true` for a community event. |
-| `major` | `true` for a major event. |
-| `status` | `cancelled` for a cancelled plan. |
-| `note` | The note of the plan. |
-
-A birthday or an anniversary uses only `kind`, `date`, `with`, `major`, `status` and `note`.
-
-## 4. Example
-
-```
+```text
 ## APP IGNORE
 <<<PLANR_DATA>>>
 [PLAN: Coffee with Mira]
