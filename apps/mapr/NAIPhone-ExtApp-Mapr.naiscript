@@ -23,7 +23,7 @@ const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
 const STORAGE_KEY_STATE = "mapr_state_v1";
-const CONTEXT_HEADER = "[ 📍 Mapr Locations & Presence ]";
+const CONTEXT_HEADER = "## Locations and Presence";
 const CONTEXT_PRIORITY = 42;
 const MAX_TRAVEL_LOG = 60;
 const MAX_SCENE_PHOTOS = 16;
@@ -6757,20 +6757,21 @@ function buildContextParts(state) {
     const openText = isLocationOpenNow(protagLoc, hour) ? "open" : "closed to the public";
     const envKind = (protagSub ? protagSub.isIndoor : protagLoc.isIndoor) ? "indoors" : "outdoors";
 
+    const playerName = _personaInfo.displayName || "Player";
     const lines = [];
     const wherePhrase = protagSub
         ? (protagSub.name + " at " + protagLoc.name)
         : protagLoc.name;
     const distPhrase = isOffMapLocation(protagLoc)
-        ? (" (off-map, " + getOffMapDistanceUnits(protagLoc) + " units from town" + (dist ? (", " + dist.name) : "") + ")")
+        ? (" (outside town" + (dist ? (", " + dist.name) : "") + ")")
         : (dist ? (" in " + dist.name) : "");
     const protagUni = resolveActiveProtagonistUniform(state);
     const protagUniBit = protagUni
         ? (", " + (protagUni.prose || ("wearing " + protagUni.name)))
         : "";
     lines.push(
-        (_personaInfo.displayName || "Player") + " is currently at " + wherePhrase + distPhrase + protagUniBit +
-        " (" + envKind + ", " + openText + "; " + timeStr + ", " + wLabel + ")."
+        playerName + " is at " + wherePhrase + distPhrase + protagUniBit +
+        " (" + envKind + ", " + openText + ", " + timeStr + ", " + wLabel + ")."
     );
     if (protagLoc.description) {
         lines.push("Atmosphere: " + protagLoc.description);
@@ -6802,39 +6803,43 @@ function buildContextParts(state) {
             // the player's scene. A tag says the player cannot see it.
             const otherLoc = state.locations[pr.locationId];
             if (!otherLoc) continue;
-            const gpsTag = pr.sharingLocation === false ? " (GPS off: " + (_personaInfo.displayName || "Player") + " does not know this)" : "";
+            const hiddenTag = pr.sharingLocation === false ? " (" + playerName + " does not know this)" : "";
             if (pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]) {
                 const dest = state.locations[pr.travelTargetLocationId];
                 const rem = Math.max(1, (pr.travelEtaMinutes || 10) - (pr.travelElapsedMinutes || 0));
+                const etaText = rem === 1 ? "about 1 minute" : ("about " + rem + " minutes");
                 if (pr.travelPurpose === "change_at_home_for_uniform" && pr.travelFinalLocationId && state.locations[pr.travelFinalLocationId]) {
                     const finalDest = state.locations[pr.travelFinalLocationId];
                     const resDetour = resolveLocationUniformForCharacter(state, c.lorebookId, finalDest);
                     const detourUniName = resDetour ? resDetour.name : getLocationUniformLabel(finalDest);
-                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (~" + rem + "m)" + gpsTag);
+                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (" + etaText + " away)" + hiddenTag);
                 } else {
-                    elsewhere.push(c.displayName + " is en route to " + dest.name + " (~" + rem + "m away)" + gpsTag);
+                    elsewhere.push(c.displayName + " is on the way to " + dest.name + " (" + etaText + " away)" + hiddenTag);
                 }
             } else {
-                const uniTxt = pr.activeUniformLocationId ? (" [" + (pr.activeUniformProse || ("wearing " + pr.activeUniformName)) + "]") : "";
-                const act = pr.activityText ? (" — " + pr.activityText) : "";
-                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + act + gpsTag);
+                const uniTxt = pr.activeUniformLocationId ? (", " + (pr.activeUniformProse || ("wearing " + pr.activeUniformName))) : "";
+                const act = pr.activityText ? (" (" + pr.activityText + ")") : "";
+                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + act + hiddenTag);
             }
         }
     }
 
     if (coLocated.length > 0) {
-        lines.push((playerSubId ? ("In the same spot as " + (_personaInfo.displayName || "Player") + " (" + protagSub.name + "): ") : "Present here right now: ") + coLocated.join("; ") + ".");
+        lines.push(playerSubId ? ("### In " + protagSub.name + " with " + playerName) : "### Present Here");
+        for (let i = 0; i < coLocated.length; i++) lines.push("- " + coLocated[i] + ".");
     } else if (otherRooms.length === 0) {
-        lines.push("No known contacts are currently co-located here.");
+        lines.push("No other known characters are here.");
     } else {
-        lines.push("Nobody else is in the same spot as " + (_personaInfo.displayName || "Player") + " (" + protagSub.name + ").");
+        lines.push("Nobody else is in " + protagSub.name + " with " + playerName + ".");
     }
     if (otherRooms.length > 0) {
-        lines.push("Elsewhere at " + protagLoc.name + " (not in the same spot): " + otherRooms.join("; ") + ".");
+        lines.push("### Elsewhere at " + protagLoc.name);
+        for (let i = 0; i < otherRooms.length; i++) lines.push("- " + otherRooms[i] + ".");
     }
-
     if (elsewhere.length > 0) {
-        lines.push("Other known locations: " + elsewhere.slice(0, 10).join("; ") + ".");
+        lines.push("### Elsewhere");
+        const shown = elsewhere.slice(0, 10);
+        for (let i = 0; i < shown.length; i++) lines.push("- " + shown[i] + ".");
     }
 
     // 1.0.25: what each character has planned, so they leave for work or school
@@ -6857,14 +6862,22 @@ function buildContextParts(state) {
         } else {
             sections.push({
                 characterId: c.lorebookId,
-                body: "Schedule of " + c.displayName + " (work and school come first; casual plans can wait or change): " + plan + "."
+                body: "- " + c.displayName + "'s schedule: " + plan + " (work and school come first, casual plans can wait or change)."
             });
         }
     }
-    const scheduleHead = "Schedules (work and school come first and people leave for them on time; casual plans can wait or change): ";
+    const scheduleNote = "Work and school come first and people leave for them on time. Casual plans can wait or change.";
     const sharedLines = lines.slice();
-    if (planLines.length > 0) lines.push(scheduleHead + planLines.join("; ") + ".");
-    if (hereLines.length > 0) sharedLines.push(scheduleHead + hereLines.join("; ") + ".");
+    if (planLines.length > 0) {
+        lines.push("### Schedules");
+        lines.push(scheduleNote);
+        for (let i = 0; i < planLines.length; i++) lines.push("- " + planLines[i] + ".");
+    }
+    if (hereLines.length > 0) {
+        sharedLines.push("### Schedules");
+        sharedLines.push(scheduleNote);
+        for (let i = 0; i < hereLines.length; i++) sharedLines.push("- " + hereLines[i] + ".");
+    }
 
     return { body: lines.join("\n"), sharedBody: sharedLines.join("\n"), sections: sections };
 }
