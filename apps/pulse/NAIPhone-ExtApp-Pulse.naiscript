@@ -1004,6 +1004,7 @@ type PulsePhysiology = {
   brakeReasons: string[];
   justSurged: boolean;
   justPeaked: boolean;
+  justPeakedReason?: string;
   totalClimaxCount: number;
   overstimulated: boolean;
   overstimIdleMinutes: number;
@@ -1189,6 +1190,7 @@ function defaultPhysiology(poise: string = "mid", traits: string[] = [], nowTs: 
     brakeReasons: [],
     justSurged: false,
     justPeaked: false,
+    justPeakedReason: "",
     totalClimaxCount: 0,
     overstimulated: false,
     overstimIdleMinutes: 0,
@@ -1896,7 +1898,8 @@ function triggerClimax(
   nowTs: number,
   deltas?: PulseDeltaItem[],
   sourcePassageHash?: string,
-  sourceMsgIds?: string[]
+  sourceMsgIds?: string[],
+  reason: string = ""
 ): void {
   const phy = ensurePhysiology(state, personaId, entityId);
   const prof = getEffectiveProfile(state, entityId, entityId === personaId);
@@ -1920,6 +1923,7 @@ function triggerClimax(
 
   phy.totalClimaxCount += 1;
   phy.justPeaked = true;
+  phy.justPeakedReason = reason;
   if (scene && scene.byParticipant[entityId]) {
     if (deltas) {
       deltas.push({ target: `scene:${entityId}.sceneClimaxCount`, kind: "snapshot", before: scene.byParticipant[entityId].sceneClimaxCount });
@@ -2210,6 +2214,7 @@ function endScene(state: PulseState, personaId: string, sceneKey: string, nowTs:
     phy.overstimIdleMinutes = 0;
     phy.justSurged = false;
     phy.justPeaked = false;
+    phy.justPeakedReason = "";
     phy.lastUpdatedTs = nowTs;
     bp.heatedTurns = 0;
     bp.sceneClimaxCount = 0;
@@ -2573,9 +2578,8 @@ function scanTextForCues(
   selfTouchAction: "" | "open" | "hidden" | "stop";
   brakeNotes: string[];
 } {
-  // 1.4.2: ignore Pulse's own story event notes so they never re-trigger Tier 1 cues.
-  const cleaned = String(text || "").replace(/^\s*\[\s*Pulse:[^\]]*\]\s*$/gmi, "");
-  const lower = cleaned.toLowerCase();
+  // 1.4.2: clear one-turn climax marker only when no longer needed (removed [Pulse:] prose stripping).
+  const lower = String(text || "").toLowerCase();
   let rawExc = 0;
   let rawSens = 0;
   let focusDelta = 0;
@@ -2768,9 +2772,8 @@ function storyHasPersona(text: string, priorText: string, mentioned: string[]): 
 }
 
 function findMentionedAdults(text: string): string[] {
-  // 1.4.2: ignore Pulse's own story event notes so they never re-trigger Tier 1 cues.
-  const cleaned = String(text || "").replace(/^\s*\[\s*Pulse:[^\]]*\]\s*$/gmi, "");
-  const lower = cleaned.toLowerCase();
+  // 1.4.2: clear one-turn climax marker only when no longer needed (removed [Pulse:] prose stripping).
+  const lower = String(text || "").toLowerCase();
   const out: string[] = [];
   for (const c of _contacts) {
     if (!c || c.isGroup || c.inContacts === false || c.lorebookId === SYSTEM_ID || c.lorebookId === _persona.personaId) continue;
@@ -2793,7 +2796,7 @@ function findMentionedAdults(text: string): string[] {
 // 1.0.1: what a passage changes besides the meters. A Redo reads the rest of the batch
 // again, so a value that stays behind would count twice.
 // 1.1.0: also what links and the analyzer change.
-const UNDO_PHY_FIELDS = ["brakeReasons", "justSurged", "justPeaked", "overstimulated", "overstimIdleMinutes", "recentLinkEcho", "offscreenLinkHits", "recentLog"];
+const UNDO_PHY_FIELDS = ["brakeReasons", "justSurged", "justPeaked", "justPeakedReason", "overstimulated", "overstimIdleMinutes", "recentLinkEcho", "offscreenLinkHits", "recentLog"];
 const UNDO_METERS = ["arousal", "composure", "sensitivity", "stamina", "excitation", "focusBrake", "riskBrake", "totalClimaxCount"];
 const UNDO_PARTICIPANT_FIELDS = ["selfTouch", "counted", "heatedTurns", "sceneClimaxCount", "peakArousal", "withPersona", "position", "displaced", "bodyCues"];
 const UNDO_SCENE_FIELDS = ["active", "participantIds", "stage"];
@@ -3331,6 +3334,10 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
   };
   if (live) {
     for (const eid of readIds) {
+      if (pData.physiology[eid] && pData.physiology[eid].justPeaked) {
+        pData.physiology[eid].justPeaked = false;
+        pData.physiology[eid].justPeakedReason = "";
+      }
       const hits = eid !== personaId && pData.physiology[eid] ? pData.physiology[eid].offscreenLinkHits || [] : [];
       for (const hit of hits) {
         if (hit.seen) continue;
@@ -3912,10 +3919,17 @@ function buildDynamicBlockForEntity(
   const extraFlags: string[] = [];
   if (phy.sensitivity >= 70) extraFlags.push("sensitive");
   if (phy.stamina < 30) extraFlags.push("tired");
-  if (phy.justPeaked) extraFlags.push("having just peaked");
   if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) extraFlags.push("in afterglow");
 
+  // 1.4.2: prominent one-turn climax cue at the top of the dynamic block (no Story prose pollution).
+  const peakCause = phy.justPeakedReason === "link"
+    ? " from the shared sensation link"
+    : (phy.justPeakedReason === "stimulus" ? " from the stimulation" : "");
+
   if (isPlayerInChat) {
+    if (phy.justPeaked && (!isApartMode(scene.mode) || scene.mode === "call")) {
+      lines.push(`Just happened: ${name} just peaked${peakCause}.`);
+    }
     const outward: string[] = [];
     if (phy.arousal >= (hasVisibleTell ? 25 : 50)) outward.push("flushed");
     if (phy.composure < 50) outward.push("visibly distracted");
@@ -3924,6 +3938,10 @@ function buildDynamicBlockForEntity(
     if (phy.afterglowUntilTs !== null && nowTs < phy.afterglowUntilTs) outward.push("in afterglow");
     lines.push(`${name} looks ${joinNaturalList(outward)}.`);
   } else {
+    if (phy.justPeaked) {
+      const discreet = bp.privacy !== "private" ? " while trying to stay discreet" : "";
+      lines.push(`Just happened: ${name} just peaked${peakCause}${discreet} — show their immediate physical reaction and ease into afterglow.`);
+    }
     const arousalPhrase = hasNoPleasure
       ? "feeling no physical pleasure"
       : (hasOrgasmLock && arousalBand(phy.arousal) === "edge"
@@ -3934,7 +3952,7 @@ function buildDynamicBlockForEntity(
     if (hasPheromoneAura && !isApartMode(scene.mode) && phy.arousal >= 20) extraFlags.push("radiating alluring warmth");
     const compPhrase = formatComposureLabel(phy.composure);
     const pullClause = formatDriveBrakeClause(phy, bp.privacy);
-    const parts: string[] = [arousalPhrase, compPhrase, ...extraFlags];
+    const parts: string[] = phy.justPeaked ? [compPhrase, ...extraFlags] : [arousalPhrase, compPhrase, ...extraFlags];
     if (pullClause) parts.push(pullClause);
     lines.push(`${name} is ${joinNaturalList(parts)}.`);
   }
@@ -4859,7 +4877,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
   });
 
   const logClimaxFor = async (sc: PulseScene, eid: string, activeIds: string[]) => {
-    triggerClimax(state, personaId, eid, sc, nowTs);
+    triggerClimax(state, personaId, eid, sc, nowTs, undefined, undefined, undefined, "manual");
     await emitManualClimaxToNeedr(state, personaId, eid, sc);
     propagateLinks(state, personaId, eid, 20, 15, true, activeIds, nowTs);
     await emitIntimacyEvent(state, personaId, eid, "climax");
@@ -6302,7 +6320,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
             // 1.3.2: two taps, as on the Scene screen.
             if (_confirmAction !== `qm_climax:${primaryId}`) { _confirmAction = `qm_climax:${primaryId}`; await redrawModal(); return; }
             _confirmAction = "";
-            triggerClimax(state, personaId, primaryId, sc, nowTs);
+            triggerClimax(state, personaId, primaryId, sc, nowTs, undefined, undefined, undefined, "manual");
             await emitManualClimaxToNeedr(state, personaId, primaryId, sc);
             propagateLinks(state, personaId, primaryId, 20, 15, true, [...activeContacts, personaId], nowTs);
             await emitIntimacyEvent(state, personaId, primaryId, "climax");
@@ -6589,44 +6607,54 @@ async function announceClimaxToActiveSurface(
     }
   }
 
-  if (!targetKind) return;
+  if (!targetKind || targetKind === "story") return;
+  const contact = _contacts.find(c => c && c.lorebookId === targetContactId);
+  const isGroup = targetContactId === LOCATION_CHAT_ID || !!contact?.isGroup;
+  const threadKey = targetThreadKey || (isGroup ? targetContactId : getThreadId(personaId, targetContactId, false));
+  if (pData.mutedThreads.indexOf(threadKey) !== -1) return;
+  const checkIds = isGroup
+    ? (Array.isArray(contact?.memberIds) ? [...contact!.memberIds, entityId, personaId] : [entityId, personaId])
+    : [targetContactId, entityId, personaId];
+  if (!isThreadAdultSafe(checkIds)) return;
+
+  const sc = opts.scene || pData.scenes[threadKey] || null;
+  const mode: PulseScene["mode"] = targetContactId === LOCATION_CHAT_ID
+    ? "in_person"
+    : (sc?.mode || apartModeOf(threadKey));
+  // 1.4.2: never leak the player's climax over apart text chat (NPC cannot see it).
+  if (entityId === personaId && mode === "sexting") return;
+
+  const privacy = sc?.byParticipant?.[entityId]?.privacy || "private";
+  const quietNote = privacy !== "private" ? ", trying hard to stay quiet" : "";
   const name = getContactName(entityId);
   const text = opts.reason === "link"
-    ? `${name} reaches climax from the shared sensation link.`
-    : (opts.reason === "stimulus" ? `${name} reaches climax from the stimulation.` : `${name} reaches climax.`);
+    ? `${name} shudders and reaches climax from the shared sensation link${quietNote}.`
+    : (opts.reason === "stimulus"
+      ? `${name} trembles and reaches climax from the stimulation${quietNote}.`
+      : (mode === "call"
+        ? `${name} gasps and reaches climax over the call${quietNote}.`
+        : `${name} shudders and reaches climax${quietNote}.`));
 
-  if (targetKind === "chat") {
-    const contact = _contacts.find(c => c && c.lorebookId === targetContactId);
-    const isGroup = targetContactId === LOCATION_CHAT_ID || !!contact?.isGroup;
-    const threadKey = targetThreadKey || (isGroup ? targetContactId : getThreadId(personaId, targetContactId, false));
-    if (pData.mutedThreads.indexOf(threadKey) !== -1) return;
-    const checkIds = isGroup
-      ? (Array.isArray(contact?.memberIds) ? [...contact!.memberIds, entityId, personaId] : [entityId, personaId])
-      : [targetContactId, entityId, personaId];
-    if (!isThreadAdultSafe(checkIds)) return;
-    try {
-      await extClient.rpc("sendThreadRoleplay", {
-        contactId: targetContactId,
-        text,
-        source: "Pulse",
-        triggerReply: false
-      }, 10000);
-    } catch {}
-    return;
-  }
-
-  if (pData.mutedThreads.indexOf("story") !== -1 || state.settings.storyContext === false) return;
+  const wantReply = opts.reason === "manual";
   try {
-    const doc = (api.v1 as any)?.document;
-    if (!doc || typeof doc.append !== "function") return;
-    const perm = (api.v1 as any)?.permissions;
-    if (perm && typeof perm.has === "function" && !(await perm.has("documentEdit"))) {
-      if (typeof perm.request !== "function" || !(await perm.request("documentEdit", "Pulse inserts climax event notes into the story when a climax is logged in Story mode."))) {
-        return;
-      }
+    await extClient.rpc("sendThreadRoleplay", {
+      contactId: targetContactId,
+      text,
+      source: "Pulse",
+      triggerReply: wantReply
+    }, 10000);
+  } catch {
+    if (wantReply) {
+      try {
+        await extClient.rpc("sendThreadRoleplay", {
+          contactId: targetContactId,
+          text,
+          source: "Pulse",
+          triggerReply: false
+        }, 10000);
+      } catch {}
     }
-    await doc.append(`\n\n[ Pulse: ${text} ]\n`);
-  } catch {}
+  }
 }
 
 async function maybePushIntimacySnapshot(state: PulseState, personaId: string, entityId: string): Promise<void> {
@@ -6915,7 +6943,7 @@ function applyLinkEchoNow(
   if (jolt > 0) toPhy.composure = clamp(toPhy.composure - jolt, 0, 100);
   if (climax) {
     if (effClimax === "force_sync" || (effClimax === "can_climax" && toPhy.arousal >= 75)) {
-      triggerClimax(state, personaId, toId, null, nowTs, deltas);
+      triggerClimax(state, personaId, toId, null, nowTs, deltas, undefined, undefined, "link");
       if (onScreen && !_quietReplay) {
         void announceClimaxToActiveSurface(state, personaId, toId, { reason: "link" });
       }
@@ -7432,7 +7460,7 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
       } else if (ev === "tease_cut") {
         applyTeaseCut(state, personaId, cid, 12);
       } else if (ev === "climax" || ev === "solo_climax") {
-        triggerClimax(state, personaId, cid, null, nowTs, deltas);
+        triggerClimax(state, personaId, cid, null, nowTs, deltas, undefined, undefined, "bus");
         if (state.settings.integrations.needr && String(data.source || "") !== "streamr") {
           const releaseId = String(data.eventId || `pulse_ext_${nowTs}`);
           await sendNeedrApplyEvent(cid, ev === "climax" ? "release" : "solo_release", data.withPartner === true, releaseId);
