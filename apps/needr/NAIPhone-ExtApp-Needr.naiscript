@@ -28,7 +28,7 @@ const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
 const NEEDS_API_VERSION = "1.1";
 const STORAGE_KEY_STATE = "needr_state_v1";
-const CONTEXT_HEADER = "[ 🌡️ Needs ]";
+const CONTEXT_HEADER = "## Character Needs";
 const CONTEXT_PRIORITY = 43;
 const MAX_LOG = 40;
 // 1.1.2: passage ids on the current story branch. historyStorage follows undo,
@@ -45,7 +45,7 @@ const NEED_META = {
     hunger:    { label: "Hunger",    emoji: "🍽️", word: "hungry",           adj: true },
     social:    { label: "Social",    emoji: "💬", word: "lonely",           adj: true },
     tiredness: { label: "Tiredness", emoji: "😴", word: "tired",            adj: true },
-    intimacy:  { label: "Intimacy",  emoji: "💞", word: "misses closeness", adj: false },
+    intimacy:  { label: "Intimacy",  emoji: "💞", word: "craving closeness", adj: false },
     arousal:   { label: "Arousal",   emoji: "🔥", word: "restless",         adj: true }
 };
 const LEVELS = [
@@ -1243,8 +1243,14 @@ async function pushSnapshots(state, force) {
 
 function describeNeed(need, level) {
     const meta = NEED_META[need];
-    if (level === "urgent") return (meta.adj ? "very " : "badly ") + meta.word;
+    if (level === "urgent") return (meta.adj ? "very " : "deeply ") + meta.word;
     return meta.word;
+}
+
+function joinNeedPhrases(parts) {
+    if (parts.length <= 1) return parts[0] || "";
+    if (parts.length === 2) return parts[0] + " and " + parts[1];
+    return parts.slice(0, -1).join(", ") + ", and " + parts[parts.length - 1];
 }
 
 // Spec 10.2: one short line per character with a need at "need" or above.
@@ -1267,7 +1273,7 @@ function buildContextBody(state) {
             maxV = Math.max(maxV, v);
         });
         if (rec.asleep) parts.unshift("asleep");
-        if (parts.length) rows.push({ v: maxV, line: displayName(cid) + ": " + parts.join(", ") + "." });
+        if (parts.length) rows.push({ v: maxV, line: "- " + displayName(cid) + " is " + joinNeedPhrases(parts) + "." });
     });
     rows.sort(function (a, b) { return b.v - a.v; });
     return rows.slice(0, 6).map(function (r) { return r.line; }).join("\n");
