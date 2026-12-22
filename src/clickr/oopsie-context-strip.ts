@@ -19,9 +19,9 @@ function _stripOopsieContext(
         if (result[i].role === 'user') {
             const parts = (result[i].content || '').split('\n\n');
             const filtered = parts.filter(p => {
-                if (p.startsWith('[ Social Media Transcript ]')) return false;
+                if (p.startsWith('[ Social Media Transcript ]') || p.startsWith('## Recent Scrollr Posts')) return false;
                 if (/^\[ .+?'s Bloomr Dating App Profile \]/.test(p)) return false;
-                if (!keepTranscript && p.startsWith('[ Recent Messages Transcript')) return false;
+                if (!keepTranscript && (p.startsWith('[ Recent Messages Transcript') || /^## (?:Private SMS|In-Person|Voice Call|Group SMS|In-Person Group) Transcript\b/.test(p))) return false;
                 return true;
             });
             const newContent = filtered.join('\n\n').trim();
@@ -30,7 +30,6 @@ function _stripOopsieContext(
             } else {
                 result.splice(i, 1);
             }
-            break;
         }
     }
     return result;

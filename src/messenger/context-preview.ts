@@ -103,22 +103,18 @@ async function buildDebugContext(contactId: string): Promise<string> {
     // In a group, the speaker is chosen only for a real reply, so the notes are for all members.
     const _st = await getChatState();
     const _pc = _st.contacts.find(c => c.lorebookId === contactId);
-    if (_pc) addReplyNotes(ctx.messages, (await replyNotesFor({
-        contactId, contact: _pc, currentPersonaId: _st.currentPersonaId, ctx, replaceMsgId: "", userMessage: null,
-        instruction: "", personaHint: "", answersPlayer: true, isIdle: false
-    })).text);
-    if (ctx.useFrozenThought && ctx.frozenThought) {
-        ctx.messages.push({ role: 'assistant', content: `⟅THOUGHT: ${ctx.frozenThought}⟆\n` });
-    } else if (ctx.enableCoT) {
-        const cotState = await getChatState();
-        const _previewThought = (cotState.threadThoughts || {})[ctx.threadId];
-        const lastThought = _previewThought?.thought;
-        const lastThoughtSender = _previewThought?.sender;
-        const thoughtLabel = lastThoughtSender ? `${lastThoughtSender}'s recent THOUGHT` : "THOUGHT";
-        const thoughtPrefill = lastThought
-            ? `⟅${thoughtLabel}: ${lastThought}⟆\n`
-            : `⟅${thoughtLabel}: ...⟆\n`;
-        ctx.messages.push({ role: 'assistant', content: thoughtPrefill });
+    let _actOnly = false;
+    if (_pc) {
+        const _notesRes = await replyNotesFor({
+            contactId, contact: _pc, currentPersonaId: _st.currentPersonaId, ctx, replaceMsgId: "", userMessage: null,
+            instruction: "", personaHint: "", answersPlayer: true, isIdle: false
+        });
+        _actOnly = _notesRes.actOnly;
+        addReplyNotes(ctx.messages, _notesRes, ctx);
+    }
+    const _prefill = resolveAssistantPrefill(ctx, _actOnly);
+    if (_prefill !== null) {
+        ctx.messages.push({ role: 'assistant', content: _prefill });
     }
     return ctx.messages.map((m, i) =>
         `${'═'.repeat(60)}\n[${i + 1}] role: ${m.role}\n${'─'.repeat(60)}\n${m.content}\n`

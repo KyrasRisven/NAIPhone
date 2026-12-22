@@ -85,7 +85,18 @@ async function buildSceneShotGenerationContext(contactId: string, includeImagePr
     for (let i = cleanedMessages.length - 1; i >= 0; i--) {
         if (cleanedMessages[i].role === 'user') {
             cleanedMessages.splice(i, 1);
-            if (!stripTranscript) break;
+            break;
+        }
+    }
+    if (stripTranscript) {
+        for (let i = cleanedMessages.length - 1; i >= 0; i--) {
+            if (cleanedMessages[i].role !== 'user') continue;
+            const text = String(cleanedMessages[i].content || "");
+            if (!/\[\s*Recent Messages Transcript\b|^## (?:Private SMS|In-Person|Voice Call|Group SMS|In-Person Group) Transcript\b/m.test(text)) continue;
+            const kept = text.split("\n\n").filter(p => !/\[\s*Recent Messages Transcript\b|^## (?:Private SMS|In-Person|Voice Call|Group SMS|In-Person Group) Transcript\b/.test(p)).join("\n\n").trim();
+            if (kept) cleanedMessages[i] = { ...cleanedMessages[i], content: kept };
+            else cleanedMessages.splice(i, 1);
+            break;
         }
     }
 
@@ -234,7 +245,7 @@ async function takeSnapshot(contactId: string, atMsgId?: string): Promise<void> 
         // the full latest transcript only pulls the photo toward the present.
         if (!_moment && !_base.some(m => m.role === "user")) {
             const _full = await buildChatGenerationContext(contactId, true, true, false);
-            const _tx = _full ? _full.messages.find(m => m.role === "user" && /Recent Messages Transcript|\n[^\n]+: /.test(String(m.content || ""))) : null;
+            const _tx = _full ? _full.messages.find(m => m.role === "user" && (/Recent Messages Transcript|^## (?:Private SMS|In-Person|Voice Call|Group SMS|In-Person Group) Transcript\b/m.test(String(m.content || "")) || /\n[^\n]+: /.test(String(m.content || "")))) : null;
             if (_tx) _base.push({ role: "user", content: cleanSceneShotContextText(String(_tx.content || "")) } as Message);
         }
         _base.push({ role: "user", content: povRule } as Message);
@@ -346,7 +357,7 @@ async function generateSceneShotPrompt(
     const context = prebuiltContext || await buildSceneShotGenerationContext(contactId);
     if (!context) throw new Error("Could not build scene shot context.");
     const hasRecentTranscript = context.messages.some((m) =>
-        m.role === 'user' && /\[\s*Recent Messages Transcript\b/.test(m.content || "")
+        m.role === 'user' && /\[\s*Recent Messages Transcript\b|^## (?:Private SMS|In-Person|Voice Call|Group SMS|In-Person Group) Transcript\b/m.test(m.content || "")
     );
     if (!hasRecentTranscript) {
         const state = await getChatState();

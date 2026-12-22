@@ -322,12 +322,14 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         const _callGone = async (): Promise<boolean> => !!_call && !_alt
             && readCall(replyHistoryView((await getChatState()).threads[threadId] || [], _mergedContextOptions), contactId)?.id !== _call.id;
         // 9.1.12: the notes after the reply instruction (messenger/reply-notes.ts).
-        const { text: _notes, inPerson: _inPersonTx, commits: _commits } = await replyNotesFor({
+        const _notesRes = await replyNotesFor({
             contactId, contact, currentPersonaId, ctx, options: _mergedContextOptions, replaceMsgId: _replaceMsgId, userMessage,
             instruction: transientInstruction || "", personaHint: _personaDirectiveHint,
             answersPlayer: !_isBackgroundActivity && !onSuccess, isIdle: idleToken !== undefined
         });
-        addReplyNotes(messages, _notes);
+        const { inPerson: _inPersonTx, commits: _commits } = _notesRes;
+        addReplyNotes(messages, _notesRes, ctx);
+        const _assistantPrefill = resolveAssistantPrefill(ctx, _notesRes.actOnly);
         const freshState = await getChatState();
 
         let replyText = "";
@@ -527,20 +529,19 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
         const _appendRetryReminder = (note: string): void => {
             const _lastMsg: any = messages[messages.length - 1];
-            const _hadPrefill = _lastMsg && _lastMsg.role === "assistant" && _lastMsg.content === "⟅THOUGHT:";
-            if (_hadPrefill) messages.pop();
+            const _hadPrefill = _lastMsg && _lastMsg.role === "assistant" ? _lastMsg.content : null;
+            if (_hadPrefill !== null) messages.pop();
             const _uIdx = messages.length - 1;
             if (_uIdx >= 0 && messages[_uIdx].role === "user") {
                 messages[_uIdx] = { ...messages[_uIdx], content: `${messages[_uIdx].content || ""}\n\n${note}` };
             }
-            if (_hadPrefill && forceCotPrefill) {
-                messages.push({ role: "assistant", content: "⟅THOUGHT:" });
+            if (_hadPrefill !== null) {
+                messages.push({ role: "assistant", content: _hadPrefill });
             }
         };
 
-        if (useFrozenThought && frozenThought) {
-            // Keep frozen thought in context for generation continuity without requesting a new CoT.
-            messages.push({ role: 'assistant', content: `⟅THOUGHT: ${frozenThought}⟆\n` });
+        if (_assistantPrefill !== null) {
+            messages.push({ role: 'assistant', content: _assistantPrefill });
         }
 
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -552,9 +553,6 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             let _resolvedGroupSenderId: string | null = null;
             let _groupFailReason = "";
             if (!useFrozenThought) extractedThought = undefined;
-            if (forceCotPrefill && attempt === 1) {
-                messages.push({ role: 'assistant', content: '⟅THOUGHT:' });
-            }
             // Auto-chat was switched off while this was being prepared: stop
             // before spending a generation, not after.
             if (idleToken !== undefined && (!_idleActive || _idleContactId !== contactId || _idleRunToken !== idleToken)) {
@@ -573,18 +571,25 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             );
             replyText = rawModelReply;
 
-            // 9.1.11: also on the second try, when it continues the same opening.
-            const _prefilled = forceCotPrefill && messages.length > 0 && messages[messages.length - 1].role === 'assistant'
-                && messages[messages.length - 1].content === '⟅THOUGHT:';
-            if (_prefilled && !/^\s*⟅\s*THOUGHT/i.test(replyText)) replyText = "⟅THOUGHT:" + replyText;
+            // Re-attach any active Section 5 assistant prefill prefix before parsing.
+            const _activePrefill = messages.length > 0 && messages[messages.length - 1].role === 'assistant'
+                ? String(messages[messages.length - 1].content || "")
+                : "";
+            if (_activePrefill === '⟅THOUGHT:' && !/^\s*⟅\s*THOUGHT/i.test(replyText)) {
+                replyText = "⟅THOUGHT:" + replyText;
+            } else if (_activePrefill === '【' && !/^\s*【/.test(replyText)) {
+                replyText = "【" + replyText;
+            } else if (_activePrefill.startsWith(BLURB_OPEN) && !useFrozenThought && !replyText.trimStart().startsWith(BLURB_OPEN)) {
+                replyText = _activePrefill + replyText;
+            }
             const rawParserInput = replyText;
             replyText = replyText.trim();
 
-            // Group: extract sender name from RAW model output BEFORE CoT stripping.
+            // Group: extract sender name from RAW model output (with prefill re-attached) BEFORE CoT stripping.
             // Accepts 【Name】, [Name], **Name**:, Name (HH:MM):, or Name: either before or after ⟅THOUGHT:⟆.
             let _leadBeforeCot: { speaker: string; matchLen: number; explicitBracket: boolean } | null = null;
             if (contact.isGroup && !replyAsPersona) {
-                const _rawNoThink = rawModelReply
+                const _rawNoThink = rawParserInput
                     .replace(/<(think|thinking|reasoning|redacted_thinking)>[\s\S]*?<\/\1>/gi, "")
                     .replace(/^[\s\S]*<\/(?:think|thinking|reasoning|redacted_thinking)>/i, "")
                     .trim();

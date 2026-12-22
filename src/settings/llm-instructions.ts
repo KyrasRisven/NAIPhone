@@ -197,7 +197,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: [
                 // 9.1.12: seven numbered rules for a thought of a few dozen words, as prose.
-                "[ INTERNAL MONOLOGUE ]",
+                "## Internal Monologue",
                 "Before the reply, write the character's private thought in ⟅THOUGHT: ...⟆, in the first person and under ${THOUGHT_WORD_LIMIT} words.",
                 "Base it on the recent messages and on their personality, motives, mood, clothes and condition. They know only what they could know, and understand only what their intelligence allows.",
                 "Show their feelings vividly, in plain and direct words, with no metaphors. Think about the feelings, not about how to word the reply. Drink, arousal, fear or panic can make the thoughts jump."
@@ -225,7 +225,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Story context awareness instruction",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction: This is what has happened most recently. Characters who were there, or would have heard about it by now, know it: they bring it up, react to it and act on it. Only someone who could not have known stays unaware. ]"
+            default: "Characters who were present or would have heard about these events know them and can react to or act on them. Someone who could not have known stays unaware."
         },
         messenger_private_mode: {
             description: "Private DM chat mode header block",
@@ -263,7 +263,7 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "In person: reply instruction",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} Write what ${SPEAKER} says next to ${LISTENER}, face to face.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the last line also belongs to ${SPEAKER}, continue or complement it without repeating it. Do not prepend the name. ]"
+            default: "${COT_LEAD}Write what ${SPEAKER} says next to ${LISTENER}, face to face.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the last line also belongs to ${SPEAKER}, continue or complement it without repeating it. Do not prepend the name."
         },
         // 9.1.12: a voice call (messenger/calls.ts). These take the place of the texting ones above and below.
         messenger_call_persona: {
@@ -294,13 +294,13 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "Voice call: reply instruction when NPC speaks",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction: Write what ${CONTACT_NAME} says next on the call to ${PERSONA_NAME}.${REACTION_NOTE}${OTHER_CHATS_NOTE} ]"
+            default: "Write what ${CONTACT_NAME} says next on the call to ${PERSONA_NAME}.${REACTION_NOTE}${OTHER_CHATS_NOTE}"
         },
         messenger_call_reply_persona: {
             description: "Voice call: reply instruction when player persona speaks",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} Write what ${PERSONA_NAME} says next on the call to ${CONTACT_NAME}.${OTHER_CHATS_NOTE} ]"
+            default: "${COT_LEAD}Write what ${PERSONA_NAME} says next on the call to ${CONTACT_NAME}.${OTHER_CHATS_NOTE}"
         },
         messenger_group_mode: {
             description: "Group chat mode header block",
@@ -312,31 +312,31 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             description: "DM reply instruction when NPC writes to player",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction: Write the next message from ${CONTACT_NAME}, addressed to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${CONTACT_NAME}, continue or complement it without repeating it. Do not reuse emoticons from recent messages. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
+            default: "Write the next message from ${CONTACT_NAME}, addressed to ${PERSONA_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${CONTACT_NAME}, continue or complement it without repeating it. ${CONTACT_NAME} is not aware of ${PERSONA_NAME}'s location and will not initiate an in-person meeting unless the context proposes one."
         },
         messenger_dm_reply_persona: {
             description: "DM reply instruction when player persona writes",
             filter: ["messenger"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME}, addressed to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will not initiate an in-person meeting unless the context proposes one. ]"
+            default: "${COT_LEAD}Write the next message from ${PERSONA_NAME}, addressed to ${CONTACT_NAME}.${REACTION_NOTE}${IMAGE_CLAUSE}${OTHER_CHATS_NOTE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. ${PERSONA_NAME} is not aware of ${CONTACT_NAME}'s location and will not initiate an in-person meeting unless the context proposes one."
         },
         messenger_group_reply_persona: {
             description: "Group reply instruction when player persona writes",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ Instruction:${COT_LEAD} Write the next message from ${PERSONA_NAME} in the group chat \"${GROUP_NAME}\", addressed to the group.${REACTION_NOTE}${IMAGE_CLAUSE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not prepend the name or 【】 brackets, just output the message. Do not reuse emoticons from recent messages. ${PERSONA_NAME} is not aware of other members' locations and will not initiate an in-person meeting unless the context proposes one. ]"
+            default: "${COT_LEAD}Write the next message from ${PERSONA_NAME} in the group chat \"${GROUP_NAME}\", addressed to the group.${REACTION_NOTE}${IMAGE_CLAUSE} If the previous message also belongs to ${PERSONA_NAME}, continue or complement it without repeating it. Do not prepend the name or 【】 brackets, just output the message. ${PERSONA_NAME} is not aware of other members' locations and will not initiate an in-person meeting unless the context proposes one."
         },
         messenger_group_reply_locked: {
             description: "Group reply instruction when one NPC member is already chosen",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ Instruction: Write the next message from ${SPEAKER} in the group chat \"${GROUP_NAME}\".${IMAGE_CLAUSE} Do not prepend the name or 【】 brackets, just output the message. Match ${SPEAKER}'s personality and role. If the last message also belongs to ${SPEAKER}, complement or emphasize it instead of repeating it. Do not use the same emoticon twice in a row. ]"
+            default: "Write the next message from ${SPEAKER} in the group chat \"${GROUP_NAME}\".${IMAGE_CLAUSE} Do not prepend the name or 【】 brackets, just output the message. Match ${SPEAKER}'s personality and role. If the last message also belongs to ${SPEAKER}, complement or emphasize it instead of repeating it."
         },
         messenger_group_reply: {
             description: "Group reply instruction when an NPC member writes",
             filter: ["messenger", "group"],
             user: "",
-            default: "[ Instruction: ${REPLY_AS}${EXCLUDE_PERSONA} Start with the chosen character's exact name from the list enclosed in 【】, then immediately output ${COT_BEFORE_MESSAGE}their next group message.${IMAGE_CLAUSE}\nFormat:\n【Name】${THOUGHT_LINE}Message${IMAGE_PROMPT_LINE}\nMatch the character's personality and role. If the last speaker is the same character, complement or emphasize their previous message instead of repeating it. Do not use the same emoticon twice in a row. ]"
+            default: "${REPLY_AS}${EXCLUDE_PERSONA} Start with the chosen character's exact name from the list enclosed in 【】, then immediately output ${COT_BEFORE_MESSAGE}their next group message.${IMAGE_CLAUSE}\nFormat:\n【Name】${THOUGHT_LINE}Message${IMAGE_PROMPT_LINE}\nMatch the character's personality and role. If the last speaker is the same character, complement or emphasize their previous message instead of repeating it."
         },
         messenger_chat_summarization: {
             description: "Chat transcript summarization rules",

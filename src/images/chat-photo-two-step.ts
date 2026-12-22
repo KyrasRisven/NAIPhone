@@ -41,7 +41,7 @@ function stripOldPhotoTag(prompt: string): string {
 
 // Takes the place of the image rules in the reply prompt.
 function photoStepNote(): string {
-    return "[ PHOTOS: a character can text a photo when the chat calls for one. To send one, add a line of its own at the end of the reply: PHOTO: what the photo shows (who is in it, what they do and wear, where, and the kind of shot, such as a selfie or a mirror selfie). A PHOTO is taken now. For an older photo from their phone, such as a past trip or a party, write OLD PHOTO: what it shows, and when it was taken. An old photo can show other people. Use plain words, not image tags. The phone makes the picture from that line. ]";
+    return "## Image Attachments\nIf the character sends a photo in this reply, put a single `PHOTO: <brief description>` (or `OLD PHOTO: <brief description>` for an existing camera-roll photo) line at the end after any message text. Never write `*sends photo*` in prose.";
 }
 
 // The second AI call. Returns the ⦗⦘⟬⟭ block, or "" when it fails.
