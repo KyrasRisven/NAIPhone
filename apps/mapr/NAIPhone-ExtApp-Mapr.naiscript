@@ -6066,18 +6066,20 @@ function unwrapEnvelope(arg0, arg1) {
     return null;
 }
 
+let _hostSupportsBusSwitch = false;
 async function sendToHost(payload, preferDirect) {
     const msgApi = api && api.v1 ? api.v1.messaging : null;
     if (!msgApi) return;
+    const isDiscover = payload && payload.type === "host:discover";
     const envelope = Object.assign({}, payload, {
         protocol: APP_PROTOCOL,
         apiVersion: APP_API_VERSION,
         extHooksVersion: HOOKS_API_VERSION,
         senderScriptId: getSelfScriptId(),
-        targetScriptId: _hostScriptId || undefined
+        targetScriptId: isDiscover ? undefined : (_hostScriptId || undefined)
     });
     try {
-        if (preferDirect && _hostScriptId && typeof msgApi.send === "function") {
+        if (!isDiscover && _hostScriptId && typeof msgApi.send === "function") {
             await msgApi.send(_hostScriptId, envelope);
             return;
         }
@@ -6157,6 +6159,22 @@ async function registerAppWithHost() {
             hasBackgroundActivity: true,
             backgroundWeight: 16,
             skipCachedLaunchRender: true
+        },
+        bus: {
+            subscribe: [
+                "naiphone:clock:tick",
+                "naiphone:gallery:purged",
+                "naiphone:outfit:invalidated",
+                "naiphone:narrative:passage",
+                "naiphone:scene:switched",
+                "naiphone:plans:*",
+                "naiphone:location:*",
+                "naiphone:schedule:*"
+            ],
+            provides: [
+                { topic: "naiphone:location:*", priority: 60, providerId: APP_ID },
+                { topic: "naiphone:schedule:*", priority: 60, providerId: APP_ID }
+            ]
         }
     }, false);
 }
@@ -6368,6 +6386,30 @@ async function pushAllHookDLocationSnapshots(state) {
     const cids = Object.keys(state.presence || {});
     for (let i = 0; i < cids.length; i++) if (ids.indexOf(cids[i]) === -1) ids.push(cids[i]);
     const pushed = new Set();
+    if (_hostSupportsBusSwitch) {
+        const batchSnaps = [];
+        const batchClears = [];
+        for (let i = 0; i < ids.length; i++) {
+            const id = ids[i];
+            const snap = buildLocationSnapshotForCharacter(state, id);
+            if (snap) {
+                batchSnaps.push(Object.assign({ type: "naiphone:location:pushSnapshot" }, snap));
+                pushed.add(id);
+            } else {
+                batchClears.push({ characterId: id, providerId: APP_ID });
+            }
+        }
+        _hookDPushedIds.forEach(function (id) {
+            if (!pushed.has(id) && ids.indexOf(String(id)) === -1) {
+                batchClears.push({ characterId: id, providerId: APP_ID });
+            }
+        });
+        if (batchSnaps.length || batchClears.length) {
+            await sendToHost({ type: "naiphone:location:pushBatch", snapshots: batchSnaps, clears: batchClears }, true);
+        }
+        _hookDPushedIds = pushed;
+        return;
+    }
     for (let i = 0; i < ids.length; i++) {
         const id = ids[i];
         const snap = buildLocationSnapshotForCharacter(state, id);
@@ -21731,6 +21773,8 @@ async function handleIncomingMessage(arg0, arg1) {
     // ── Host Ready / Registration Handshake ─────────────────────────────────
     if (msgType === "host:ready" || msgType === "naiphone:core:ready") {
         _hostScriptId = String(data.hostScriptId || data.coreScriptId || fromId || _hostScriptId);
+        if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) _hostSupportsBusSwitch = true;
+        else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) _hostSupportsBusSwitch = true;
         if (typeof data.adultContentEnabled === "boolean") {
             _adultContentEnabled = data.adultContentEnabled;
         }

@@ -160,6 +160,7 @@ class NAIPhoneExternalAppClient {
   private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
   // 1.13.0: Host hook messages ("naiphone:stream:*", "naiphone:outfit:invalidated").
   private hookHandler: ((type: string, data: any) => Promise<void>) | null = null;
+  private hostSupportsBusSwitch = false;
 
   constructor(manifest: ExtAppManifestInput) {
     this.manifest = manifest;
@@ -198,10 +199,27 @@ class NAIPhoneExternalAppClient {
     await this.sendToHost(payload);
   }
 
-  // 1.17.0: Sends a message to every script with no target, such as "naiphone:needs:query" for Needr.
+  // 1.17.0: Sends a message to subscribed scripts via Core bus switch (or broadcast on older hosts).
   async broadcastBus(payload: Record<string, any>): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
-    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    if (!msgApi) return;
+    if (this.hostSupportsBusSwitch && this.hostScriptId && typeof msgApi.send === "function" && payload?.type) {
+      try {
+        await msgApi.send(this.hostScriptId, {
+          type: "naiphone:bus:packet",
+          mode: "event",
+          topic: String(payload.type),
+          payload: { ...payload, protocol: NAIPHONE_EXT_PROTOCOL, senderScriptId: getOwnScriptId() },
+          protocol: NAIPHONE_EXT_PROTOCOL,
+          senderScriptId: getOwnScriptId(),
+          targetScriptId: this.hostScriptId
+        });
+        return;
+      } catch (err) {
+        api.v1.error(`[ExtClient:${this.manifest.appId}] bus packet (${String(payload?.type || "unknown")}) failed: ${formatExtClientError(err)}`);
+      }
+    }
+    if (typeof msgApi.broadcast !== "function") return;
     try {
       await msgApi.broadcast({ ...payload, protocol: NAIPHONE_EXT_PROTOCOL, senderScriptId: getOwnScriptId() });
     } catch (err) {
@@ -224,25 +242,26 @@ class NAIPhoneExternalAppClient {
   private async sendToHost(payload: Record<string, any>): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
     if (!msgApi) return;
+    const isDiscover = payload?.type === "host:discover";
     const envelope = {
       ...payload,
       protocol: NAIPHONE_EXT_PROTOCOL,
       senderScriptId: getOwnScriptId(),
-      targetScriptId: this.hostScriptId || undefined
+      targetScriptId: isDiscover ? undefined : (this.hostScriptId || undefined)
     };
+    if (!isDiscover && this.hostScriptId && typeof msgApi.send === "function") {
+      try {
+        await msgApi.send(this.hostScriptId, envelope);
+        return;
+      } catch (err) {
+        api.v1.error(`[ExtClient:${this.manifest.appId}] sendToHost unicast (${String(payload?.type || "unknown")}) failed: ${formatExtClientError(err)}`);
+      }
+    }
     if (typeof msgApi.broadcast === "function") {
       try {
         await msgApi.broadcast(envelope);
-        return;
       } catch (err) {
         api.v1.error(`[ExtClient:${this.manifest.appId}] sendToHost broadcast (${String(payload?.type || "unknown")}) failed: ${formatExtClientError(err)}`);
-      }
-    }
-    if (this.hostScriptId && typeof msgApi.send === "function") {
-      try {
-        await msgApi.send(this.hostScriptId, envelope);
-      } catch (err) {
-        api.v1.error(`[ExtClient:${this.manifest.appId}] sendToHost unicast (${String(payload?.type || "unknown")}) failed: ${formatExtClientError(err)}`);
       }
     }
   }
@@ -250,7 +269,11 @@ class NAIPhoneExternalAppClient {
   async registerWithHost(): Promise<void> {
     await this.sendToHost({
       type: "app:register",
-      manifest: this.manifest
+      manifest: this.manifest,
+      bus: {
+        subscribe: ["naiphone:outfit:invalidated", "naiphone:needs:pushSnapshot", "naiphone:needs:clear", "naiphone:needs:result", "naiphone:stream:*"],
+        provides: [{ topic: "naiphone:stream:*", priority: 60, providerId: this.manifest.appId }]
+      }
     });
   }
 
@@ -467,9 +490,11 @@ class NAIPhoneExternalAppClient {
     if (data.targetScriptId && data.targetScriptId !== selfId) return;
 
     const t = String(data.type || "");
-    if (t === "host:ready") {
-      this.hostScriptId = String(fromId || data.hostScriptId || "").trim() || null;
-      await this.registerWithHost();
+    if (t === "host:ready" || t === "naiphone:core:ready") {
+      this.hostScriptId = String(fromId || data.hostScriptId || data.coreScriptId || "").trim() || null;
+      if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) this.hostSupportsBusSwitch = true;
+      else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) this.hostSupportsBusSwitch = true;
+      if (t === "host:ready") await this.registerWithHost();
       return;
     }
     if (t === "app:registered") {

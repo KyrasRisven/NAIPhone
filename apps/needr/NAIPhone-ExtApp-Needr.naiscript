@@ -402,12 +402,14 @@ function buildEnvelope(payload, targetScriptId) {
     });
 }
 
+let _hostSupportsBusSwitch = false;
 async function sendToHost(payload, preferDirect) {
     const msgApi = api && api.v1 ? api.v1.messaging : null;
     if (!msgApi) return;
-    const envelope = buildEnvelope(payload, _hostScriptId);
+    const isDiscover = payload && payload.type === "host:discover";
+    const envelope = buildEnvelope(payload, isDiscover ? "" : _hostScriptId);
     try {
-        if (preferDirect && _hostScriptId && typeof msgApi.send === "function") {
+        if (!isDiscover && _hostScriptId && typeof msgApi.send === "function") {
             await msgApi.send(_hostScriptId, envelope);
             return;
         }
@@ -421,11 +423,24 @@ async function sendToHost(payload, preferDirect) {
     }
 }
 
-// The needs bus goes to every script. No targetScriptId, so Mapr and Core both
-// accept it (they drop messages addressed to another script).
+// The needs bus goes to every subscribed script via the Core bus switch (or broadcast on older hosts).
 async function broadcastBus(payload) {
     const msgApi = api && api.v1 ? api.v1.messaging : null;
-    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    if (!msgApi) return;
+    if (_hostSupportsBusSwitch && _hostScriptId && typeof msgApi.send === "function" && payload && payload.type) {
+        try {
+            await msgApi.send(_hostScriptId, buildEnvelope({
+                type: "naiphone:bus:packet",
+                mode: "event",
+                topic: String(payload.type),
+                payload: buildEnvelope(payload, "")
+            }, _hostScriptId));
+            return;
+        } catch (e) {
+            logError("bus packet failed (" + String(payload.type) + ")", e);
+        }
+    }
+    if (typeof msgApi.broadcast !== "function") return;
     try {
         await msgApi.broadcast(buildEnvelope(payload, ""));
     } catch (e) {
@@ -502,6 +517,13 @@ async function registerAppWithHost() {
             settingsSummary: "Character needs: hunger, social, tiredness and more",
             hasBackgroundActivity: false,
             skipCachedLaunchRender: true
+        },
+        bus: {
+            subscribe: ["naiphone:clock:tick", "naiphone:location:invalidated", "naiphone:narrative:passage", "naiphone:presence:*", "naiphone:needs:*"],
+            provides: [
+                { topic: "naiphone:needs:*", priority: 60, providerId: APP_ID },
+                { topic: "naiphone:presence:*", priority: 60, providerId: APP_ID }
+            ]
         }
     }, false);
 }
@@ -2235,6 +2257,8 @@ async function handleIncomingMessage(arg0, arg1) {
 
     if (t === "host:ready" || t === "naiphone:core:ready") {
         _hostScriptId = String(data.hostScriptId || data.coreScriptId || fromId || _hostScriptId);
+        if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) _hostSupportsBusSwitch = true;
+        else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) _hostSupportsBusSwitch = true;
         if (typeof data.adultContentEnabled === "boolean") _adultContent = data.adultContentEnabled;
         await registerAppWithHost();
         return;

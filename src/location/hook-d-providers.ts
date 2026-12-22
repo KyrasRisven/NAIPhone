@@ -73,6 +73,36 @@ async function _hydrateLocationSnapshotCache(): Promise<void> {
     } catch { }
 }
 
+let _locationPersistTimer: any = null;
+function _schedulePersistLocationSnapshotCache(): void {
+    if (_locationPersistTimer !== null) return;
+    _locationPersistTimer = api.v1.timers.setTimeout(() => {
+        _locationPersistTimer = null;
+        void _persistLocationSnapshotCache();
+    }, 50);
+}
+
+function _locationSnapEquivalent(a: ExtLocationSnapshot | null, b: ExtLocationSnapshot | null): boolean {
+    if (!a || !b) return false;
+    return a.providerId === b.providerId
+        && a.mode === b.mode
+        && a.locationId === b.locationId
+        && a.locationName === b.locationName
+        && a.areaName === b.areaName
+        && (a.roomName ?? "") === (b.roomName ?? "")
+        && (a.districtName ?? "") === (b.districtName ?? "")
+        && a.v5Tags === b.v5Tags
+        && a.suppressTags === b.suppressTags
+        && a.proseSummary === b.proseSummary
+        && a.lightingTags === b.lightingTags
+        && a.indoorOutdoor === b.indoorOutdoor
+        && (a.suggestedOutfitCategory || "") === (b.suggestedOutfitCategory || "")
+        && a.isHome === b.isHome
+        && (a.placeCategory || "") === (b.placeCategory || "")
+        && a.isPublic === b.isPublic
+        && a.stickyAcrossApps === b.stickyAcrossApps;
+}
+
 async function _persistLocationSnapshotCache(): Promise<void> {
     try {
         const record: Record<string, ExtLocationSnapshot> = {};
@@ -108,6 +138,7 @@ async function registerLocationProvider(fromScriptId: string, payload: any): Pro
             ...(payload && payload.perCharacter === true ? { perCharacter: true } : {})
         };
         locationProviders.set(providerId, record);
+        ensureBusKnownScript(scriptId);
         // 9.1.9: a stream app learns at once that a location app now decides presence.
         void notifyStreamPresence(true).catch(() => { });
         await _sendDirectHookMessage(scriptId, {
@@ -144,6 +175,7 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
                 apiVersion: EXT_HOOKS_VERSION,
                 registeredAt: Date.now()
             });
+            ensureBusKnownScript(fromScriptId);
         }
         const hasContent = _locationSnapshotHasContent(snap);
         const prevLoc = _locationSnapshotCache.get(snap.characterId) || null;
@@ -153,18 +185,23 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
             && _locationProviderPriority(prevLoc.providerId) > _locationProviderPriority(snap.providerId)) {
             return null;
         }
-        scheduleLocationChatSync();
         // 9.1.6: a snapshot with no place in it is a clear, whatever its mode. Before, an empty
         // push without a mode became an "override" with no place, and that entry hid the "*"
         // fallback and the live query for that character.
         const removed = !hasContent;
+        if (removed && !prevLoc) return snap;
+        if (!removed && prevLoc && _locationSnapEquivalent(prevLoc, snap)) {
+            prevLoc.updatedAt = snap.updatedAt;
+            return prevLoc;
+        }
+        scheduleLocationChatSync();
         if (removed) {
             _locationSnapshotCache.delete(snap.characterId);
         } else {
             _locationSnapshotCache.set(snap.characterId, snap);
             if (snap.characterId !== "*") _perCharLocationProviders.add(snap.providerId);
         }
-        await _persistLocationSnapshotCache();
+        _schedulePersistLocationSnapshotCache();
         // 9.1.5: a character who moved somewhere else is no longer in the clothes
         // the story/texts left them in: drop their narrative_sync outfit layer.
         // Only a real move counts (a known place before, a different one now);
@@ -192,6 +229,19 @@ async function upsertLocationSnapshot(fromScriptId: string, payload: any): Promi
         api.v1.error(`[ExtHooks] upsertLocationSnapshot failed: ${formatExtHostError(e)}`);
         return null;
     }
+}
+
+async function upsertLocationSnapshotBatch(fromScriptId: string, payload: any): Promise<void> {
+    const snaps = Array.isArray(payload && payload.snapshots) ? payload.snapshots : [];
+    for (let i = 0; i < snaps.length; i++) {
+        await upsertLocationSnapshot(fromScriptId, snaps[i]);
+    }
+    const clears = Array.isArray(payload && payload.clears) ? payload.clears : [];
+    for (let i = 0; i < clears.length; i++) {
+        const c = clears[i];
+        if (c && typeof c === "object") await clearLocationSnapshot(fromScriptId, c);
+    }
+    _schedulePersistLocationSnapshotCache();
 }
 
 function _locationSnapshotHasContent(snap: ExtLocationSnapshot): boolean {

@@ -165,7 +165,8 @@ async function npdReadLorebook(useCache = false): Promise<{ ents: any[]; recs: N
     }
     // The pictures entry goes last, so the contacts it names exist by then.
     const last = (e: any) => (e?.displayName === NPD_PICS ? 1 : 0);
-    const ents: any[] = ((await api.v1.lorebook.entries()) || []).slice().sort((a: any, b: any) => last(a) - last(b) || String(a?.id || "").localeCompare(String(b?.id || "")));
+    const sourceEnts = useCache ? await getLorebookEntriesBrief() : await api.v1.lorebook.entries();
+    const ents: any[] = (sourceEnts || []).slice().sort((a: any, b: any) => last(a) - last(b) || String(a?.id || "").localeCompare(String(b?.id || "")));
     const recs: NpdRec[] = [];
     let raw = "";
     for (const e of ents) {
@@ -261,7 +262,7 @@ async function exportNaiphoneLoreData(auto = false): Promise<void> {
         await npdWriteEntry(ents, NPD_ENTRY, text);
         // No pictures now: drop the old entry, or Load would bring them back.
         await npdWriteEntry(ents, NPD_PICS, pics);
-        _lorebookBriefCache = null;
+        invalidateLorebookBriefCache();
         // Remember what is there now, so auto-load does not read our own save back.
         const ac = await getAppCache();
         ac.npd_hash = (await npdReadLorebook()).hash;
@@ -342,7 +343,7 @@ async function npdImport(auto: boolean): Promise<boolean> {
                 const keys = npdGet(r.f.keys, "l");
                 await api.v1.lorebook.createEntry({ id, displayName: name, text: lore, keys: keys.length ? keys : [name] });
                 byId[id] = { id, displayName: name, text: lore };
-                _lorebookBriefCache = null;
+                invalidateLorebookBriefCache();
             }
             let c = s.contacts.find(x => x.lorebookId === id);
             if (!c) { c = buildNewContactFromLorebookEntry(byId[id] || { id, displayName: name }); s.contacts.push(c); }

@@ -249,6 +249,7 @@ class NAIPhoneExternalAppClient {
   private hookHandler: ((type: string, data: any, fromId: string) => Promise<void>) | null = null;
   private bgTickHandler: ((probabilityFactor: number, hostCtx: any) => Promise<void>) | null = null;
   private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
+  private hostSupportsBusSwitch = false;
 
   constructor(manifest: ExtAppManifestInput) {
     this.manifest = manifest;
@@ -294,13 +295,29 @@ class NAIPhoneExternalAppClient {
 
   async broadcastHook(payload: Record<string, any>): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
-    if (!msgApi || typeof msgApi.broadcast !== "function") return;
+    if (!msgApi) return;
+    const inner = {
+      ...payload,
+      protocol: NAIPHONE_EXT_PROTOCOL,
+      senderScriptId: getOwnScriptId()
+    };
+    if (this.hostSupportsBusSwitch && this.hostScriptId && typeof msgApi.send === "function" && payload?.type) {
+      try {
+        await msgApi.send(this.hostScriptId, {
+          type: "naiphone:bus:packet",
+          mode: "event",
+          topic: String(payload.type),
+          payload: inner,
+          protocol: NAIPHONE_EXT_PROTOCOL,
+          senderScriptId: getOwnScriptId(),
+          targetScriptId: this.hostScriptId
+        });
+        return;
+      } catch {}
+    }
+    if (typeof msgApi.broadcast !== "function") return;
     try {
-      await msgApi.broadcast({
-        ...payload,
-        protocol: NAIPHONE_EXT_PROTOCOL,
-        senderScriptId: getOwnScriptId()
-      });
+      await msgApi.broadcast(inner);
     } catch {}
   }
 
@@ -325,7 +342,25 @@ class NAIPhoneExternalAppClient {
   }
 
   async registerWithHost(): Promise<void> {
-    await this.sendToHost({ type: "app:register", manifest: this.manifest });
+    await this.sendToHost({
+      type: "app:register",
+      manifest: this.manifest,
+      bus: {
+        subscribe: [
+          "naiphone:clock:tick",
+          "naiphone:contacts:changed",
+          "naiphone:location:invalidated",
+          "naiphone:narrative:passage",
+          "naiphone:outfit:coverageUpdated",
+          "naiphone:outfit:coverageResult",
+          "naiphone:stream:*",
+          "naiphone:thread:*",
+          "naiphone:intimacy:*",
+          "naiphone:vibes:*"
+        ],
+        provides: [{ topic: "naiphone:vibes:*", priority: 60, providerId: this.manifest.appId }]
+      }
+    });
   }
 
   async discoverHost(): Promise<void> {
@@ -551,6 +586,8 @@ class NAIPhoneExternalAppClient {
     }
     if (t === "host:ready") {
       this.hostScriptId = String(data.hostScriptId || fromId || "").trim() || null;
+      if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) this.hostSupportsBusSwitch = true;
+      else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) this.hostSupportsBusSwitch = true;
       await this.registerWithHost();
       if (this.hostReadyHandler) await this.hostReadyHandler(data);
       return;
@@ -1236,7 +1273,7 @@ async function refreshHostContext(hostCtx?: any): Promise<void> {
 
 async function refreshContacts(): Promise<void> {
   try {
-    const cRes = await extClient.rpc("getContacts", { includeHidden: true }, 4000);
+    const cRes = await extClient.rpc("getContacts", { includeHidden: true, includeAvatars: false }, 4000);
     const list = Array.isArray(cRes) ? cRes : (cRes && Array.isArray(cRes.contacts) ? cRes.contacts : []);
     contactsCache = list.filter((c: any) => c && c.lorebookId && c.lorebookId !== SYSTEM_ID);
     if (pruneDeletedContacts()) await saveState();
@@ -8385,6 +8422,61 @@ extClient.onBackgroundTick(async (probFactor, hostCtx) => {
   await handleBackgroundTick(probFactor, hostCtx);
 });
 
+const _pendingVibesLocIds = new Set<string>();
+let _vibesLocFlushTimer: any = null;
+let _vibesCtxPushTimer: any = null;
+
+function _scheduleVibesContextPush(): void {
+  if (_vibesCtxPushTimer !== null) return;
+  try {
+    _vibesCtxPushTimer = api.v1.timers.setTimeout(async () => {
+      _vibesCtxPushTimer = null;
+      try { await pushContext(); } catch {}
+    }, 100);
+  } catch {}
+}
+
+function _scheduleVibesLocFlush(): void {
+  if (_vibesLocFlushTimer !== null) return;
+  try {
+    _vibesLocFlushTimer = api.v1.timers.setTimeout(async () => {
+      _vibesLocFlushTimer = null;
+      const queued = Array.from(_pendingVibesLocIds);
+      _pendingVibesLocIds.clear();
+      if (!queued.length) return;
+      try {
+        await loadState();
+        const p = ensurePersona(activePersonaId);
+        let ids: string[];
+        if (queued.indexOf("*") !== -1) {
+          ids = [activePersonaId];
+          for (const k of Object.keys(p.devices || {})) {
+            const d = p.devices[k];
+            if (d && d.wearerId && ids.indexOf(d.wearerId) === -1) ids.push(d.wearerId);
+            if (d && d.controllerId && d.controllerId !== "stream" && ids.indexOf(d.controllerId) === -1) ids.push(d.controllerId);
+          }
+        } else {
+          ids = queued;
+        }
+        await refreshLocations(ids);
+        evaluateBluetoothRange(p);
+        for (const k of Object.keys(p.devices)) {
+          const d = p.devices[k];
+          d.audibleRisk = computeAudibleRisk(d);
+          if (d.intensity > 0 && ensureSession(p, k).publicStealth) {
+            const cap = applyPublicStealthCap(p, d, d.intensity);
+            if (cap < d.intensity) setDeviceIntensity(p, d, cap, false, { keepProgram: true });
+          }
+          if (d.intensity > 0) void pushPulseStimulus(p, d);
+        }
+        await saveState();
+        await pushContext();
+        await syncChatButton();
+      } catch {}
+    }, 100);
+  } catch {}
+}
+
 extClient.onHookMessage(async (type, data, fromId) => {
   if (type === "naiphone:clock:tick") {
     await handleClockTick(data);
@@ -8406,28 +8498,24 @@ extClient.onHookMessage(async (type, data, fromId) => {
   } else if (type === "naiphone:stream:pushState" || type === "naiphone:stream:clear") {
     await handleStreamBroadcast(type, data);
   } else if (type === "naiphone:location:invalidated") {
-    await loadState();
-    await refreshLocations(collectRelevantCharacterIds());
-    const p = ensurePersona(activePersonaId);
-    evaluateBluetoothRange(p);
-    for (const k of Object.keys(p.devices)) {
-      const d = p.devices[k];
-      d.audibleRisk = computeAudibleRisk(d);
-      if (d.intensity > 0 && ensureSession(p, k).publicStealth) {
-        const cap = applyPublicStealthCap(p, d, d.intensity);
-        if (cap < d.intensity) setDeviceIntensity(p, d, cap, false, { keepProgram: true });
+    const cid = String(data?.characterId || "").trim();
+    const pNow = ensurePersona(activePersonaId);
+    let relevant = !cid || cid === "*" || cid === activePersonaId;
+    if (!relevant) {
+      for (const k of Object.keys(pNow.devices || {})) {
+        const d = pNow.devices[k];
+        if (d && (d.wearerId === cid || d.controllerId === cid)) { relevant = true; break; }
       }
-      if (d.intensity > 0) void pushPulseStimulus(p, d);
     }
-    await saveState();
-    await pushContext();
-    await syncChatButton();
+    if (!relevant) return;
+    _pendingVibesLocIds.add(cid || "*");
+    _scheduleVibesLocFlush();
   } else if (type === "naiphone:outfit:coverageUpdated") {
     await loadState();
     const isBase = data.isBaseline === true || (data.diff && data.diff.isBaseline === true);
     applyCoverageSnapshot(String(data.characterId || ""), data.snapshot || data, isBase);
     await saveState();
-    await pushContext();
+    _scheduleVibesContextPush();
   } else if (type === "naiphone:outfit:coverageResult") {
     await loadState();
     if (data.snapshotsByChar && typeof data.snapshotsByChar === "object") {

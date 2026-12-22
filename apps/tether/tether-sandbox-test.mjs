@@ -335,7 +335,9 @@ async function main() {
   const hosts = new Map();
 
   const routeMessage = (fromId, targetId, data) => {
-    busLog.push({ fromId, targetId, type: data?.type, appId: data?.appId, method: data?.method, slot: data?.slot, data });
+    const isBusPkt = data?.type === "naiphone:bus:packet" && data?.payload && typeof data.payload === "object";
+    const effData = isBusPkt ? data.payload : data;
+    busLog.push({ fromId, targetId, type: isBusPkt ? (data.topic || effData?.type) : data?.type, appId: effData?.appId, method: effData?.method, slot: effData?.slot, data: effData });
     for (const [id, h] of hosts.entries()) {
       if (targetId && id !== targetId) continue;
       if (!targetId && id === fromId) continue;

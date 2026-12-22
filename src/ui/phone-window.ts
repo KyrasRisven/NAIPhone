@@ -350,7 +350,16 @@ async function openMainPhoneWindow(options: WindowOptions): Promise<PhoneWindowH
     try {
         const _c: any[] = Array.isArray((options as any).content) ? (options as any).content : null as any;
         if (_c) {
-            const _has = (id: string) => _c.some((p: any) => p && p.id === id);
+            const _hasIn = (list: any[], id: string): boolean => {
+                for (let i = 0; i < list.length; i++) {
+                    const p = list[i];
+                    if (!p) continue;
+                    if (p.id === id) return true;
+                    if (Array.isArray(p.content) && _hasIn(p.content, id)) return true;
+                }
+                return false;
+            };
+            const _has = (id: string) => _hasIn(_c, id);
             const _add: any[] = [];
             if (!_has("nai-flexy-adopt")) _add.push(buildFlexyAdoptDoor());
             _add.push(...phoneCuePart());

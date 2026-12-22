@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.17";  // 9.1.12: 1.17 adds locationChat to appendThreadMessages. 1.16 adds triggerReply and replyNote to appendThreadMessages. 1.15 adds playerActivity, app:player-activity-tick, host:player-activity-changed, and app:set-player-activity for direct player-directed outreach. 1.14 adds voice calls: naiphone:thread:channelChanged, handlesChannelChange, getChatChannel, and channel/callId in chat passages. 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.18";  // 9.1.12: 1.18 adds the bus switch (naiphone:bus:routes, naiphone:bus:packet, naiphone:bus:noRoute), includeAvatars on getContacts, and includePictures on getLorebookEntries. 1.17 adds locationChat to appendThreadMessages. 1.16 adds triggerReply and replyNote to appendThreadMessages. 1.15 adds playerActivity, app:player-activity-tick, host:player-activity-changed, and app:set-player-activity for direct player-directed outreach. 1.14 adds voice calls: naiphone:thread:channelChanged, handlesChannelChange, getChatChannel, and channel/callId in chat passages. 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalPlayerActivityConfig = {
     enabled: boolean;
@@ -897,15 +897,6 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
         targetScriptId: targetScriptId || undefined
     };
     try {
-        if (typeof msgApi.broadcast === "function") {
-            await msgApi.broadcast(envelope);
-            return true;
-        }
-    }
-    catch (e) {
-        api.v1.error(`[ExtHost] Failed broadcasting external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
-    }
-    try {
         if (targetScriptId && typeof msgApi.send === "function") {
             await msgApi.send(targetScriptId, envelope);
             return true;
@@ -913,6 +904,15 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
     }
     catch (e) {
         api.v1.error(`[ExtHost] Failed sending external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
+    }
+    try {
+        if (typeof msgApi.broadcast === "function") {
+            await msgApi.broadcast(envelope);
+            return true;
+        }
+    }
+    catch (e) {
+        api.v1.error(`[ExtHost] Failed broadcasting external message (${String(payload?.type || "unknown")}): ${formatExtHostError(e)}`);
     }
     return false;
 }
@@ -949,7 +949,7 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
         coreScriptId: getNaiphoneHostScriptId(),
         hostVersion: SCRIPT_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
-        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"]
+        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch"]
     };
     if (target) {
         await sendToExternalScript(target, readyPayload);
@@ -963,7 +963,13 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
             senderScriptId: getNaiphoneHostScriptId(),
             ...readyPayload
         });
-        await _broadcastHookMessage(coreReadyPayload);
+        await msgApi.broadcast({
+            protocol: NAIPHONE_EXT_PROTOCOL,
+            apiVersion: NAIPHONE_EXT_API_VERSION,
+            extHooksVersion: EXT_HOOKS_VERSION,
+            senderScriptId: getNaiphoneHostScriptId(),
+            ...coreReadyPayload
+        });
     }
     catch (e) {
         api.v1.error(`[ExtHost] broadcast host:ready failed: ${formatExtHostError(e)}`);

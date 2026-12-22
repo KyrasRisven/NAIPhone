@@ -30,6 +30,14 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         return;
     if (typeof data.targetScriptId === "string" && data.targetScriptId && data.targetScriptId !== selfId)
         return;
+    if (t === "naiphone:bus:routes") {
+        await registerBusRoutes(fromId, data, true);
+        return;
+    }
+    if (t === "naiphone:bus:packet") {
+        await routeBusPacket(fromId, data);
+        return;
+    }
     if (t === "naiphone:provider:register") {
         const cap = String(data.capability || "").trim().toLowerCase();
         if (cap === "location_provider" || cap === "location") {
@@ -50,6 +58,10 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
     }
     if (t === "naiphone:outfit:pushSnapshot") {
         await upsertOutfitSnapshot(fromId, data);
+        return;
+    }
+    if (t === "naiphone:outfit:pushBatch") {
+        await upsertOutfitSnapshotBatch(fromId, data);
         return;
     }
     if (t === "naiphone:outfit:clear") {
@@ -87,6 +99,10 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
     }
     if (t === "naiphone:location:pushSnapshot") {
         await upsertLocationSnapshot(fromId, data);
+        return;
+    }
+    if (t === "naiphone:location:pushBatch") {
+        await upsertLocationSnapshotBatch(fromId, data);
         return;
     }
     if (t === "naiphone:location:clear") {
@@ -147,6 +163,11 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const isNew = !_externalApps.has(appId);
         const _oldVersion = _externalApps.get(appId)?.version;
         _externalApps.set(appId, entry);
+        if (data.bus && typeof data.bus === "object") {
+            await registerBusRoutes(fromId, data.bus, false);
+        } else {
+            ensureBusKnownScript(fromId);
+        }
         if (isNew || _oldVersion !== entry.version) onInstalledVersionsChanged();
         const ackKey = `${appId}:${fromId}`;
         const now = Date.now();
@@ -194,6 +215,12 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         }
         // 9.1.11: the same for its clothes.
         await removeOutfitProvidersOfApp(appId, fromId);
+        // 9.1.12: drop bus routes when no other registered app shares this script id.
+        let stillOwnsApp = false;
+        for (const m of _externalApps.values()) {
+            if (m.ownerScriptId === fromId) { stillOwnsApp = true; break; }
+        }
+        if (!stillOwnsApp) unregisterBusScript(fromId);
         if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || _currentScreen === `ext:${appId}`)) {
             await renderPhoneHome();
         } else if (hadChatBtn && currentWindowId === "chat-sim-main-window" && _activeChatContactId && _currentScreen === _activeChatContactId && !anyGenerationInProgress()) {

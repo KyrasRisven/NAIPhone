@@ -1,6 +1,6 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.16`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.8`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.18`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.9`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
@@ -245,7 +245,7 @@ Use `playerActivity` only for proactive outreach aimed at the player (for exampl
 | `sendThreadRoleplay` | `contactId`, `text`, `source?`, `triggerReply?` | `{ msgId, triggered }`; posts a narration blurb to a private, group, or location chat and optionally triggers an AI reply, enforcing the chat adult gate for `adultOnly` apps |
 | `ensureContact` | `lorebookId`, `addToContacts` | With `addToContacts: false`, the host makes the record but does not show the character in the contact list (it ignored this before 9.1.11) |
 | `getHexState` / `openHexModal` | `contactId`, … | hexes (`getHexState` includes numeric `dials` since 1.13) |
-| `getLorebookEntries` | `useCharacterSheets` | lorebook entries. Since 1.8 each entry also has `category` (the category id), `categoryName` and `categoryHeader` (the category's entry header), or empty strings when it has no category |
+| `getLorebookEntries` | `useCharacterSheets`, `includePictures?` | lorebook entries. Since 1.8 each entry also has `category` (the category id), `categoryName` and `categoryHeader` (the category's entry header), or empty strings when it has no category. Since 1.18 `NAIPhone Data (pictures)` is omitted unless `includePictures: true` |
 | `getBloomrState`, `saveBloomrData`, `saveBloomrMyProfiles`, `setBloomrLanguage`, `bloomrAdoreProfile`, `bloomrOpenChat`, `generateScrollrDatePost` | | Bloomr data (Bloomr is built in; these exist for an external Bloomr). Since 1.4 profiles store no `age`: `getBloomrState` fills it, and `saveBloomrData` drops it. |
 | `triggerBackgroundActivity` | `probabilityFactor` | runs NAIPhone's background activity |
 | `registerOutfitProvider`, `pushOutfitSnapshot`, `clearOutfitSnapshot` | Hook A provider/snapshot fields | Hook A registration / snapshot / clear result |
@@ -259,6 +259,33 @@ Use `playerActivity` only for proactive outreach aimed at the player (for exampl
 | `registerLocationProvider`, `pushLocationSnapshot`, `clearLocationSnapshot` | Hook D provider/snapshot fields | Hook D registration / snapshot / clear result |
 | `getEffectiveLocation` / `resolveEffectiveLocation` | `characterId`, `appId`, `localOverride`, `ignoreProviders`, `allowLiveQuery`, `baseLocation` | resolved effective location |
 | `registerGalleryEntry` / `unregisterGalleryEntries` | Hook C gallery fields | `{ ok, galleryEntryId, error }` / `{ ok, removedCount, purgedIds }` |
+
+## Bus Switch (API `1.18`, hooks `1.9`)
+
+NAIPhone Core acts as an in-memory packet switch on top of `api.v1.messaging.send(scriptId, payload)` so scripts do not wake every other script on every event. Hosts advertise `"bus_switch"` in `naiphone:core:ready.capabilities`.
+
+- **Bootstrap only:** `host:ready`, `naiphone:core:ready`, and `host:discover` stay broadcasts. Host-to-app replies (`rpc:response`, `app:open`, `app:event`, `app:leave`) go directly via `messaging.send`.
+- **Declare routes:** Include `bus: { subscribe, provides }` on `app:register`, or send `naiphone:bus:routes` directly (useful for standalone scripts with no Home icon).
+  - `subscribe`: list of exact topics, `"*"`, or trailing-prefix wildcards such as `"naiphone:outfit:*"` (max 64).
+  - `provides`: list of `{ topic, priority?, providerId? }` (default `priority: 60`, max 32).
+  - `replace`: set `false` to merge into existing routes.
+  - Core replies to `naiphone:bus:routes` with `naiphone:bus:routesAck` `{ ok, coreScriptId, busVersion: 1, subscribeCount, serviceCount }`.
+- **Send packets:** Send `naiphone:bus:packet` directly to Core:
+  - `{ mode: "event", topic, payload, excludeSelf?: true }` forwards to all matching subscribers (and legacy scripts) with `senderScriptId` preserved.
+  - `{ mode: "service", topic, payload, targetProviderId?, requestId? }` forwards to the single highest-priority matching provider (tie-break: newest registration). If no route matches and `requestId` is set, Core replies immediately with `naiphone:bus:noRoute` `{ requestId, topic, ok: false, error: "no_route" }`.
+- **Batch snapshots:** Providers may send `naiphone:location:pushBatch` `{ snapshots, clears }` and `naiphone:outfit:pushBatch` `{ snapshots }` so Core updates in one pass with debounced persistence. Unchanged snapshots are skipped without emitting invalidations.
+- **RPC trims:** `getContacts` accepts `includeAvatars: false` (default `true`) and leaves `avatarRaw` empty when `avatar` already carries the image. `getLorebookEntries` omits `NAIPhone Data (pictures)` unless `includePictures: true`.
+- **Legacy compatibility:** Any script that sends `app:register` or `naiphone:provider:register` without routes is marked `legacy` and continues receiving switched events automatically. **Settings › Debug info** lists the live route table.
+
+```js
+// Standalone third-party subscriber + higher-priority service provider example
+await api.v1.messaging.send(coreScriptId, {
+  protocol: "naiphone-ext/1.0",
+  type: "naiphone:bus:routes",
+  subscribe: ["naiphone:clock:tick", "naiphone:outfit:*"],
+  provides: [{ topic: "mycustom:service", priority: 90, providerId: "my-app" }]
+});
+```
 
 ## Notes
 

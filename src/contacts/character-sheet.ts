@@ -214,7 +214,7 @@ function sheetCameraLook(sh: CharacterSheet): string {
 // Lorebook entries for building context, with "replace" sheets swapped in.
 // Read-only: never pass these back to the lorebook.
 async function loreEntriesForContext(): Promise<any[]> {
-    const entries = await api.v1.lorebook.entries();
+    const entries = await getLorebookEntriesBrief();
     let sheets: Record<string, CharacterSheet>;
     try { sheets = await getCharacterSheets(); } catch { return entries; }
     const ids = Object.keys(sheets).filter(id => sheets[id] && sheets[id].replace === true && sheets[id].auto !== true && sheetHasContent(sheets[id]));
@@ -298,7 +298,7 @@ type AdultCheckSources = { sheets: Record<string, any>; entries: any[]; contacts
 async function loadAdultCheckSources(): Promise<AdultCheckSources> {
     const src: AdultCheckSources = { sheets: {}, entries: [] };
     try { src.sheets = (await getCharacterSheets()) || {}; } catch { }
-    try { src.entries = (await api.v1.lorebook.entries()) || []; } catch { }
+    try { src.entries = (await getLorebookEntriesBrief()) || []; } catch { }
     try { src.contacts = ((await getChatState()).contacts || []).map((c: any) => ({ lorebookId: String(c?.lorebookId || ""), displayName: String(c?.displayName || "") })); } catch { }
     return src;
 }
@@ -484,7 +484,7 @@ function parseGenderToken(raw: unknown): "male" | "female" | "" {
 
 async function loreTextFor(lorebookId: string): Promise<string> {
     try {
-        const ents = await api.v1.lorebook.entries();
+        const ents = await getLorebookEntriesBrief();
         const e = (ents || []).find((x: any) => x && x.id === lorebookId);
         return String(e?.text || "");
     } catch { return ""; }
@@ -493,7 +493,7 @@ async function loreTextFor(lorebookId: string): Promise<string> {
 async function fillCharacterSheetFromLore(lorebookId: string, name: string, quiet = false): Promise<CharacterSheet | null> {
     let loreText = "";
     try {
-        const ents = await api.v1.lorebook.entries();
+        const ents = await getLorebookEntriesBrief();
         const e = (ents || []).find((x: any) => x && x.id === lorebookId);
         loreText = String(e?.text || "").trim();
     } catch {}

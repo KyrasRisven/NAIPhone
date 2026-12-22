@@ -58,7 +58,7 @@ async function _listClickrBloomrProfileTargets(): Promise<Array<{ lorebookId: st
     const bloomrData = await getBloomrData();
     const contactsById = new Map<string, ChatContact>();
     for (const c of (state.contacts || [])) contactsById.set(c.lorebookId, c);
-    const allEntries = await api.v1.lorebook.entries();
+    const allEntries = await getLorebookEntriesBrief();
     const entryNameById = new Map<string, string>();
     for (const e of allEntries) entryNameById.set(e.id, String(e.displayName || e.id || "").trim());
     const adultSources: AdultCheckSources = { sheets: (await getCharacterSheets()) || {}, entries: allEntries || [] };
@@ -174,7 +174,7 @@ async function generateScrollrDatePostFromBloomrMatch(
             return false;
         }
 
-        const allEntries = await api.v1.lorebook.entries();
+        const allEntries = await getLorebookEntriesBrief();
         const entry = allEntries.find(e => e.id === lorebookId);
         if (!entry) {
             api.v1.ui.toast("Lorebook entry not found.", { type: "warning" });

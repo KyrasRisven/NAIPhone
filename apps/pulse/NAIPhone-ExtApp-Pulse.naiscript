@@ -359,6 +359,7 @@ class NAIPhoneExternalAppClient {
   private hookHandler: ((type: string, data: any, fromId: string) => Promise<void>) | null = null;
   private bgTickHandler: ((probabilityFactor: number, hostCtx: any) => Promise<void>) | null = null;
   private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
+  private hostSupportsBusSwitch = false;
 
   constructor(manifest: ExtAppManifestInput) {
     this.manifest = manifest;
@@ -395,7 +396,25 @@ class NAIPhoneExternalAppClient {
   }
 
   async registerWithHost(): Promise<void> {
-    await this.sendToHost({ type: "app:register", manifest: this.manifest });
+    await this.sendToHost({
+      type: "app:register",
+      manifest: this.manifest,
+      bus: {
+        subscribe: [
+          "naiphone:clock:tick",
+          "naiphone:contacts:changed",
+          "naiphone:location:invalidated",
+          "naiphone:narrative:passage",
+          "naiphone:needs:pushSnapshot",
+          "naiphone:outfit:coverageUpdated",
+          "naiphone:scene:switched",
+          "naiphone:stream:*",
+          "naiphone:thread:*",
+          "naiphone:intimacy:*"
+        ],
+        provides: [{ topic: "naiphone:intimacy:*", priority: 60, providerId: this.manifest.appId }]
+      }
+    });
   }
 
   async discoverHost(): Promise<void> {
@@ -638,6 +657,8 @@ class NAIPhoneExternalAppClient {
     }
     if (t === "host:ready") {
       this.hostScriptId = String(data.hostScriptId || fromId || "").trim() || null;
+      if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) this.hostSupportsBusSwitch = true;
+      else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) this.hostSupportsBusSwitch = true;
       await this.registerWithHost();
       if (this.hostReadyHandler) await this.hostReadyHandler(data);
       return;

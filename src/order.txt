@@ -47,6 +47,7 @@ messenger/calls.ts
 messenger/composer-attachments-emoji.ts
 images/bridge-purge-by-id.ts
 hooks/types-registries.ts
+external-apps/bus-switch.ts
 outfits/slot-coverage-check.ts
 outfits/hook-a-provider-registry.ts
 outfits/hook-a-effective-outfit.ts

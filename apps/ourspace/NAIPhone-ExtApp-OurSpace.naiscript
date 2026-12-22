@@ -445,7 +445,8 @@ class NAIPhoneExternalAppClient {
     async registerApp(): Promise<void> {
         await this.sendHost({
             type: "app:register",
-            manifest: this.manifest
+            manifest: this.manifest,
+            bus: { subscribe: [], provides: [] }
         });
     }
 
