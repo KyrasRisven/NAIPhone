@@ -106,6 +106,9 @@ function createPulseHarness(opts = {}) {
     visualTags: null,
     visualTagPushes: [],
     appendedMessages: [],
+    roleplayMessages: [],
+    storyAppends: [],
+    currentScreen: opts.currentScreen || "",
     banners: [],
     generationBusy: opts.generationBusy === true,
     recentThreadMessages: opts.recentThreadMessages ? JSON.parse(JSON.stringify(opts.recentThreadMessages)) : {}
@@ -225,6 +228,7 @@ function createPulseHarness(opts = {}) {
         result = {
           apiVersion: hostState.apiVersion,
           adultContentEnabled: hostState.adultContentEnabled,
+          currentScreen: hostState.currentScreen,
           persona: hostState.persona,
           clock: {
             enabled: hostState.clock.enabled,
@@ -308,6 +312,14 @@ function createPulseHarness(opts = {}) {
         const list = Array.isArray(params?.messages) ? params.messages : [];
         hostState.appendedMessages.push({ contactId: cid, messages: JSON.parse(JSON.stringify(list)) });
         result = { added: list.length };
+      } else if (method === "sendThreadRoleplay") {
+        hostState.roleplayMessages.push({
+          contactId: String(params?.contactId || ""),
+          text: String(params?.text || ""),
+          source: String(params?.source || ""),
+          triggerReply: params?.triggerReply !== false
+        });
+        result = { msgId: `rp_${hostState.roleplayMessages.length}`, triggered: false };
       } else if (method === "notifyBanner") {
         hostState.banners.push(JSON.parse(JSON.stringify(params || {})));
         result = { ok: true };
@@ -367,6 +379,13 @@ function createPulseHarness(opts = {}) {
       },
       hooks: {
         register: (name, fn) => { hooks.set(name, fn); }
+      },
+      permissions: {
+        has: async () => true,
+        request: async () => true
+      },
+      document: {
+        append: async (text) => { hostState.storyAppends.push(String(text || "")); }
       },
       lorebook: {
         entries: async () => JSON.parse(JSON.stringify(hostState.loreEntries)),
@@ -584,7 +603,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.4.1");
+    assert.equal(h.host.manifest.version, "1.4.2");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -3840,6 +3859,95 @@ test("69. 1.4.1 Tier 1: refusals, negations, wind-down guards, reveals, and mund
   for (const t of ["It's so hot outside today.", "That exam was really hard.", "I'm going to take a shower before dinner."]) {
     const r = await sendDM(t, 0);
     assert.equal(r.arousal, 0, `Mundane chat must not raise arousal: "${t}" got arousal=${r.arousal}`);
+  }
+});
+
+test("70. 1.4.2 climax announcements: active chat, Story append, bus/stimulus, no duplicate prose echo, mute, and self-echo guard", async () => {
+  const baseState = (scenes = {}, mutedThreads = [], phyOverrides = {}) => ({
+    schemaVersion: 3, clockMode: "phone", lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: {}, pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads,
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+        physiology: {
+          char_mira: { excitation: 90, arousal: 90, composure: 40, sensitivity: 60, stamina: 80, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, totalClimaxCount: 0, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000, ...phyOverrides }
+        },
+        links: [], pendingLinkEchoes: [], dismissedLoreLinks: [], scenes
+      }
+    },
+    appliedStory: [], appliedChat: []
+  });
+
+  // 1. Quick Modal manual Log climax sends sendThreadRoleplay to the active chat
+  {
+    const h = createPulseHarness({
+      initialState: baseState({
+        [DM]: { contactId: "char_mira", isGroup: false, participantIds: ["char_mira"], mode: "sexting", stage: "explicit_tease", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 90, counted: false } } }
+      })
+    });
+    try {
+      await h.boot();
+      await h.sendCommand("chat_status_bar", { contactId: "char_mira", threadId: DM, isGroup: false, memberIds: ["char_mira", "__PROTAGONIST__"] });
+      await h.clickButton({ kind: "column", content: h.host.modals.pulse_quick.content }, "Log climax", "pulse_quick");
+      await h.clickButton({ kind: "column", content: h.host.modals.pulse_quick.content }, /Tap again: log climax/, "pulse_quick");
+      assert.equal(h.host.roleplayMessages.length, 1, "Quick Modal Log climax posts one chat narration note");
+      assert.equal(h.host.roleplayMessages[0].contactId, "char_mira");
+      assert.equal(h.host.roleplayMessages[0].source, "Pulse");
+      assert.equal(h.host.roleplayMessages[0].triggerReply, false);
+      assert.match(h.host.roleplayMessages[0].text, /Mira reaches climax/i);
+      assert.equal(h.host.storyAppends.length, 0, "Chat climax must not append to Story");
+    } finally { h.dispose(); }
+  }
+
+  // 2. Story scene manual Log climax appends [ Pulse: ... ] to Story
+  {
+    const h = createPulseHarness({
+      initialState: baseState({
+        story: { contactId: "", isGroup: true, participantIds: ["char_mira"], mode: "story", stage: "escalation", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 2, sceneClimaxCount: 0, peakArousal: 90, counted: false } } }
+      })
+    });
+    try {
+      await h.boot();
+      await h.openApp();
+      await h.clickButton(h.host.lastRender.root, "Log climax");
+      await h.clickButton(h.host.lastRender.root, /Tap again: log climax/);
+      assert.equal(h.host.storyAppends.length, 1, "Story climax appends to Story document");
+      assert.match(h.host.storyAppends[0], /\[ Pulse: Mira reaches climax\. \]/);
+      assert.equal(h.host.roleplayMessages.length, 0, "Story climax must not post to chat");
+    } finally { h.dispose(); }
+  }
+
+  // 3. Bus climax routes to active chat via getHostInfo.currentScreen, and muted thread stays silent
+  {
+    const h = createPulseHarness({ currentScreen: "char_mira", initialState: baseState() });
+    try {
+      await h.boot();
+      await h.sendHook({ type: "naiphone:intimacy:applyEvent", providerId: "vibes", eventId: "ev_c1", characterId: "char_mira", event: "climax" });
+      assert.equal(h.host.roleplayMessages.length, 1, "Bus climax routes to active chat screen");
+      assert.equal(h.host.roleplayMessages[0].contactId, "char_mira");
+    } finally { h.dispose(); }
+
+    const hMuted = createPulseHarness({ currentScreen: "char_mira", initialState: baseState({}, [DM]) });
+    try {
+      await hMuted.boot();
+      await hMuted.sendHook({ type: "naiphone:intimacy:applyEvent", providerId: "vibes", eventId: "ev_c2", characterId: "char_mira", event: "climax" });
+      assert.equal(hMuted.host.roleplayMessages.length, 0, "Muted chat must suppress climax announcement");
+    } finally { hMuted.dispose(); }
+  }
+
+  // 4. Prose-detected climax does not post a duplicate note, and self-echo [ Pulse: ... ] never re-triggers climax
+  {
+    const h = createPulseHarness({ initialState: baseState() });
+    try {
+      await h.boot();
+      await h.sendHook(dm([{ msgId: "c1", senderId: "char_mira", text: "I came so hard." }]));
+      assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.totalClimaxCount, 1);
+      assert.equal(h.host.roleplayMessages.length, 0, "Prose-detected climax must not duplicate to chat");
+      await h.sendHook({ type: "naiphone:narrative:passage", source: "story", text: "[ Pulse: Mira reaches climax. ]", personaId: "__PROTAGONIST__" });
+      assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.totalClimaxCount, 1, "Pulse self-echo line must not re-trigger climax");
+    } finally { h.dispose(); }
   }
 });
 

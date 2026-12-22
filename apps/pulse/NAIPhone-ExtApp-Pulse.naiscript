@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797890000000
-version: 1.4.1
+updatedAt: 1797950000000
+version: 1.4.2
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.4.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.4.2 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.4.1";
+const APP_VERSION = "1.4.2";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -2399,7 +2399,12 @@ function handleClockTick(data: any): Promise<void> {
       }
       const reached = await tickStimuliAndLinks(state, currTs, deltaMinutes);
       await saveState(state);
-      if (_adultContent && isPersonaAdult()) emitMeterChanges(state, marks, reached.climaxIds, reached.surgedIds);
+      if (_adultContent && isPersonaAdult()) {
+        emitMeterChanges(state, marks, reached.climaxIds, reached.surgedIds);
+        for (const cid of reached.climaxIds) {
+          await announceClimaxToActiveSurface(state, _persona.personaId, cid, { reason: "stimulus" });
+        }
+      }
       await pushAllContexts(state);
       if (_isOpen) await renderActiveScreen();
     }
@@ -2568,7 +2573,9 @@ function scanTextForCues(
   selfTouchAction: "" | "open" | "hidden" | "stop";
   brakeNotes: string[];
 } {
-  const lower = String(text || "").toLowerCase();
+  // 1.4.2: ignore Pulse's own story event notes so they never re-trigger Tier 1 cues.
+  const cleaned = String(text || "").replace(/^\s*\[\s*Pulse:[^\]]*\]\s*$/gmi, "");
+  const lower = cleaned.toLowerCase();
   let rawExc = 0;
   let rawSens = 0;
   let focusDelta = 0;
@@ -2761,7 +2768,9 @@ function storyHasPersona(text: string, priorText: string, mentioned: string[]): 
 }
 
 function findMentionedAdults(text: string): string[] {
-  const lower = String(text || "").toLowerCase();
+  // 1.4.2: ignore Pulse's own story event notes so they never re-trigger Tier 1 cues.
+  const cleaned = String(text || "").replace(/^\s*\[\s*Pulse:[^\]]*\]\s*$/gmi, "");
+  const lower = cleaned.toLowerCase();
   const out: string[] = [];
   for (const c of _contacts) {
     if (!c || c.isGroup || c.inContacts === false || c.lorebookId === SYSTEM_ID || c.lorebookId === _persona.personaId) continue;
@@ -3294,6 +3303,7 @@ type PulsePassageRead = {
   base: PulseDeltaItem[];   // stays when the analyzer replaces the keyword result
   tier1: PulseDeltaItem[];  // the keyword result
   pendingClimaxIds: string[];
+  autoClimaxIds: string[];
   linkQueue: { eid: string; rawExc: number; compJolt: number; climax: boolean; beforeBand: string; beforeOverstim: boolean; surged: boolean }[];
   peakStage: string;
   anyHeated: boolean;
@@ -3317,7 +3327,7 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
   const echoed = live && deliverDueLinkEchoes(state, personaId, nowTs, onScreen);
   const read: PulsePassageRead = {
     sc, usedNudge: (p.spendNudge && sc.nudge) || undefined, undoStart: captureUndo(state, personaId, sc), onScreen, readIds,
-    base: [], tier1: [], pendingClimaxIds: [], linkQueue: [], peakStage: "", anyHeated: false, seenHits: false, echoed, analyze: false
+    base: [], tier1: [], pendingClimaxIds: [], autoClimaxIds: [], linkQueue: [], peakStage: "", anyHeated: false, seenHits: false, echoed, analyze: false
   };
   if (live) {
     for (const eid of readIds) {
@@ -3386,6 +3396,9 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
       }
     }
     let climax = res.climaxed || (selfPeak && !read.analyze);
+    if (climax && !scan.hasClimax && !read.analyze && live && !_quietReplay) {
+      read.autoClimaxIds.push(eid);
+    }
     if (scan.hasClimax && w >= 0.9 && !read.analyze) {
       triggerClimax(state, personaId, eid, sc, nowTs, read.tier1, p.hash, p.msgIds);
       climax = true;
@@ -3484,7 +3497,19 @@ async function applyLivePassage(state: PulseState, p: PulsePassage, sc: PulseSce
     analyzed = (await runTier2Analyze(state, p.personaId, p.sceneKey, p.text, read.readIds, nowTs, read.tier1, tier2, read.onScreen, p.hash, p.msgIds)) === "applied";
     if (analyzed) result = tier2;
   }
-  if (!analyzed) settlePassage(state, p, read, nowTs);
+  if (!analyzed) {
+    settlePassage(state, p, read, nowTs);
+    if (!_quietReplay && read.autoClimaxIds.length) {
+      for (const eid of read.autoClimaxIds) {
+        await announceClimaxToActiveSurface(state, p.personaId, eid, {
+          scene: read.sc,
+          sceneKey: p.sceneKey,
+          contactId: p.sceneKey === "story" ? "" : (read.sc.contactId || p.sceneKey),
+          reason: "auto"
+        });
+      }
+    }
+  }
   return { read, deltas: finishPassage(state, p, read, result, nowTs) };
 }
 
@@ -4838,6 +4863,12 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
     await emitManualClimaxToNeedr(state, personaId, eid, sc);
     propagateLinks(state, personaId, eid, 20, 15, true, activeIds, nowTs);
     await emitIntimacyEvent(state, personaId, eid, "climax");
+    await announceClimaxToActiveSurface(state, personaId, eid, {
+      scene: sc,
+      sceneKey: _selectedSceneKey,
+      contactId: _selectedSceneKey === "story" ? "" : (sc.contactId || _selectedSceneKey),
+      reason: "manual"
+    });
     await saveState(state);
     await pushAllContexts(state);
     await pulseToast(`Climax logged for ${getContactName(eid)}.`, "success");
@@ -6275,6 +6306,12 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
             await emitManualClimaxToNeedr(state, personaId, primaryId, sc);
             propagateLinks(state, personaId, primaryId, 20, 15, true, [...activeContacts, personaId], nowTs);
             await emitIntimacyEvent(state, personaId, primaryId, "climax");
+            await announceClimaxToActiveSurface(state, personaId, primaryId, {
+              scene: sc,
+              sceneKey: threadId,
+              contactId: params.contactId,
+              reason: "manual"
+            });
             await saveState(state);
             await pushAllContexts(state);
             await pulseToast(`Climax logged for ${getContactName(primaryId)}.`, "success");
@@ -6479,6 +6516,117 @@ async function emitIntimacyEvent(state: PulseState, personaId: string, entityId:
     stage: snap.stage,
     updatedAt: snap.updatedAt
   });
+}
+
+// 1.4.2: announce a logged climax to the active chat (sendThreadRoleplay) or Story (document.append)
+// so the AI reacts to it. Never runs during replay, muted threads, or closed adult gates.
+async function announceClimaxToActiveSurface(
+  state: PulseState,
+  personaId: string,
+  entityId: string,
+  opts: { scene?: PulseScene | null; sceneKey?: string; contactId?: string; reason?: "manual" | "auto" | "stimulus" | "link" | "bus" } = {}
+): Promise<void> {
+  if (_quietReplay || !_adultContent || !isPersonaAdult() || !isEntityAdult(entityId)) return;
+  const pData = ensurePersonaData(state, personaId);
+  let targetKind: "chat" | "story" | "" = "";
+  let targetContactId = "";
+  let targetThreadKey = "";
+
+  if (opts.contactId && opts.sceneKey !== "story" && opts.scene?.mode !== "story") {
+    targetKind = "chat";
+    targetContactId = opts.contactId;
+    targetThreadKey = opts.sceneKey || "";
+  } else if (opts.sceneKey === "story" || opts.scene?.mode === "story") {
+    targetKind = "story";
+  } else if (opts.scene && opts.sceneKey && opts.sceneKey !== "story") {
+    targetKind = "chat";
+    targetContactId = opts.scene.contactId || opts.sceneKey;
+    targetThreadKey = opts.sceneKey;
+  } else {
+    let activeScreen = "";
+    try {
+      const info = await extClient.rpc<any>("getHostInfo", { appId: APP_ID }, 3000);
+      activeScreen = String(info?.currentScreen || "");
+    } catch {}
+    if (activeScreen) {
+      if (activeScreen === LOCATION_CHAT_ID) {
+        targetKind = "chat";
+        targetContactId = LOCATION_CHAT_ID;
+        targetThreadKey = LOCATION_CHAT_ID;
+      } else {
+        const contact = _contacts.find(c => c && c.lorebookId === activeScreen);
+        if (contact) {
+          const inChat = activeScreen === entityId || entityId === personaId ||
+            (contact.isGroup && Array.isArray(contact.memberIds) && contact.memberIds.indexOf(entityId) !== -1);
+          if (inChat) {
+            targetKind = "chat";
+            targetContactId = activeScreen;
+            targetThreadKey = contact.isGroup ? activeScreen : getThreadId(personaId, activeScreen, false);
+          }
+        }
+      }
+    }
+    if (!targetKind) {
+      let bestKey = "";
+      let bestTs = -1;
+      for (const scKey of Object.keys(pData.scenes)) {
+        if (scKey === "story") continue;
+        const sc = pData.scenes[scKey];
+        if (!sc || !sc.active || pData.mutedThreads.indexOf(scKey) !== -1) continue;
+        const hasEntity = entityId === personaId || !!sc.byParticipant[entityId] || sc.participantIds.indexOf(entityId) !== -1;
+        if (!hasEntity) continue;
+        const ts = Number(sc.lastPassageTs) || 0;
+        if (ts >= bestTs) { bestTs = ts; bestKey = scKey; }
+      }
+      if (bestKey) {
+        const sc = pData.scenes[bestKey];
+        targetKind = "chat";
+        targetContactId = sc.contactId || bestKey;
+        targetThreadKey = bestKey;
+      } else if (pData.scenes.story && (pData.scenes.story.active || state.settings.storyContext !== false)) {
+        targetKind = "story";
+      }
+    }
+  }
+
+  if (!targetKind) return;
+  const name = getContactName(entityId);
+  const text = opts.reason === "link"
+    ? `${name} reaches climax from the shared sensation link.`
+    : (opts.reason === "stimulus" ? `${name} reaches climax from the stimulation.` : `${name} reaches climax.`);
+
+  if (targetKind === "chat") {
+    const contact = _contacts.find(c => c && c.lorebookId === targetContactId);
+    const isGroup = targetContactId === LOCATION_CHAT_ID || !!contact?.isGroup;
+    const threadKey = targetThreadKey || (isGroup ? targetContactId : getThreadId(personaId, targetContactId, false));
+    if (pData.mutedThreads.indexOf(threadKey) !== -1) return;
+    const checkIds = isGroup
+      ? (Array.isArray(contact?.memberIds) ? [...contact!.memberIds, entityId, personaId] : [entityId, personaId])
+      : [targetContactId, entityId, personaId];
+    if (!isThreadAdultSafe(checkIds)) return;
+    try {
+      await extClient.rpc("sendThreadRoleplay", {
+        contactId: targetContactId,
+        text,
+        source: "Pulse",
+        triggerReply: false
+      }, 10000);
+    } catch {}
+    return;
+  }
+
+  if (pData.mutedThreads.indexOf("story") !== -1 || state.settings.storyContext === false) return;
+  try {
+    const doc = (api.v1 as any)?.document;
+    if (!doc || typeof doc.append !== "function") return;
+    const perm = (api.v1 as any)?.permissions;
+    if (perm && typeof perm.has === "function" && !(await perm.has("documentEdit"))) {
+      if (typeof perm.request !== "function" || !(await perm.request("documentEdit", "Pulse inserts climax event notes into the story when a climax is logged in Story mode."))) {
+        return;
+      }
+    }
+    await doc.append(`\n\n[ Pulse: ${text} ]\n`);
+  } catch {}
 }
 
 async function maybePushIntimacySnapshot(state: PulseState, personaId: string, entityId: string): Promise<void> {
@@ -6768,6 +6916,9 @@ function applyLinkEchoNow(
   if (climax) {
     if (effClimax === "force_sync" || (effClimax === "can_climax" && toPhy.arousal >= 75)) {
       triggerClimax(state, personaId, toId, null, nowTs, deltas);
+      if (onScreen && !_quietReplay) {
+        void announceClimaxToActiveSurface(state, personaId, toId, { reason: "link" });
+      }
       // In a replay, Needr has the release already, so the note gets the same id and nothing goes out.
       const releaseId = onScreen ? "" : _quietReplay ? takeReplayRelease(toId)
         : state.settings.integrations.needr ? `pulse_link_${String(api.v1.uuid()).slice(0, 12)}` : "";
@@ -7292,6 +7443,10 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
     }
     await saveState(state);
     if (res && personaId === _persona.personaId) emitMeterChanges(state, marks, res.climaxed ? [cid] : [], res.surged ? [cid] : []);
+    if (personaId === _persona.personaId && String(data.source || "") !== "streamr" &&
+      (ev === "climax" || ev === "solo_climax" || ((ev === "excitation_delta" || ev === "arousal_delta") && res?.climaxed))) {
+      await announceClimaxToActiveSurface(state, personaId, cid, { reason: "bus" });
+    }
     await maybePushIntimacySnapshot(state, personaId, cid);
     await pushAllContexts(state);
     return;

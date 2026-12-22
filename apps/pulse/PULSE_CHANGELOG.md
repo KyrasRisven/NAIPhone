@@ -2,6 +2,9 @@
 
 Newest first. These notes are for players: new features, changes and fixes in the Pulse app. The NAIPhone changelog does not list Pulse.
 
+## 1.4.2
+- New: when Pulse logs a climax (manually, or from meters, toys, links, or another app), it posts a short narration note to the active chat (or inserts a `[ Pulse: ... ]` note into the story in Story mode) so the AI sees and reacts to it. Prose-detected climaxes do not post a duplicate note, and muted threads stay silent.
+
 ## 1.4.1
 - Fixed: direct refusals and negated actions (such as "No, stop", "I don't want to kiss right now", or "Stop teasing me, I'm being serious") now pull back and apply a focus brake instead of raising arousal.
 - Fixed: playful pauses and phrases like "pull back just enough to grin", "pull back your hair", "catching my breath", "tired of waiting", and photo teases mentioning "camera" no longer drop arousal by mistake.
