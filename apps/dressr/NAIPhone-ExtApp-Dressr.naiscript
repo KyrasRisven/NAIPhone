@@ -22,7 +22,7 @@ const DRESSR_APP_ID = "dressr";
 const DRESSR_PROVIDER_ID = "dressr";
 const DRESSR_PROVIDER_PRIORITY = 60;
 const DRESSR_STORAGE_KEY = "dressr_state_v1";
-const DRESSR_CONTEXT_HEADER = "[ 👗 Dressr Wardrobe ]";
+const DRESSR_CONTEXT_HEADER = "## Current Outfits";
 const DRESSR_DATA_START = "<<<DRESSR_DATA>>>";
 const DRESSR_DATA_END = "<<<END_DRESSR_DATA>>>";
 
@@ -9438,9 +9438,10 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
             if (closetWearable.length > 0) {
                 // 1.5.0: the story is told which pieces are locked on.
                 const desc = closetWearable.map(it => (it.proseSummary || it.name) + (it.lock ? lockStoryNote(it.lock) : "")).join(", ");
-                lines.push(`${charName} is currently wearing: ${desc}${stateNoteStr}.`);
+                lines.push(`- ${charName} is wearing ${desc}${stateNoteStr}.`);
             } else if (snap.mode !== "default" && snap.emptySlotProseNotes.some(n => n === "nude" || n === "topless" || n === "bottomless" || n === "topless and bottomless underneath")) {
-                lines.push(`${charName} is currently wearing: ${snap.proseSummary}.`);
+                const pureState = /^(?:nude|topless|bottomless|barefoot|braless|no\s+)/i.test(snap.proseSummary.trim());
+                lines.push(pureState ? `- ${charName} is ${snap.proseSummary}.` : `- ${charName} is wearing ${snap.proseSummary}.`);
             }
         }
         if (lines.length) sections.push({ characterId: cid, body: lines.join("\n") });
