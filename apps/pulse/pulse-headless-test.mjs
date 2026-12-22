@@ -584,7 +584,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.4.0");
+    assert.equal(h.host.manifest.version, "1.4.1");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -3783,6 +3783,63 @@ test("67. 1.4.0 UI: calm handoff, muted modal, group stop, submit/nudge, story e
     }
   } finally {
     h.dispose();
+  }
+});
+
+test("69. 1.4.1 Tier 1: refusals, negations, wind-down guards, reveals, and mundane neutral safety", async () => {
+  const sendDM = async (text, initialArousal = 40) => {
+    const h = createPulseHarness({
+      initialState: {
+        schemaVersion: 3, clockMode: "phone", lastClockTs: 1000,
+        settings: { vocab: "natural", speed: 1.0, analyzer: "off", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+        profiles: {}, pairs: {},
+        personas: {
+          __PROTAGONIST__: {
+            mutedThreads: [],
+            body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "" },
+            physiology: {
+              char_mira: { excitation: initialArousal, arousal: initialArousal, composure: 70, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, justSurged: false, justPeaked: false, totalClimaxCount: 0, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+            },
+            links: [], pendingLinkEchoes: [], dismissedLoreLinks: [], scenes: {}
+          }
+        },
+        appliedStory: [], appliedChat: []
+      }
+    });
+    try {
+      await h.boot();
+      await h.sendHook(dm([{ msgId: "m1", senderId: "char_mira", text }]));
+      const phy = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+      return { arousal: phy.arousal, focusBrake: phy.focusBrake, riskBrake: phy.riskBrake, delta: phy.arousal - initialArousal };
+    } finally {
+      h.dispose();
+    }
+  };
+
+  // Direct refusals & negated actions never raise arousal and apply focus brake
+  for (const t of ["I don't want to kiss right now.", "Stop teasing me, I'm being serious.", "No, stop."]) {
+    const r = await sendDM(t, 40);
+    assert.ok(r.delta < 0, `Refusal should lower arousal: "${t}" got delta=${r.delta}`);
+    assert.ok(r.focusBrake >= 20, `Refusal should add focusBrake: "${t}" got focus=${r.focusBrake}`);
+  }
+
+  // Playful pull-back phrases raise arousal instead of dropping via wind-down
+  for (const t of ["I kiss you slowly, then pull back just enough to grin.", "I pull back your hair and kiss down your spine."]) {
+    const r = await sendDM(t, 40);
+    assert.ok(r.delta > 0, `Playful pull-back should raise arousal: "${t}" got delta=${r.delta}`);
+  }
+
+  // Undressing/reveal phrases raise arousal without tripping camera risk brake
+  const rJeans = await sendDM("I just slipped out of my jeans.", 20);
+  assert.ok(rJeans.delta > 0, `Undressing should raise arousal: got delta=${rJeans.delta}`);
+  const rCam = await sendDM("I tug my waistband down a couple inches for the camera.", 20);
+  assert.ok(rCam.delta > 0, `Photo tease mentioning camera should raise arousal: got delta=${rCam.delta}`);
+  assert.equal(rCam.riskBrake, 0, `Photo tease mentioning camera must not add riskBrake: got risk=${rCam.riskBrake}`);
+
+  // Mundane neutral chats produce zero arousal gain
+  for (const t of ["It's so hot outside today.", "That exam was really hard.", "I'm going to take a shower before dinner."]) {
+    const r = await sendDM(t, 0);
+    assert.equal(r.arousal, 0, `Mundane chat must not raise arousal: "${t}" got arousal=${r.arousal}`);
   }
 });
 

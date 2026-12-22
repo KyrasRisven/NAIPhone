@@ -3,20 +3,20 @@ compatibilityVersion: naiscript-1.0
 id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
-updatedAt: 1797820000000
-version: 1.4.0
+updatedAt: 1797890000000
+version: 1.4.1
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.4.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.4.1 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.4.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -2390,20 +2390,28 @@ function handleClockTick(data: any): Promise<void> {
 // PART 5: Tier 1 Heuristic Engine, Scene Lifecycle, Undo & Scene Switch
 // ============================================================================
 
-const T1_TEASE_RE = /\b(teas(?:e|es|ed|ing)|flirt(?:s|ed|ing)?|wink(?:s|ed|ing)?|smirk(?:s|ed|ing)?|blush(?:es|ed|ing)?|bite(?:s|ing)?\s+(?:my|her|his|their)\s+lip|lip\s+bite|suggestive|naughty|playful(?:ly)?|bite(?:s|ing)?|whisper(?:s|ed|ing)?\s+in|lean(?:s|ed|ing)?\s+close)\b/i;
-const T1_TOUCH_RE = /\b(kiss(?:es|ed|ing)?|caress(?:es|ed|ing)?|strok(?:e|es|ed|ing)|fondl(?:e|es|ed|ing)|cup(?:s|ped|ping)?|grasp(?:s|ed|ing)?|grip(?:s|ped|ping)?|press(?:es|ed|ing)?\s+against|straddl(?:e|es|ed|ing)|unbutton(?:s|ed|ing)?|unzip(?:s|ped|ping)?|hike(?:s|d|ing)?\s+up|pull(?:s|ed|ing)?\s+aside|grinding|grind|rub(?:s|bed|bing)?|suck(?:s|ed|ing)?|lick(?:s|ed|ing)?|nibbl(?:e|es|ed|ing)|trail(?:s|ed|ing)?\s+(?:fingers|lips|kisses)|grope(?:s|d|ing)?|massag(?:e|es|ed|ing))\b/i;
-const T1_EXPLICIT_RE = /\b(thrust(?:s|ed|ing)?|fuck(?:s|ed|ing)?|penetra(?:te|tes|ted|ting)|inside\s+(?:me|her|him|them)|ride(?:s|ing)?|riding|pant(?:s|ed|ing)?|moan(?:s|ed|ing)?|gasp(?:s|ed|ing)?|whimper(?:s|ed|ing)?|arch(?:es|ed|ing)?\s+back|clit|cock|pussy|dick|cunt|wet|hard|throbbing|slick|dripping|fingering|fingered|deepthroat|oral|blowjob|eat\s+(?:me|her|him|them)\s+out|spread(?:s|ing)?\s+(?:my|her|his|their)\s+legs)\b/i;
-const T1_DENIAL_RE = /\b(edge|edging|not\s+yet|hold\s+back|don'?t\s+stop|almost\s+there|so\s+close|make\s+me\s+wait|deny|denied|stop\s+right\s+there|ruin(?:ed)?|beg\s+for\s+it|keep\s+still)\b/i;
-const T1_BRAKE_FOCUS_RE = /\b(awkward|embarrassed|rushing|too\s+fast|wait\s+a\s+second|slow\s+down|self[- ]conscious|tired|exhausted|distracted|nervous|weird|uncomfortable|not\s+in\s+the\s+mood|headache)\b/i;
-const T1_BRAKE_RISK_RE = /\b(footsteps|someone\s+(?:is\s+)?coming|knock(?:s|ed|ing)?\s+on\s+the\s+door|might\s+hear|thin\s+walls|people\s+nearby|walking\s+by|camera|public|caught|interrupt(?:s|ed|ing)?|door\s+opened)\b/i;
+const T1_TEASE_RE = /\b(teas(?:e|es|ed|ing)|flirt(?:s|ed|ing)?|wink(?:s|ed|ing)?|smirk(?:s|ed|ing)?|blush(?:es|ed|ing)?|bite(?:s|ing)?\s+(?:my|her|his|their)\s+lip|lip\s+bite|suggestive|naughty|playful(?:ly)?|bite(?:s|ing)?|whisper(?:s|ed|ing)?\s+in|lean(?:s|ed|ing)?\s+close|can'?t\s+stop\s+thinking\s+about\s+you|wish\s+you\s+were\s+here|in\s+my\s+bed|dangerously\s+good|so\s+sexy|making\s+my\s+heart\s+race|distract\s+me|keep\s+talking\s+(?:to\s+me\s+)?like\s+that|smell\s+on\s+my\s+pillow|what\s+you'?d\s+do\s+if|obsessed\s+with\s+you|thinking\s+about\s+you\s+tonight|really\s+want\s+you)\b/i;
+const T1_REVEAL_RE = /\b(slipp(?:ed|ing)\s+out\s+of\s+(?:my|your|her|his|their)\s+\w+|unhook(?:s|ed|ing)?\s+(?:my|her|their)?\s*bra|took\s+off\s+(?:my|her|his|their)\s+(?:panties|underwear|bra|shirt|jeans|clothes|boxers)|peel(?:s|ed|ing)?\s+off\s+(?:my|your|her|his|their)|pull(?:s|ed|ing)?\s+(?:my|your|her|his|their)\s+(?:shirt|hoodie|top|dress|sweater)\s+(?:off|over\s+(?:my|your|her|his|their)\s+head)|slid(?:e|es|ing)?\s+(?:this|my|your)\s+strap\s+off|tug(?:s|ged|ging)?\s+(?:my|your)\s+waistband\s+down|unwrap\s+me|completely\s+naked|naked\s+in\s+(?:bed|the\s+dark)|nothing\s+(?:on|under\s+this)|in\s+nothing\s+but\s+(?:my|a)\s+(?:boxers|panties|towel|shirt|underwear)|just\s+a\s+towel|towel\s+slipped|lace\s+set|lingerie|robe\s+(?:fall|fell|falling)\s+open|bare\s+(?:skin|collarbone|chest|thighs|shoulders?)|mirror\s+pic)\b/i;
+const T1_TOUCH_RE = /\b(kiss(?:es|ed|ing)?|caress(?:es|ed|ing)?|strok(?:e|es|ed|ing)|fondl(?:e|es|ed|ing)|cup(?:s|ped|ping)?|grasp(?:s|ed|ing)?|grip(?:s|ped|ping)?|press(?:es|ed|ing)?\s+against|straddl(?:e|es|ed|ing)|unbutton(?:s|ed|ing)?|unzip(?:s|ped|ping)?|hike(?:s|d|ing)?\s+up|pull(?:s|ed|ing)?\s+aside|grinding|grind|rub(?:s|bed|bing)?|suck(?:s|ed|ing)?|lick(?:s|ed|ing)?|nibbl(?:e|es|ed|ing)|trail(?:s|ed|ing)?\s+(?:fingers|lips|kisses)|grope(?:s|d|ing)?|massag(?:e|es|ed|ing)|onto\s+(?:my|your)\s+lap|hands?\s+slid(?:e|es|ing)?\s+down|inside\s+of\s+(?:my|your|her|his|their)\s+thigh|flush\s+against\s+you|nails?\s+(?:(?:trail|slide|drag|rake)(?:s|ed|ing)?\s+)?(?:lightly\s+)?down|brush(?:es|ed|ing)?\s+(?:my|your)\s+thumb\s+across\s+(?:my|your|her|his|their)\s+(?:lower\s+)?lip|tangle(?:s|d|ing)?\s+(?:my|your)\s+fingers\s+in\s+(?:my|your|her|his|their)\s+hair|pin(?:s|ned|ning)?\s+(?:my|your|her|his|their)\s+wrists?|grab(?:s|bed|bing)?\s+(?:my|your)\s+jaw|pull(?:s|ed|ing)?\s+(?:your|her|his|their)\s+hair\s+back)\b/i;
+const T1_EXPLICIT_RE = /\b(thrust(?:s|ed|ing)?|fuck(?:s|ed|ing)?|penetra(?:te|tes|ted|ting)|inside\s+(?:me|her|him|them)|ride(?:s|ing)?|riding|pant(?:s|ed|ing)?|moan(?:s|ed|ing)?|gasp(?:s|ed|ing)?|whimper(?:s|ed|ing)?|arch(?:es|ed|ing)?\s+back|clit|cock|pussy|dick|cunt|wet|(?:painfully|getting|rock|so|too|still|already)\s+hard|hard\s+(?:for\s+you|right\s+now|as\s+a\s+rock|between)|throbbing|slick|dripping|fingering|fingered|deepthroat|oral|blowjob|eat\s+(?:me|her|him|them)\s+out|spread(?:s|ing)?\s+(?:my|her|his|their)\s+legs|aching\s+(?:for\s+you|between\s+my\s+legs)|feel\s+your\s+tongue|taste\s+every\s+inch|crav(?:e|es|ing)\s+you|straight\s+to\s+my\s+core|vibrator|turned\s+on\s+my\s+vibe|vibe\s+(?:on|to\s+low|buzzing))\b/i;
+const T1_DENIAL_RE = /\b(edge|edging|not\s+yet|hold\s+back|don'?t\s+stop|almost\s+there|so\s+close|make\s+me\s+wait|make\s+you\s+wait|drag\s+this\s+out|take\s+it\s+slower|deny|denied|stop\s+right\s+there|ruin(?:ed)?\s+(?:orgasm|climax|it\s+for|me)|beg\s+for\s+it|keep\s+still)\b/i;
+const T1_REFUSAL_RE = /\b(no,?\s+stop|please\s+stop(?!\s+right\s+there)|not\s+comfortable|uncomfortable|not\s+into\s+that|cross(?:es|ed|ing)?\s+a\s+line|change\s+the\s+subject|back\s+off|let'?s\s+not\s+go\s+there|don'?t\s+(?:want\s+to\s+)?(?:sext|talk\s+(?:to\s+me\s+)?like\s+that|say\s+that|touch\s+me|send\s+(?:pics?|pictures?))|didn'?t\s+ask\s+for\s+(?:pics?|pictures?)|no\s+thanks,?\s+i'?m\s+good)\b/i;
+const T1_NEGATED_FORWARD_RE = /\b(?:(?:don'?t|do\s+not|doesn'?t|won'?t|not\s+going\s+to)\s+(?:want\s+to\s+)?(?:kiss|touch|tease|flirt|sext|fuck|ride|suck|lick|grope|caress|stroke|grind|play\s+with\s+myself)|stop\s+(?:teasing|flirting|kissing|touching|sexting|talking\s+(?:to\s+me\s+)?like\s+that|sending))\b/i;
+const T1_BRAKE_FOCUS_RE = /\b(awkward|embarrassed|rushing|too\s+fast|wait\s+a\s+second|slow\s+down|self[- ]conscious|tired|exhausted|distracted|nervous|weird|uncomfortable|not\s+in\s+the\s+mood|headache|pause\s+for\s+a\s+second|give\s+me\s+a\s+minute|keep\s+it\s+pg|dial\s+it\s+back|pump\s+the\s+brakes|take\s+a\s+breather|talk\s+normally|save\s+(?:the\s+rest\s+)?for\s+another\s+night|mind\s+is\s+(?:completely\s+)?elsewhere|stressing\s+me\s+out|stomach\s+hurts|head\s+is\s+pounding|not\s+up\s+for\s+it|unfocused|terrible\s+day|deadline)\b/i;
+const T1_BRAKE_RISK_RE = /\b(footsteps|someone\s+(?:is\s+)?coming|knock(?:s|ed|ing)?\s+on\s+the\s+door|might\s+hear|thin\s+walls|people\s+nearby|walking\s+by|security\s+camera|cctv|camera\s+(?:right\s+)?(?:above|watching|pointed|recording)|on\s+camera|being\s+filmed|public|caught|interrupt(?:s|ed|ing)?|door\s+opened|walked\s+in|looking\s+(?:right\s+)?at\s+my\s+(?:phone|screen)|crowded\s+(?:bus|train|room|cafe)|(?:mom|dad|boss|parents?)\s+(?:is|are)\s+calling)\b/i;
+const T1_RECKLESS_RISK_RE = /\b(?:even\s+if|wouldn'?t\s+(?:even\s+)?care|don'?t\s+(?:even\s+)?care)\b/i;
 const T1_ROUGH_RE = /\b(slap(?:s|ped|ping)?|bite(?:s|ing)?\s+hard|spank(?:s|ed|ing)?|chok(?:e|es|ed|ing)|pin(?:s|ned|ning)?\s+hard|pull(?:s|ed|ing)?\s+(?:my|her|his|their)\s+hair|bruis(?:e|es|ed|ing)|rough(?:ly)?|harder|scratch(?:es|ed|ing)?)\b/i;
-const T1_RELEASE_FOCUS_RE = /\b(it'?s\s+okay|i\s+got\s+you|take\s+your\s+time|no\s+rush|gentle|gently|reassur(?:e|es|ed|ing)|trust\s+me|relax|breathe|i'?m\s+right\s+here)\b/i;
-const T1_RELEASE_RISK_RE = /\b(lock(?:s|ed|ing)?\s+the\s+door|deadbolt|bolted\s+the\s+door|alone\s+now|no\s+one\s+(?:is\s+)?here|nobody\s+(?:is\s+)?home|shut\s+the\s+blinds|curtains\s+closed|private\s+room|soundproof|empty\s+room)\b/i;
-const T1_WINDDOWN_RE = /\b(afterglow|ciddl|cuddl(?:e|es|ed|ing)|catch(?:ing)?\s+(?:my|our|her|his|their)\s+breath|pull(?:s|ed|ing)?\s+back|stop\s+for\s+now|let'?s\s+rest|fell\s+asleep|sleepy|done\s+for\s+tonight|need\s+a\s+minute|cooling\s+down)\b/i;
+const T1_INVITED_ROUGH_RE = /\b(?:want\s+you\s+to\s+(?:spank|pin|pull|bite|choke|slap|scratch)|scratch\s+my\s+back|kiss(?:es|ed|ing)?\s+(?:me|you|her|him|them)\s+harder|bite\s+(?:my|your|her|his|their)\s+\w+\s+harder)\b/i;
+const T1_RELEASE_FOCUS_RE = /\b(it'?s\s+okay|i\s+got\s+you|take\s+your\s+time|no\s+rush|gentle|gently|reassur(?:e|es|ed|ing)|trust\s+me|trust\s+you|relax|breathe|i'?m\s+right\s+here)\b/i;
+const T1_RELEASE_RISK_RE = /\b(lock(?:s|ed|ing)?\s+the\s+door|deadbolt|bolted\s+the\s+door|alone\s+now|no\s+one\s+(?:is\s+)?here|nobody\s+(?:is\s+)?home|shut\s+the\s+blinds|curtains\s+closed|clos(?:ed|ing)\s+the\s+curtains|roommate\s+(?:just\s+)?left|private\s+room|completely\s+private|door\s+(?:is\s+)?shut|soundproof|empty\s+room)\b/i;
+// 1.4.1: split wind-down into hard endings and soft pauses so kissing/teasing prose
+// ("pull back to grin", "pull back your hair", "catching my breath thinking about you") doesn't drop arousal.
+const T1_WINDDOWN_HARD_RE = /\b(afterglow|stop\s+for\s+now|fall(?:s|ing)?\s+asleep|fell\s+asleep|sleepy|done\s+for\s+tonight|cooling\s+down|cool\s+down|goodnight|sweet\s+dreams|going\s+to\s+sleep|heading\s+to\s+bed|ready\s+for\s+bed|enough\s+for\s+tonight|phone\s+down\s+for\s+the\s+night|talk\s+tomorrow|pull(?:s|ed|ing)?\s+back\s+(?:for\s+the\s+night|gently|slowly|from\s+(?:you|this)))\b/i;
+const T1_WINDDOWN_SOFT_RE = /\b(cuddl(?:e|es|ed|ing)|catch(?:ing)?\s+(?:my|our|her|his|their)\s+breath|need\s+a\s+minute|let'?s\s+rest|pull(?:s|ed|ing)?\s+back(?!\s+(?:my|your|her|his|their)\s+hair|\s+(?:just\s+enough|to\s+(?:look|grin|smile|smirk))))\b/i;
 // 1.0.1: "came", "inside" and "spilled over" are plain words in most sentences ("her hands
 // came up", "she came inside the house"), so they count only next to a word that settles it.
 const T1_CLIMAX_RE = /\b(cum(?:s|ming)?(?!\s+laude)|(?:i|he|she|they|we|you)\s+came\s+(?:(?:so|very|really)\s+)?(?:hard|undone|loudly|(?:apart\s+)?(?:inside|beneath|under|around)\s+(?:me|him|them|you|her(?!\s+[a-z]))\b|with\s+a\s+(?:\w+\s+)?(?:cry|moan|gasp|groan|shudder|whimper))|orgasm(?:s|ed|ing)?|climax(?:es|ed|ing)|climax(?!\s+(?:of|to|scene)\b)|finish(?:es|ed|ing)?\s+(?:hard|loudly)|finish(?:es|ed|ing)?\s+(?:all\s+over|inside)\s+(?:me|him|them|you|her(?!\s+[a-z]))|came\s+(?:so|very|really)\s+hard|shatter(?:s|ed|ing)?\s+over\s+the\s+edge|spill(?:s|ed|ing)?\s+inside\s+(?:me|him|them|you|her(?!\s+[a-z]))|release(?:d|s)?\s+(?:loudly|hard|shuddering)|buck(?:s|ed|ing)?\s+and\s+cry)\b/i;
-const T1_SELF_OPEN_RE = /\b(touch(?:ing)?\s+myself|fingering\s+myself|stroking\s+myself|rubbing\s+myself|playing\s+with\s+myself|masturbat(?:e|es|ed|ing)|jerking\s+off|jacking\s+off|hand\s+between\s+my\s+legs|hand\s+on\s+myself|one\s+hand\s+typing)\b/i;
+const T1_SELF_OPEN_RE = /\b(touch(?:ing)?\s+myself|fingering\s+myself|stroking\s+myself|rubbing\s+myself|playing\s+with\s+myself|masturbat(?:e|es|ed|ing)|jerking\s+off|jacking\s+off|hand\s+between\s+my\s+legs|hand\s+on\s+myself|one\s+hand\s+typing|typing\s+with\s+one\s+hand|fingers?\s+slid\s+between\s+my\s+legs|palm\s+(?:is\s+)?pressed\s+between\s+my\s+thighs)\b/i;
 const T1_SELF_HIDDEN_RE = /\b(under\s+the\s+desk|under\s+the\s+blanket|beneath\s+the\s+covers|sneakily\s+touch|quietly\s+touch|secretly\s+touch|hiding\s+(?:my|her|his|their)\s+hand)\b/i;
 const T1_SELF_STOP_RE = /\b(pulled\s+(?:my|her|his|their)\s+hand\s+away|stopped\s+touching\s+myself|hands\s+off\s+myself)\b/i;
 
@@ -2545,19 +2553,84 @@ function scanTextForCues(
   let focusDelta = 0;
   let riskDelta = 0;
   const brakeNotes: string[] = [];
-  const hasTease = T1_TEASE_RE.test(lower);
-  const hasTouch = T1_TOUCH_RE.test(lower);
-  const hasExplicit = T1_EXPLICIT_RE.test(lower);
-  const hasDenial = T1_DENIAL_RE.test(lower);
-  const hasBrakeFocus = T1_BRAKE_FOCUS_RE.test(lower);
-  const hasBrakeRisk = T1_BRAKE_RISK_RE.test(lower);
-  const hasRough = T1_ROUGH_RE.test(lower);
+
+  // 1.4.1: clause-level refusal & negation check (never treats "don't stop" / "can't stop" as refusal).
+  // Playful "Stop teasing me, I'm so wet..." keeps its explicit signal when explicit/climax cues are present.
+  const hasExplicitOrClimaxAnywhere = T1_EXPLICIT_RE.test(lower) || T1_CLIMAX_RE.test(lower);
+  const clauses = lower.split(/[.!?;]+|\b(?:but|though|however)\b/).map(c => c.trim()).filter(Boolean);
+  let hasRefusal = T1_REFUSAL_RE.test(lower);
+  const posClauses: string[] = [];
+  for (const cl of clauses) {
+    const negMatch = cl.match(T1_NEGATED_FORWARD_RE);
+    const playfulStopTease = negMatch && /^stop\s+(?:teasing|flirting)$/i.test(negMatch[0]) && hasExplicitOrClimaxAnywhere;
+    if (T1_REFUSAL_RE.test(cl) || (negMatch && !playfulStopTease)) {
+      hasRefusal = true;
+    } else {
+      posClauses.push(cl);
+    }
+  }
+  const posText = posClauses.join(". ");
+  if (hasRefusal) {
+    return {
+      rawExc: -15,
+      rawSens: 0,
+      focusDelta: 25,
+      riskDelta: 0,
+      compDelta: 0,
+      hasTouch: false,
+      hasExplicit: false,
+      hasWinddown: true,
+      hasClimax: false,
+      selfTouchAction: T1_SELF_STOP_RE.test(lower) ? "stop" : "",
+      brakeNotes: ["boundary"]
+    };
+  }
+
+  const hasTease = T1_TEASE_RE.test(posText);
+  const hasReveal = T1_REVEAL_RE.test(posText);
+  const hasTouch = T1_TOUCH_RE.test(posText);
+  const hasExplicit = T1_EXPLICIT_RE.test(posText);
+  const hasDenial = T1_DENIAL_RE.test(posText);
+  const hasRough = T1_ROUGH_RE.test(posText);
+  const hasInvitedRough = T1_INVITED_ROUGH_RE.test(posText);
   const hasReleaseFocus = T1_RELEASE_FOCUS_RE.test(lower);
   const hasReleaseRisk = T1_RELEASE_RISK_RE.test(lower);
-  const hasWinddown = T1_WINDDOWN_RE.test(lower);
-  const hasClimax = T1_CLIMAX_RE.test(lower);
+  const hasWinddownHard = T1_WINDDOWN_HARD_RE.test(lower);
+  const hasWinddownSoft = T1_WINDDOWN_SOFT_RE.test(lower);
+  const hasClimax = T1_CLIMAX_RE.test(posText);
+
+  let selfTouchAction: "" | "open" | "hidden" | "stop" = "";
+  if (T1_SELF_STOP_RE.test(lower)) selfTouchAction = "stop";
+  else if (T1_SELF_HIDDEN_RE.test(posText)) selfTouchAction = "hidden";
+  else if (T1_SELF_OPEN_RE.test(posText)) selfTouchAction = "open";
+
+  const hasForwardCue = hasTease || hasReveal || hasTouch || hasExplicit || hasDenial ||
+    hasInvitedRough || hasClimax || selfTouchAction === "open" || selfTouchAction === "hidden";
+
+  // 1.4.1: guard idiomatic focus-brake false positives.
+  const focusText = lower.replace(/\btired\s+of\s+waiting\b/g, "eager");
+  const focusMatches = focusText.match(new RegExp(T1_BRAKE_FOCUS_RE.source, "gi")) || [];
+  let hasBrakeFocus = focusMatches.length > 0;
+  if (hasBrakeFocus) {
+    const onlyWait = focusMatches.every(m => /^wait\s+a\s+second$/i.test(m));
+    const onlySlow = focusMatches.every(m => /^slow\s+down$/i.test(m));
+    const onlyNervous = focusMatches.every(m => /^nervous$/i.test(m));
+    if (onlyWait && (hasReleaseRisk || selfTouchAction === "open" || selfTouchAction === "hidden")) {
+      hasBrakeFocus = false;
+    } else if (onlySlow && /\b(?:savor|drag\s+this\s+out|make\s+it\s+last)\b/.test(lower)) {
+      hasBrakeFocus = false;
+    } else if (onlyNervous && hasForwardCue) {
+      hasBrakeFocus = false;
+    }
+  }
+  const hasBrakeRisk = T1_BRAKE_RISK_RE.test(lower) && !T1_RECKLESS_RISK_RE.test(lower);
+  const hasWinddown = hasWinddownHard || (hasWinddownSoft && !hasForwardCue);
 
   if (hasTease) rawExc += 6;
+  if (hasReveal) {
+    rawExc += 8;
+    rawSens += 2;
+  }
   if (hasTouch) {
     rawExc += traits.indexOf("touch_starved") !== -1 ? 30 : 10;
     rawSens += 3;
@@ -2613,6 +2686,7 @@ function scanTextForCues(
   }
   if (hasRough) {
     if (traits.indexOf("pain_to_pleasure") !== -1) rawExc += 12;
+    else if (hasInvitedRough) rawExc += 6;
     else if (traits.indexOf("no_pain_brake") === -1) {
       focusDelta += 15;
       brakeNotes.push("rough");
@@ -2621,17 +2695,16 @@ function scanTextForCues(
   if (hasReleaseFocus) focusDelta -= 25;
   if (hasReleaseRisk) riskDelta -= 30;
 
+  // 1.4.1: baseline excitation when turn-1 solo play has no other matched cue.
+  if (rawExc === 0 && selfTouchAction === "open") rawExc = 6;
+  else if (rawExc === 0 && selfTouchAction === "hidden") rawExc = 4;
+
   if (isApartMode(mode) && rawExc > 0 && traits.indexOf("remote_sensitive") !== -1) {
     rawExc = Math.round(rawExc * 1.25);
   }
   if (rawExc > 0 && traits.indexOf("fabric_sensitive") !== -1) {
     rawExc += 2;
   }
-
-  let selfTouchAction: "" | "open" | "hidden" | "stop" = "";
-  if (T1_SELF_STOP_RE.test(lower)) selfTouchAction = "stop";
-  else if (T1_SELF_HIDDEN_RE.test(lower)) selfTouchAction = "hidden";
-  else if (T1_SELF_OPEN_RE.test(lower)) selfTouchAction = "open";
 
   // Tier 1 clamps (excitation at most +20 unless climax, raised for touch_starved/remote_sensitive; positive brakes +20, releases up to -25 focus / -30 risk so brake-release surge triggers).
   let maxExc = (hasTouch && traits.indexOf("touch_starved") !== -1) ? 30 : 20;
@@ -5863,7 +5936,8 @@ function buildSettingsScreen(state: PulseState): ExtUiNode[] {
     style: cardStyle(),
     content: [
       buildLabeledChoiceRow("Vocabulary tone", [{ value: "sensual", label: "Sensual" }, { value: "natural", label: "Natural" }, { value: "crude", label: "Crude" }], s.vocab, async (v) => { s.vocab = v as any; await saveAndDraw(); }, { hint: "The words of the Pulse notes, for characters without their own choice." }),
-      buildLabeledChoiceRow("AI scene analyzer", [{ value: "off", label: "Off" }, { value: "heated", label: "Heated only" }, { value: "always", label: "Always" }], s.analyzer, async (v) => { s.analyzer = v as any; await saveAndDraw(); }, { hint: "An extra AI call after a reply reads the scene more exactly. Each call costs one generation." }),
+      buildLabeledChoiceRow("AI scene analyzer", [{ value: "off", label: "Off" }, { value: "heated", label: "Heated only" }, { value: "always", label: "Always" }], s.analyzer, async (v) => { s.analyzer = v as any; await saveAndDraw(); }),
+      hintText("Off (Tier 1, free & instant): reads direct sexting, clear flirting, touch, explicit cues, refusals, and climaxes. Turn on Tier 2 (Heated only or Always; 1 extra AI call per turn) for literary in-person ERP prose, slow-burn subtext, indirect or nonverbal cues, and automatic tracking of positions, displaced clothes, and marks."),
       vui.part.text({ id: "pulse_speed_label", text: `Simulation speed: ${s.speed.toFixed(1)}x`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "2px 0 0" } }),
       vui.part.sliderInput({
         fieldKey: "pulse_speed",

@@ -2,6 +2,13 @@
 
 Newest first. These notes are for players: new features, changes and fixes in the Pulse app. The NAIPhone changelog does not list Pulse.
 
+## 1.4.1
+- Fixed: direct refusals and negated actions (such as "No, stop", "I don't want to kiss right now", or "Stop teasing me, I'm being serious") now pull back and apply a focus brake instead of raising arousal.
+- Fixed: playful pauses and phrases like "pull back just enough to grin", "pull back your hair", "catching my breath", "tired of waiting", and photo teases mentioning "camera" no longer drop arousal by mistake.
+- New: recognizes undressing and outfit reveals (slipping out of clothes, lingerie, towels, mirror pics), invited playful roughness, and expanded flirting, solo-play, slowdown, privacy-scare, and goodnight cues.
+- Change: starting solo play with no other matched cue now gives a small immediate arousal lift.
+- Change: Settings now explains what Tier 1 (Off) handles well and when to turn on the Tier 2 AI scene analyzer.
+
 ## 1.4.0
 - New: manual `-15` / `+15` buttons for Arousal and Poise on active Scene cards to fix missed keyword cues in one tap without extra AI calls.
 - New: a Recent changes log inside the expanded Gas/Brake panel showing why meters moved, slowed, or hit a cap (cleared on Undo/Redo/Delete).
