@@ -3357,13 +3357,24 @@ test("63. UI/UX fixes: speed slider, Body conflicts, Quick Modal group switch, L
     await h.clickButton(h.host.lastRender.root, /Tap again: delete scene/);
     assert.equal(h.getState().personas.__PROTAGONIST__.scenes[DM], undefined, "second tap should delete scene");
 
-    // 5. Body screen displays conflict warnings and Traits (2/6) inside Fantasy / Unrealistic
+    // 5. Body screen displays conflict warnings and Traits (2/6) in its own menu separate from Fantasy / Unrealistic
     await h.clickButton(h.host.lastRender.root, "Body");
-    await h.clickButton(h.host.lastRender.root, /Fantasy \/ Unrealistic/);
+    await h.clickButton(h.host.lastRender.root, /Traits \(2\/6\)/);
     const bodyText = collectText(h.host.lastRender.root).join("\n");
     assert.match(bodyText, /orgasm_lock overrides quick_peak/);
     assert.match(bodyText, /orgasm_lock overrides refractory=cascade/);
     assert.match(bodyText, /Traits \(2\/6\)/);
+    assert.match(bodyText, /Realistic Traits/i);
+    assert.match(bodyText, /Fantasy \/ Unrealistic Traits/i);
+    assert.ok(bodyText.toUpperCase().indexOf("REALISTIC TRAITS") < bodyText.indexOf("Touch starved"));
+    assert.ok(bodyText.toUpperCase().indexOf("FANTASY / UNREALISTIC TRAITS") < bodyText.indexOf("Pheromone aura"));
+    assert.ok(bodyText.toUpperCase().indexOf("FANTASY / UNREALISTIC TRAITS") < bodyText.lastIndexOf("Orgasm lock"));
+    await h.clickButton(h.host.lastRender.root, /Traits \(2\/6\)/); // close Traits
+    await h.clickButton(h.host.lastRender.root, /Fantasy \/ Unrealistic$/);
+    const fantasyOnlyText = collectText(h.host.lastRender.root).join("\n");
+    assert.match(fantasyOnlyText, /Stamina/);
+    assert.match(fantasyOnlyText, /Fantasy note/);
+    assert.equal(findNode(h.host.lastRender.root, n => n.kind === "checkboxInput" && n.fieldKey === "ptr_orgasm_lock"), null, "Fantasy / Unrealistic must not contain trait checkboxes");
 
     // 6. Settings speed slider sends app:update-parts
     await h.clickButton(h.host.lastRender.root, "Settings");
@@ -3450,7 +3461,7 @@ test("64. Trait conflict warning flags next to checkboxes without disabling them
     await h.boot();
     await h.openApp();
     await h.clickButton(h.host.lastRender?.root, "Body");
-    await h.clickButton(h.host.lastRender?.root, /Fantasy \/ Unrealistic/);
+    await h.clickButton(h.host.lastRender?.root, /Traits \(4\/6\)/);
     const root = h.host.lastRender?.root;
 
     const getChk = (id) => findNode(root, n => n.kind === "checkboxInput" && n.fieldKey === `ptr_${id}`);
@@ -4526,6 +4537,7 @@ test("72. Suggest profile from lorebook: second-pass Suggest further generates r
     assert.match(m2Text, /Sensitive zones: neck, ears/);
     assert.match(m2Text, /Hard limits: None/);
     assert.match(m2Text, /Extended & Fantasy Fields/i);
+    assert.match(m2Text, /Traits: Heat cycle, Quick peak, Orgasm lock/);
     assert.match(m2Text, /Body: vulva/);
     assert.match(m2Text, /Vocabulary: sensual/);
     assert.match(m2Text, /Toy response: strong/);

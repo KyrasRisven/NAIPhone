@@ -4469,11 +4469,18 @@ function avatarNode(entityId: string, size: number = 24): ExtUiNode {
   });
 }
 
+const REALISTIC_TRAIT_IDS: string[] = [
+  "touch_starved", "voice_trigger", "pain_to_pleasure", "no_pain_brake",
+  "fabric_sensitive", "remote_sensitive", "mind_fog", "edge_addict",
+  "quick_peak", "hard_to_peak", "post_peak_collapse", "visible_tell"
+];
+const FANTASY_TRAIT_IDS: string[] = [
+  "pheromone_aura", "heat_cycle", "energy_drain", "orgasm_lock",
+  "hypersensitive", "numbed", "no_pleasure"
+];
 const TRAIT_GROUPS: { title: string; ids: string[] }[] = [
-  { title: "Pleasure & Sensitivity", ids: ["no_pleasure", "numbed", "hypersensitive", "pain_to_pleasure", "no_pain_brake", "touch_starved", "fabric_sensitive", "remote_sensitive"] },
-  { title: "Arousal & Pacing", ids: ["heat_cycle", "voice_trigger", "mind_fog", "edge_addict"] },
-  { title: "Climax & Aftermath", ids: ["orgasm_lock", "quick_peak", "hard_to_peak", "energy_drain", "post_peak_collapse"] },
-  { title: "Social & Aura", ids: ["pheromone_aura", "visible_tell"] }
+  { title: "Realistic Traits", ids: REALISTIC_TRAIT_IDS },
+  { title: "Fantasy / Unrealistic Traits", ids: FANTASY_TRAIT_IDS }
 ];
 
 function buildTraitCheckboxes(
@@ -4483,7 +4490,7 @@ function buildTraitCheckboxes(
   refractory?: string
 ): ExtUiNode[] {
   const nodes: ExtUiNode[] = [
-    vui.part.text({ text: `Traits (${traits.length}/6)`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "4px 0 2px" } })
+    vui.part.text({ text: `Select up to 6 traits (${traits.length}/6 selected).`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "4px 0 2px" } })
   ];
   const byId: Record<string, { id: string; label: string; desc: string }> = {};
   for (const tr of TRAIT_DEFS) byId[tr.id] = tr;
@@ -5856,22 +5863,25 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
     ];
   }));
 
+  items.push(buildToggleSection(`profile_traits:${cid}`, `Traits (${prof.traits.length}/6)`, () => {
+    return buildTraitCheckboxes(prof.traits, `tr_${cid}`, async (trId, b) => {
+      const next = (ov.traits ? ov.traits.slice() : prof.traits.slice());
+      const idx = next.indexOf(trId);
+      if (b && idx === -1) {
+        if (next.length >= 6) { await pulseToast("Maximum 6 traits.", "warning"); await renderActiveScreen(); return; }
+        next.push(trId);
+      } else if (!b && idx !== -1) {
+        next.splice(idx, 1);
+      }
+      ov.traits = next;
+      await saveAndDraw();
+    }, prof.refractory);
+  }));
+
   items.push(buildToggleSection(`profile_fantasy:${cid}`, "Fantasy / Unrealistic", () => {
     const saveFantasy = async () => { await saveAndDraw(); await pulseToast("Fantasy note saved.", "success"); };
     return [
       buildChoiceRow(lbl("Stamina", "stamina"), VALID_STAMINA, prof.stamina, async (v) => { ov.stamina = v; await saveAndDraw(); }, FIELD_HINTS.stamina),
-      ...buildTraitCheckboxes(prof.traits, `tr_${cid}`, async (trId, b) => {
-        const next = (ov.traits ? ov.traits.slice() : prof.traits.slice());
-        const idx = next.indexOf(trId);
-        if (b && idx === -1) {
-          if (next.length >= 6) { await pulseToast("Maximum 6 traits.", "warning"); await renderActiveScreen(); return; }
-          next.push(trId);
-        } else if (!b && idx !== -1) {
-          next.splice(idx, 1);
-        }
-        ov.traits = next;
-        await saveAndDraw();
-      }, prof.refractory),
       labeledInput({
         label: "Fantasy physiology note (max 160 chars)",
         fieldKey: `fnote_${cid}`,
@@ -5963,20 +5973,23 @@ function buildPersonaScreen(state: PulseState): ExtUiNode[] {
     ]
   }));
 
+  items.push(buildToggleSection("persona_traits", `Traits (${b.traits.length}/6)`, () => {
+    return buildTraitCheckboxes(b.traits, "ptr", async (trId, val) => {
+      const idx = b.traits.indexOf(trId);
+      if (val && idx === -1) {
+        if (b.traits.length >= 6) { await pulseToast("Maximum 6 traits.", "warning"); await renderActiveScreen(); return; }
+        b.traits.push(trId);
+      } else if (!val && idx !== -1) {
+        b.traits.splice(idx, 1);
+      }
+      await saveAndDraw();
+    }, b.refractory);
+  }));
+
   items.push(buildToggleSection("persona_fantasy", "Fantasy / Unrealistic", () => {
     const saveFantasy = async () => { await saveAndDraw(); await pulseToast("Fantasy note saved.", "success"); };
     return [
       buildChoiceRow("Stamina", VALID_STAMINA, b.staminaPref, async (v) => { b.staminaPref = v; await saveAndDraw(); }, FIELD_HINTS.stamina),
-      ...buildTraitCheckboxes(b.traits, "ptr", async (trId, val) => {
-        const idx = b.traits.indexOf(trId);
-        if (val && idx === -1) {
-          if (b.traits.length >= 6) { await pulseToast("Maximum 6 traits.", "warning"); await renderActiveScreen(); return; }
-          b.traits.push(trId);
-        } else if (!val && idx !== -1) {
-          b.traits.splice(idx, 1);
-        }
-        await saveAndDraw();
-      }, b.refractory),
       labeledInput({
         label: "Fantasy note (max 160 chars)",
         fieldKey: "persona_fnote",
@@ -6455,8 +6468,9 @@ const PULSE_PROFILE_SUGGEST_DEFAULT = [
 
 const PULSE_PROFILE_SUGGEST_MORE_DEFAULT = [
   "Read the character lorebook entry and first-pass Pulse profile, then suggest the remaining non-link profile fields.",
-  "Use null for body unless clearly stated in the lorebook. Only pick traits supported by the lorebook; avoid conflicting traits; use [] for an ordinary human.",
-  "Allowed traits (0-6): orgasm_lock, no_pleasure, numbed, hypersensitive, pain_to_pleasure, heat_cycle, energy_drain, pheromone_aura, touch_starved, voice_trigger, mind_fog, quick_peak, hard_to_peak, edge_addict, post_peak_collapse, fabric_sensitive, visible_tell, remote_sensitive, no_pain_brake.",
+  "Use null for body unless clearly stated in the lorebook. Pick 0-6 traits supported by the lorebook; avoid conflicting traits.",
+  "Realistic traits (may fit grounded human characters): touch_starved, voice_trigger, pain_to_pleasure, no_pain_brake, fabric_sensitive, remote_sensitive, mind_fog, edge_addict, quick_peak, hard_to_peak, post_peak_collapse, visible_tell.",
+  "Fantasy traits (only use when supernatural/fantasy lore supports them): pheromone_aura, heat_cycle, energy_drain, orgasm_lock, hypersensitive, numbed, no_pleasure.",
   "Return ONLY compact JSON: {\"body\":\"penis|vulva|both|null\",\"vocab\":\"inherit|sensual|natural|crude\",\"toyResponse\":\"weak|normal|strong|overwhelming\",\"refractory\":\"none|short|normal|long|sensitive|cascade\",\"stamina\":\"low|normal|high|endless\",\"anatomy\":\"short factual note up to 120 chars or empty\",\"traits\":[],\"fantasyNote\":\"short physiology note up to 160 chars or empty\"}"
 ].join("\n");
 
@@ -7942,9 +7956,9 @@ async function suggestProfileFromLorebook(contactId: string): Promise<void> {
         addRow(moreRows, "Stamina", parsedMore.stamina);
         addRow(moreRows, "Anatomy note", parsedMore.anatomy);
         if (parsedMore.traits.length > 0) {
-          addRow(moreRows, "Fantasy traits", parsedMore.traits.map(id => TRAIT_LABEL_BY_ID[id] || id).join(", "));
+          addRow(moreRows, "Traits", parsedMore.traits.map(id => TRAIT_LABEL_BY_ID[id] || id).join(", "));
         } else if (parsedMore.hasTraitsArray) {
-          addRow(moreRows, "Fantasy traits", "None");
+          addRow(moreRows, "Traits", "None");
         }
         addRow(moreRows, "Fantasy note", parsedMore.fantasyNote);
         modalBody.push(sectionHeader("Extended & Fantasy Fields"));
