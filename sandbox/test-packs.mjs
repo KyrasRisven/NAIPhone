@@ -268,6 +268,8 @@ async function main() {
     const windows = [];
     const registered = new Map();
     const registeredApps = new Set();
+    const renderedApps = new Set();
+    const appEventsSent = [];
     const homePartIds = new Map();
     const providers = new Set();
     const busEvents = [];
@@ -279,6 +281,12 @@ async function main() {
         if (data?.type === "app:register" && regAppId) {
             registeredApps.add(regAppId);
             if (data?.manifest?.homePartId) homePartIds.set(regAppId, data.manifest.homePartId);
+        }
+        if (data?.type === "app:render" && data?.appId) {
+            renderedApps.add(data.appId);
+        }
+        if (data?.type === "app:event" && data?.appId) {
+            appEventsSent.push(data.appId);
         }
         if (data?.type === "naiphone:provider:register" && data?.providerId) providers.add(`${data.capability || data.kind || "?"}:${data.providerId}`);
         if (innerType === "naiphone:provider:register" && data?.payload?.providerId) providers.add(`${data.payload.capability || data.payload.kind || "?"}:${data.payload.providerId}`);
@@ -367,9 +375,10 @@ async function main() {
     assert(missingIcons.length === 0, `Missing home icons for: ${missingIcons.join(", ")}`);
     console.log(`[3] Home screen opened with all 10 external app icons (${homeWin.res.stats.nodes} nodes)`);
 
-    // 4. Open at least 2 apps from every pack and verify strict UI validation passes
-    const appsToOpen = ["mapr", "dressr", "streamr", "discard", "pulse", "tether"];
+    // 4. Open ALL 10 apps across all 3 packs and verify each actually sends app:render back!
+    const appsToOpen = ["mapr", "dressr", "needr", "planr", "streamr", "ourspace", "discard", "pulse", "vibes", "tether"];
     for (const appId of appsToOpen) {
+        renderedApps.delete(appId);
         const before = windows.length;
         const winNow = windows[windows.length - 1];
         const icon = findPartById(winNow.opts, iconPartOf(appId));
@@ -383,8 +392,8 @@ async function main() {
             assert(hIcon && hIcon.callback?.__naiCb, `Missing icon for ${appId}`);
             coreHost.invokeCb(hIcon.callback.__naiCb);
         }
-        await new Promise((r) => setTimeout(r, 350));
-        console.log(`[4] Opened ${appId} screen through Core bridge OK`);
+        await waitFor(() => renderedApps.has(appId), `${appId} did not send app:render after icon click`, 5000);
+        console.log(`[4] Opened & rendered ${appId} through Core bridge OK`);
     }
 
     // 5. Verify Hook D (Mapr) and Hook A (Dressr) providers registered

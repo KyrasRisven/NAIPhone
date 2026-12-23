@@ -60,6 +60,7 @@ const __PACK_PENDING_BUS = new Map();
 const __PACK_PENDING_READY = new Map();
 const __PACK_MSG = api.v1.messaging;
 let __PACK_HOST_ID = "";
+let __PACK_WIRE_ID = "";
 
 function __packRealScriptId() {
     try {
@@ -103,10 +104,17 @@ function __packClone(val) {
     try { return JSON.parse(JSON.stringify(val)); } catch (e) { return val; }
 }
 
-function __packDeliverTo(member, fromScriptId, data) {
+function __packDeliverTo(member, fromScriptId, data, forceTargetSelf) {
     const cbs = member.msgHandlers;
     if (!cbs || !cbs.length) return;
     const cloned = __packClone(data);
+    if (cloned && typeof cloned === "object" && cloned.targetScriptId) {
+        const selfReal = __packRealScriptId();
+        const tid = String(cloned.targetScriptId);
+        if (forceTargetSelf || (selfReal && tid === selfReal) || (__PACK_WIRE_ID && tid === __PACK_WIRE_ID)) {
+            cloned.targetScriptId = member.scriptId;
+        }
+    }
     for (let i = 0; i < cbs.length; i++) {
         try {
             const res = cbs[i]({ fromScriptId: fromScriptId, data: cloned, payload: cloned, senderScriptId: fromScriptId });
@@ -376,14 +384,21 @@ function __packHandleIncoming(arg0, arg1) {
     }
     if (!data || typeof data !== "object") return;
     const selfReal = __packRealScriptId();
-    if (selfReal && fromId === selfReal) return;
+    if ((selfReal && fromId === selfReal) || (__PACK_WIRE_ID && fromId === __PACK_WIRE_ID)) return;
     const t = String(data.type || "");
+    const isHostControl = t === "host:ready" || t === "naiphone:core:ready" || t === "app:registered"
+        || t === "app:open" || t === "app:event" || t === "app:leave" || t === "app:open-settings"
+        || t === "app:command" || t === "app:background-tick" || t === "rpc:response" || t === "rpc:progress"
+        || t === "naiphone:bus:routesAck" || t === "naiphone:provider:ack";
     if (fromId && (t === "host:ready" || t === "naiphone:core:ready" || t === "app:registered" || t === "naiphone:provider:ack")) {
         __PACK_HOST_ID = fromId;
     }
-    if (t === "app:registered" || t === "app:open" || t === "app:close" || t === "app:action" || t === "app:modalAction") {
-        const m = __PACK_BY_APP.get(String(data.appId || ""));
-        if (m) __packDeliverTo(m, fromId, data);
+    if (isHostControl && data.targetScriptId && !__PACK_BY_SCRIPT.has(String(data.targetScriptId))) {
+        __PACK_WIRE_ID = String(data.targetScriptId);
+    }
+    if (t.indexOf("app:") === 0 && data.appId) {
+        const m = __PACK_BY_APP.get(String(data.appId));
+        if (m) __packDeliverTo(m, fromId, data, true);
         return;
     }
     if (t === "rpc:response" || t === "rpc:progress") {
@@ -391,7 +406,7 @@ function __packHandleIncoming(arg0, arg1) {
         const appId = __PACK_PENDING_RPC.get(reqId);
         if (t === "rpc:response") __PACK_PENDING_RPC.delete(reqId);
         const m = appId ? __PACK_BY_APP.get(appId) : null;
-        if (m) __packDeliverTo(m, fromId, data);
+        if (m) __packDeliverTo(m, fromId, data, true);
         return;
     }
     if (t === "naiphone:bus:noRoute") {
@@ -399,11 +414,15 @@ function __packHandleIncoming(arg0, arg1) {
         const appId = __PACK_PENDING_BUS.get(reqId);
         __PACK_PENDING_BUS.delete(reqId);
         const m = appId ? __PACK_BY_APP.get(appId) : null;
-        if (m) __packDeliverTo(m, fromId, data);
+        if (m) __packDeliverTo(m, fromId, data, true);
         return;
     }
     if (t === "naiphone:bus:routesAck") {
-        for (let i = 0; i < __PACK_MEMBERS.length; i++) __packDeliverTo(__PACK_MEMBERS[i], fromId, data);
+        for (let i = 0; i < __PACK_MEMBERS.length; i++) __packDeliverTo(__PACK_MEMBERS[i], fromId, data, true);
+        return;
+    }
+    if (t === "host:ready" || t === "naiphone:core:ready" || t === "naiphone:provider:ack") {
+        for (let i = 0; i < __PACK_MEMBERS.length; i++) __packDeliverTo(__PACK_MEMBERS[i], fromId, data, true);
         return;
     }
     if (t === "naiphone:thread:replyRewrite" && data.phase === "start") {
@@ -421,7 +440,7 @@ function __packHandleIncoming(arg0, arg1) {
             };
             const timerId = api.v1.timers.setTimeout(finish, 800);
             __PACK_PENDING_READY.set(reqId, { waiting: new Set(handlers.map(function (h) { return h.appId; })), finish: finish, timerId: timerId });
-            for (let i = 0; i < handlers.length; i++) __packDeliverTo(handlers[i], fromId, data);
+            for (let i = 0; i < handlers.length; i++) __packDeliverTo(handlers[i], fromId, data, true);
             return;
         }
     }
@@ -440,7 +459,7 @@ function __packHandleIncoming(arg0, arg1) {
             };
             const timerId = api.v1.timers.setTimeout(finish, 800);
             __PACK_PENDING_READY.set(reqId, { waiting: new Set(handlers.map(function (h) { return h.appId; })), finish: finish, timerId: timerId });
-            for (let i = 0; i < handlers.length; i++) __packDeliverTo(handlers[i], fromId, data);
+            for (let i = 0; i < handlers.length; i++) __packDeliverTo(handlers[i], fromId, data, true);
             return;
         }
     }
@@ -449,13 +468,13 @@ function __packHandleIncoming(arg0, arg1) {
         const appId = __PACK_PENDING_BUS.get(reqId);
         __PACK_PENDING_BUS.delete(reqId);
         const m = appId ? __PACK_BY_APP.get(appId) : null;
-        if (m) { __packDeliverTo(m, fromId, data); return; }
+        if (m) { __packDeliverTo(m, fromId, data, true); return; }
     }
     if (t && !/^host:|^naiphone:(core|clock|narrative|thread|contacts|scene|stream|location:invalidated|outfit:invalidated)/.test(t)) {
         const svcMember = __packFindLocalService(t, String(data.targetProviderId || ""), "");
         if (svcMember) {
             const replyTo = String(data.senderScriptId || fromId || "");
-            __packDeliverTo(svcMember, replyTo, data);
+            __packDeliverTo(svcMember, replyTo, data, true);
             return;
         }
     }
