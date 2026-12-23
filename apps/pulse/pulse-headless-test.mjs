@@ -4211,6 +4211,29 @@ test("68. Trait fixes: modifier traits, pheromone_aura, hypersensitive, touch_st
       await h.openApp("launch");
       assert.equal(h.getState().personas[ME].physiology.char_nyx.focusBrake, nyxBefore.focusBrake, "undo must revert pheromone_aura focusBrake");
       assert.equal(h.getState().personas[ME].physiology.char_nyx.excitation, nyxBefore.excitation, "undo must revert pheromone_aura excitation");
+
+      // Flirt ceiling: pheromone_aura uses "flirt" tier (cap 65), so it still lowers focusBrake without pushing arousal past 65
+      const stCap = h.getState();
+      stCap.personas[ME].physiology.char_nyx.arousal = 64;
+      stCap.personas[ME].physiology.char_nyx.excitation = 64;
+      stCap.personas[ME].physiology.char_nyx.focusBrake = 30;
+      stCap.personas[ME].physiology.char_mira.focusBrake = 30;
+      const hCap = await started({
+        loreEntries: [
+          { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "## pulse:traits=pheromone_aura" },
+          { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "" }
+        ],
+        initialState: stCap,
+        initialHistoryHashes: h.getHistoryHashes()
+      });
+      try {
+        await hCap.sendHook({
+          type: "naiphone:narrative:passage", source: "story", text: "Mira winks and teases Nyx from across the room.",
+          contactIds: ["char_mira", "char_nyx"], inPerson: true, personaId: ME
+        });
+        assert.equal(hCap.getState().personas[ME].physiology.char_nyx.arousal, 65, "pheromone_aura must cap arousal at 65 on flirt-only turn");
+        assert.equal(hCap.getState().personas[ME].physiology.char_nyx.focusBrake, 20, "pheromone_aura must still lower focusBrake at flirt cap");
+      } finally { hCap.dispose(); }
     } finally { h.dispose(); }
   }
 
@@ -4424,6 +4447,123 @@ test("68. Trait fixes: modifier traits, pheromone_aura, hypersensitive, touch_st
       assert.equal(bodyOf(h, DM), "", "ended heat_cycle scene at resting floor 45 drops out of dynamic context");
     } finally { h.dispose(); }
   }
+});
+
+test("72. Suggest profile from lorebook: second-pass Suggest further generates remaining non-link fields", async () => {
+  const calls = [];
+  let pass2Response = () => ({
+    text: JSON.stringify({
+      body: "vulva",
+      vocab: "sensual",
+      toyResponse: "strong",
+      refractory: "short",
+      stamina: "high",
+      anatomy: "runs warm near peak",
+      traits: ["heat_cycle", "not_a_real_trait", "quick peak", "orgasm-lock"],
+      fantasyNote: "glows faintly when aroused"
+    })
+  });
+  const h = await started({
+    roleplayBundle: { loreContext: "Mira is a bold, teasing mage who runs warm and recovers quickly." },
+    budgetGenerateHandler: (params) => {
+      calls.push(params);
+      if (params.logSource === "Pulse profile suggest") {
+        return {
+          text: JSON.stringify({
+            dynamic: "tease",
+            pacing: "eager",
+            poise: "mid",
+            voice: "expressive",
+            sexting: "explicit",
+            afterglow: "playful",
+            drive: "high",
+            focusBrakeSens: "low",
+            riskBrakeSens: "mid",
+            riskThrill: true,
+            turnOns: ["Praise", "short phrase"],
+            erogenous: "neck, ears, Neck",
+            turnOffs: ["rushing"],
+            limits: ["none"]
+          })
+        };
+      }
+      if (params.logSource === "Pulse profile suggest more") {
+        return pass2Response();
+      }
+      return { ok: false, error: "unexpected logSource" };
+    }
+  });
+  try {
+    assert.ok(
+      h.host.registeredInstructions?.instructions?.pulse_profile_suggest_more,
+      "pulse_profile_suggest_more instruction must be registered"
+    );
+    await h.openApp("launch");
+    await h.clickButton(h.host.lastRender.root, /^Profiles$/);
+    await h.clickButton(h.host.lastRender.root, /^Open ›$/);
+    await h.clickButton(h.host.lastRender.root, /Suggest profile from lorebook/);
+
+    const m1 = h.host.modals.pulse_suggest;
+    assert.ok(m1, "pulse_suggest modal must open after first pass");
+    assert.ok(findButton(m1.content[0], /^Suggest further$/), "Suggest further button must appear after first pass");
+    assert.ok(findButton(m1.content[0], /^Save$/), "Save button must appear");
+    assert.ok(findButton(m1.content[0], /^Cancel$/), "Cancel button must appear");
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].messages[0].content, /turnOns.*erogenous.*turnOffs.*limits/i, "pass 1 prompt must instruct generating list fields");
+    assert.match(calls[0].messages[0].content, /lead\|responsive\|switch\|brat\|shy\|tease/, "pass 1 prompt must list exact enum values");
+    assert.equal(calls[0].params.max_tokens, 500, "pass 1 max_tokens must be 500");
+
+    // Click Suggest further -> Pass 2 runs and updates modal in place with conflict banner & filtered fields
+    await h.clickButton(m1.content[0], /^Suggest further$/, "pulse_suggest");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].logSource, "Pulse profile suggest more");
+    assert.match(calls[1].messages[1].content, /Mira is a bold, teasing mage/, "pass 2 must include lorebook context");
+    assert.match(calls[1].messages[1].content, /First pass profile:/, "pass 2 must include first pass JSON");
+
+    const m2 = h.host.modals.pulse_suggest;
+    const m2Text = JSON.stringify(m2.content[0]);
+    assert.match(m2Text, /Turn-ons: praise/);
+    assert.match(m2Text, /Sensitive zones: neck, ears/);
+    assert.match(m2Text, /Hard limits: None/);
+    assert.match(m2Text, /Extended & Fantasy Fields/i);
+    assert.match(m2Text, /Body: vulva/);
+    assert.match(m2Text, /Vocabulary: sensual/);
+    assert.match(m2Text, /Toy response: strong/);
+    assert.match(m2Text, /Refractory: short/);
+    assert.match(m2Text, /Stamina: high/);
+    assert.match(m2Text, /Anatomy note: runs warm near peak/);
+    assert.match(m2Text, /Fantasy note: glows faintly when aroused/);
+    assert.match(m2Text, /Conflict:/, "conflicting quick_peak + orgasm_lock should warn in modal");
+    assert.equal(findButton(m2.content[0], /^Suggest further$/), null, "Suggest further hides after pass 2 succeeds");
+
+    // Save persists Pass 1 and sanitized Pass 2 fields
+    await h.clickButton(m2.content[0], /^Save$/, "pulse_suggest");
+    const ov = h.getState().profiles.char_mira.overrides;
+    assert.equal(ov.dynamic, "tease");
+    assert.equal(ov.pacing, "eager");
+    assert.equal(ov.riskThrill, true);
+    assert.deepEqual(ov.turnOns, ["praise"]);
+    assert.deepEqual(ov.erogenous, ["neck", "ears"]);
+    assert.deepEqual(ov.turnOffs, ["rushing"]);
+    assert.deepEqual(ov.limits, []);
+    assert.equal(ov.body, "vulva");
+    assert.equal(ov.vocab, "sensual");
+    assert.equal(ov.toyResponse, "strong");
+    assert.equal(ov.refractory, "short");
+    assert.equal(ov.stamina, "high");
+    assert.equal(ov.anatomy, "runs warm near peak");
+    assert.deepEqual(ov.traits, ["heat_cycle", "quick_peak", "orgasm_lock"]);
+    assert.equal(ov.fantasyNote, "glows faintly when aroused");
+
+    // Failure case: unparseable Pass 2 warns, keeps Suggest further for retry, and Save still writes Pass 1
+    pass2Response = () => ({ text: "not valid json at all" });
+    await h.clickButton(h.host.lastRender.root, /Suggest profile from lorebook/);
+    const mFail1 = h.host.modals.pulse_suggest;
+    await h.clickButton(mFail1.content[0], /^Suggest further$/, "pulse_suggest");
+    assert.ok(h.host.toasts.some(t => /Could not parse extended suggestion JSON/.test(t.text)), "parse failure toast must fire");
+    const mFail2 = h.host.modals.pulse_suggest;
+    assert.ok(findButton(mFail2.content[0], /^Suggest further$/), "Suggest further remains available after failed pass 2");
+  } finally { h.dispose(); }
 });
 
 // ============================================================================

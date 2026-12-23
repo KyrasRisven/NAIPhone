@@ -3492,7 +3492,7 @@ function readPassage(state: PulseState, p: PulsePassage, sc: PulseScene, nowTs: 
     if (auraSources.length > 0) {
       for (const eid of readIds) {
         if (!auraSources.some(src => src !== eid)) continue;
-        const auraRes = applyExcitationDelta(state, personaId, eid, 10, 0, -10, 0, sc, nowTs, read.base, read.analyze, p.hash, p.msgIds, "touch");
+        const auraRes = applyExcitationDelta(state, personaId, eid, 10, 0, -10, 0, sc, nowTs, read.base, read.analyze, p.hash, p.msgIds, "flirt");
         if (read.analyze && auraRes.climaxDeferred && read.pendingClimaxIds.indexOf(eid) === -1) {
           read.pendingClimaxIds.push(eid);
         }
@@ -6448,7 +6448,16 @@ const PULSE_ANALYZE_DEFAULT = [
 
 const PULSE_PROFILE_SUGGEST_DEFAULT = [
   "Read the character lorebook entry and suggest grounded Pulse profile defaults.",
-  "Return ONLY compact JSON: {\"dynamic\":\"...\",\"pacing\":\"...\",\"poise\":\"...\",\"voice\":\"...\",\"sexting\":\"...\",\"afterglow\":\"...\",\"drive\":\"...\",\"focusBrakeSens\":\"...\",\"riskBrakeSens\":\"...\",\"riskThrill\":false,\"turnOns\":[],\"erogenous\":[],\"turnOffs\":[],\"limits\":[]}"
+  "Infer fitting short phrases from the character's personality and background for turnOns (2-4 items), erogenous (2-4 sensitive body zones), turnOffs (1-3 items), and limits (0-3 hard limits, or [] if none fit).",
+  "Use these exact values for choices: dynamic (lead|responsive|switch|brat|shy|tease), pacing (glacier|slow_burn|steady|eager|instant), poise (low|mid|high), voice (quiet|expressive|talkative|blunt), sexting (teasing|explicit|flustered|visual|reluctant), afterglow (cuddly|playful|quiet|embarrassed|hungry), drive (none|low|mid|high|extreme), focusBrakeSens (immune|low|mid|high), riskBrakeSens (immune|low|mid|high).",
+  "Return ONLY compact JSON: {\"dynamic\":\"...\",\"pacing\":\"...\",\"poise\":\"...\",\"voice\":\"...\",\"sexting\":\"...\",\"afterglow\":\"...\",\"drive\":\"...\",\"focusBrakeSens\":\"...\",\"riskBrakeSens\":\"...\",\"riskThrill\":false,\"turnOns\":[\"short phrase\"],\"erogenous\":[\"body zone\"],\"turnOffs\":[\"short phrase\"],\"limits\":[\"hard limit\"]}"
+].join("\n");
+
+const PULSE_PROFILE_SUGGEST_MORE_DEFAULT = [
+  "Read the character lorebook entry and first-pass Pulse profile, then suggest the remaining non-link profile fields.",
+  "Use null for body unless clearly stated in the lorebook. Only pick traits supported by the lorebook; avoid conflicting traits; use [] for an ordinary human.",
+  "Allowed traits (0-6): orgasm_lock, no_pleasure, numbed, hypersensitive, pain_to_pleasure, heat_cycle, energy_drain, pheromone_aura, touch_starved, voice_trigger, mind_fog, quick_peak, hard_to_peak, edge_addict, post_peak_collapse, fabric_sensitive, visible_tell, remote_sensitive, no_pain_brake.",
+  "Return ONLY compact JSON: {\"body\":\"penis|vulva|both|null\",\"vocab\":\"inherit|sensual|natural|crude\",\"toyResponse\":\"weak|normal|strong|overwhelming\",\"refractory\":\"none|short|normal|long|sensitive|cascade\",\"stamina\":\"low|normal|high|endless\",\"anatomy\":\"short factual note up to 120 chars or empty\",\"traits\":[],\"fantasyNote\":\"short physiology note up to 160 chars or empty\"}"
 ].join("\n");
 
 // Integration runtime caches (memory-only, refreshed from hooks/RPCs).
@@ -7801,6 +7810,64 @@ async function runTier2Analyze(
   }
 }
 
+type PulseExtendedSuggestion = {
+  body?: "penis" | "vulva" | "both";
+  vocab?: string;
+  toyResponse?: string;
+  refractory?: string;
+  stamina?: string;
+  anatomy: string;
+  traits: string[];
+  hasTraitsArray: boolean;
+  fantasyNote: string;
+  hasAny: boolean;
+};
+
+function sanitizeExtendedProfileSuggestion(raw: any): PulseExtendedSuggestion {
+  const cleanNote = (v: any, maxLen: number): string => {
+    if (typeof v !== "string") return "";
+    const s = v.trim().slice(0, maxLen);
+    const low = s.toLowerCase();
+    if (!s || low === "none" || low === "n/a" || low === "-") return "";
+    return s;
+  };
+  const body = raw?.body !== null && raw?.body !== undefined
+    ? (pickOne(raw.body, VALID_BODY) as ("penis" | "vulva" | "both") | undefined)
+    : undefined;
+  const vocab = pickOne(raw?.vocab, VALID_VOCAB);
+  const toyResponse = pickOne(raw?.toyResponse, VALID_TOY_RESPONSE);
+  const refractory = pickOne(raw?.refractory, VALID_REFRACTORY);
+  const stamina = pickOne(raw?.stamina, VALID_STAMINA);
+  const anatomy = cleanNote(raw?.anatomy, 120);
+  const fantasyNote = cleanNote(raw?.fantasyNote, 160);
+  const hasTraitsArray = Array.isArray(raw?.traits);
+  const traits: string[] = [];
+  if (hasTraitsArray) {
+    for (const item of raw.traits) {
+      const id = String(item || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+      if (VALID_TRAIT_IDS.indexOf(id) !== -1 && traits.indexOf(id) === -1) {
+        traits.push(id);
+        if (traits.length >= 6) break;
+      }
+    }
+  }
+  const hasAny = !!(body || vocab || toyResponse || refractory || stamina || anatomy || fantasyNote || hasTraitsArray);
+  return { body, vocab, toyResponse, refractory, stamina, anatomy, traits, hasTraitsArray, fantasyNote, hasAny };
+}
+
+function sanitizeSuggestList(raw: any, cap: number): string[] {
+  const source = Array.isArray(raw) ? raw : (typeof raw === "string" ? raw.split(",") : []);
+  const ignored = ["none", "n/a", "-", "short phrase", "body zone", "hard limit"];
+  const out: string[] = [];
+  for (const item of source) {
+    const clean = String(item || "").trim().toLowerCase();
+    if (!clean || ignored.indexOf(clean) !== -1) continue;
+    if (out.indexOf(clean) === -1) out.push(clean);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
 async function suggestProfileFromLorebook(contactId: string): Promise<void> {
   if (_suggestBusyContactId) return;
   _suggestBusyContactId = contactId;
@@ -7808,97 +7875,202 @@ async function suggestProfileFromLorebook(contactId: string): Promise<void> {
   await pulseToast("Reading lorebook profile...", "info");
   try {
     const bundle = await extClient.rpc<any>("getRoleplayContextBundle", { participantIds: [contactId], speakerId: contactId, appId: APP_ID, includeLocations: false, includeEnvironment: false, includeRelationships: false, includeBloomr: false, includePersonaPrompt: false }, 10000);
+    const loreText = String(bundle?.loreContext || getContactName(contactId)).slice(0, 2000);
     const prompt = await extClient.rpc<any>("getLlmInstruction", { key: "pulse_profile_suggest" }, 6000);
     const res = await extClient.rpc<any>("budgetGenerate", {
       messages: [
         { role: "system", content: String(prompt?.text || PULSE_PROFILE_SUGGEST_DEFAULT) },
-        { role: "user", content: String(bundle?.loreContext || getContactName(contactId)).slice(0, 2000) }
+        { role: "user", content: loreText }
       ],
-      params: { temperature: 0.3, max_tokens: 400 },
+      params: { temperature: 0.3, max_tokens: 500 },
       waitForIdle: true,
       logSource: "Pulse profile suggest"
     }, 30000);
     const parsed = extractJsonObject(String(res?.cleanedText || res?.text || ""));
     if (!parsed) { await pulseToast("Could not parse suggestion JSON.", "warning"); return; }
-    const draftText = JSON.stringify(parsed, null, 2);
+
+    const pass1TurnOns = parsed.turnOns !== undefined ? sanitizeSuggestList(parsed.turnOns, 6) : undefined;
+    const pass1Erogenous = parsed.erogenous !== undefined ? sanitizeSuggestList(parsed.erogenous, 5) : undefined;
+    const pass1TurnOffs = parsed.turnOffs !== undefined ? sanitizeSuggestList(parsed.turnOffs, 6) : undefined;
+    const pass1Limits = parsed.limits !== undefined ? sanitizeSuggestList(parsed.limits, 6) : undefined;
+
     const summaryRows: ExtUiNode[] = [];
-    const addRow = (label: string, val: any) => {
+    const addRow = (target: ExtUiNode[], label: string, val: any) => {
       if (val === undefined || val === null) return;
       const text = Array.isArray(val) ? val.filter(Boolean).join(", ") : (typeof val === "boolean" ? (val ? "Yes" : "No") : String(val).trim());
       if (!text) return;
-      summaryRows.push(vui.part.text({ text: `${label}: ${text}`, style: { fontSize: "0.78em", color: PUI.text, margin: "0" } }));
+      target.push(vui.part.text({ text: `${label}: ${text}`, style: { fontSize: "0.78em", color: PUI.text, margin: "0" } }));
     };
-    addRow("Dynamic", parsed.dynamic);
-    addRow("Pacing", parsed.pacing);
-    addRow("Poise", parsed.poise);
-    addRow("Voice", parsed.voice);
-    addRow("Sexting style", parsed.sexting);
-    addRow("Afterglow", parsed.afterglow);
-    addRow("Drive", parsed.drive);
-    addRow("Focus brake", parsed.focusBrakeSens);
-    addRow("Risk brake", parsed.riskBrakeSens);
-    if (typeof parsed.riskThrill === "boolean") addRow("Risk thrill", parsed.riskThrill);
-    addRow("Turn-ons", parsed.turnOns);
-    addRow("Sensitive zones", parsed.erogenous);
-    addRow("Turn-offs", parsed.turnOffs);
-    addRow("Hard limits", parsed.limits);
-    await extClient.openModal({
-      modalId: "pulse_suggest",
-      title: `Suggest: ${getContactName(contactId)}`,
-      size: "medium",
-      replaceExisting: true,
-      content: [
+    addRow(summaryRows, "Dynamic", parsed.dynamic);
+    addRow(summaryRows, "Pacing", parsed.pacing);
+    addRow(summaryRows, "Poise", parsed.poise);
+    addRow(summaryRows, "Voice", parsed.voice);
+    addRow(summaryRows, "Sexting style", parsed.sexting);
+    addRow(summaryRows, "Afterglow", parsed.afterglow);
+    addRow(summaryRows, "Drive", parsed.drive);
+    addRow(summaryRows, "Focus brake", parsed.focusBrakeSens);
+    addRow(summaryRows, "Risk brake", parsed.riskBrakeSens);
+    if (typeof parsed.riskThrill === "boolean") addRow(summaryRows, "Risk thrill", parsed.riskThrill);
+    if (pass1TurnOns && pass1TurnOns.length > 0) addRow(summaryRows, "Turn-ons", pass1TurnOns);
+    if (pass1Erogenous && pass1Erogenous.length > 0) addRow(summaryRows, "Sensitive zones", pass1Erogenous);
+    if (pass1TurnOffs && pass1TurnOffs.length > 0) addRow(summaryRows, "Turn-offs", pass1TurnOffs);
+    if (pass1Limits !== undefined) addRow(summaryRows, "Hard limits", pass1Limits.length > 0 ? pass1Limits : "None");
+
+    let parsedMore: PulseExtendedSuggestion | null = null;
+    let rawMore: any = null;
+    let moreBusy = false;
+    let modalClosed = false;
+    const modalTitle = `Suggest: ${getContactName(contactId)}`;
+
+    const renderSuggestModal = async (isUpdate: boolean): Promise<void> => {
+      const modalBody: ExtUiNode[] = [
+        vui.part.text({ text: "Review suggested profile defaults before saving:", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0 0 4px" } }),
+        vui.part.column({
+          style: cardStyle(),
+          content: summaryRows.length ? summaryRows : [vui.part.text({ text: "No recognized fields found.", style: { fontSize: "0.76em", color: PUI.textFaint, margin: "0" } })]
+        })
+      ];
+
+      if (parsedMore) {
+        const moreConflicts = detectProfileConflicts({ traits: parsedMore.traits || [], refractory: parsedMore.refractory });
+        for (const w of moreConflicts) modalBody.push(buildBanner(`Conflict: ${w}`, PUI.amber));
+        const moreRows: ExtUiNode[] = [];
+        addRow(moreRows, "Body", parsedMore.body);
+        addRow(moreRows, "Vocabulary", parsedMore.vocab);
+        addRow(moreRows, "Toy response", parsedMore.toyResponse);
+        addRow(moreRows, "Refractory", parsedMore.refractory);
+        addRow(moreRows, "Stamina", parsedMore.stamina);
+        addRow(moreRows, "Anatomy note", parsedMore.anatomy);
+        if (parsedMore.traits.length > 0) {
+          addRow(moreRows, "Fantasy traits", parsedMore.traits.map(id => TRAIT_LABEL_BY_ID[id] || id).join(", "));
+        } else if (parsedMore.hasTraitsArray) {
+          addRow(moreRows, "Fantasy traits", "None");
+        }
+        addRow(moreRows, "Fantasy note", parsedMore.fantasyNote);
+        modalBody.push(sectionHeader("Extended & Fantasy Fields"));
+        modalBody.push(vui.part.column({
+          style: cardStyle(),
+          content: moreRows.length ? moreRows : [vui.part.text({ text: "No extra fields suggested.", style: { fontSize: "0.76em", color: PUI.textFaint, margin: "0" } })]
+        }));
+      }
+
+      const draftText = JSON.stringify(rawMore ? { ...parsed, ...rawMore } : parsed, null, 2);
+      modalBody.push(vui.part.collapsibleSection({
+        title: "Raw JSON",
+        initialCollapsed: true,
+        content: [vui.part.text({ text: draftText, style: { fontFamily: PUI.mono, fontSize: "0.7em", whiteSpace: "pre-wrap", margin: "0", color: PUI.textDim } })]
+      }));
+
+      const buttons: ExtUiNode[] = [
+        vui.part.button({
+          text: "Cancel",
+          closeModalId: "pulse_suggest",
+          style: chipStyle(false),
+          callback: async () => { modalClosed = true; }
+        })
+      ];
+
+      if (!parsedMore) {
+        buttons.push(vui.part.button({
+          text: moreBusy ? "Suggesting more..." : "Suggest further",
+          disabled: moreBusy,
+          style: chipStyle(true, PUI.blue, moreBusy),
+          callback: async () => {
+            if (moreBusy || modalClosed || parsedMore) return;
+            moreBusy = true;
+            await renderSuggestModal(true);
+            await pulseToast("Suggesting remaining fields...", "info");
+            try {
+              const morePrompt = await extClient.rpc<any>("getLlmInstruction", { key: "pulse_profile_suggest_more" }, 6000);
+              const moreRes = await extClient.rpc<any>("budgetGenerate", {
+                messages: [
+                  { role: "system", content: String(morePrompt?.text || PULSE_PROFILE_SUGGEST_MORE_DEFAULT) },
+                  { role: "user", content: `${loreText}\n\nFirst pass profile:\n${JSON.stringify(parsed)}` }
+                ],
+                params: { temperature: 0.3, max_tokens: 450 },
+                waitForIdle: true,
+                logSource: "Pulse profile suggest more"
+              }, 30000);
+              const moreJson = extractJsonObject(String(moreRes?.cleanedText || moreRes?.text || ""));
+              if (!moreJson) {
+                await pulseToast("Could not parse extended suggestion JSON.", "warning");
+              } else {
+                rawMore = moreJson;
+                parsedMore = sanitizeExtendedProfileSuggestion(moreJson);
+              }
+            } catch {
+              await pulseToast("Extended profile suggestion failed.", "error");
+            } finally {
+              moreBusy = false;
+              if (!modalClosed) await renderSuggestModal(true);
+            }
+          }
+        }));
+      }
+
+      buttons.push(vui.part.button({
+        text: "Save",
+        closeModalId: "pulse_suggest",
+        disabled: moreBusy,
+        style: chipStyle(true, PUI.green, moreBusy),
+        callback: async () => {
+          modalClosed = true;
+          const state = await loadState();
+          if (!state.profiles[contactId]) state.profiles[contactId] = { overrides: {} };
+          const ov = state.profiles[contactId].overrides;
+          if (parsed.dynamic) ov.dynamic = pickOne(parsed.dynamic, VALID_DYNAMIC, ov.dynamic);
+          if (parsed.pacing) ov.pacing = pickOne(parsed.pacing, VALID_PACING, ov.pacing);
+          if (parsed.poise) ov.poise = pickOne(parsed.poise, VALID_POISE, ov.poise);
+          if (parsed.voice) ov.voice = pickOne(parsed.voice, VALID_VOICE, ov.voice);
+          if (parsed.sexting) ov.sexting = pickOne(parsed.sexting, VALID_SEXTING, ov.sexting);
+          if (parsed.afterglow) ov.afterglow = pickOne(parsed.afterglow, VALID_AFTERGLOW, ov.afterglow);
+          if (parsed.drive) ov.drive = pickOne(parsed.drive, VALID_DRIVE, ov.drive);
+          if (parsed.focusBrakeSens) ov.focusBrakeSens = pickOne(parsed.focusBrakeSens, VALID_FOCUS, ov.focusBrakeSens);
+          if (parsed.riskBrakeSens) ov.riskBrakeSens = pickOne(parsed.riskBrakeSens, VALID_RISK, ov.riskBrakeSens);
+          if (typeof parsed.riskThrill === "boolean") ov.riskThrill = parsed.riskThrill;
+          if (pass1TurnOns !== undefined) ov.turnOns = pass1TurnOns;
+          if (pass1Erogenous !== undefined) ov.erogenous = pass1Erogenous;
+          if (pass1TurnOffs !== undefined) ov.turnOffs = pass1TurnOffs;
+          if (pass1Limits !== undefined) ov.limits = pass1Limits;
+          if (parsedMore) {
+            if (parsedMore.body) ov.body = parsedMore.body;
+            if (parsedMore.vocab) ov.vocab = parsedMore.vocab;
+            if (parsedMore.toyResponse) ov.toyResponse = parsedMore.toyResponse;
+            if (parsedMore.refractory) ov.refractory = parsedMore.refractory;
+            if (parsedMore.stamina) ov.stamina = parsedMore.stamina;
+            if (parsedMore.anatomy) ov.anatomy = parsedMore.anatomy;
+            if (parsedMore.traits.length > 0) ov.traits = parsedMore.traits.slice(0, 6);
+            if (parsedMore.fantasyNote) ov.fantasyNote = parsedMore.fantasyNote;
+          }
+          await saveState(state);
+          await pushAllContexts(state);
+          await renderActiveScreen();
+          await pulseToast("Suggested profile saved.", "success");
+        }
+      }));
+
+      modalBody.push(vui.part.row({
+        style: { justifyContent: "flex-end", gap: "6px", flexWrap: "wrap", marginTop: "8px" },
+        content: buttons
+      }));
+
+      const content: ExtUiNode[] = [
         vui.part.column({
           style: { background: PUI.bg, color: PUI.text, fontFamily: PUI.font, padding: "8px", borderRadius: "10px", gap: "6px" },
-          content: [
-            vui.part.text({ text: "Review suggested profile defaults before saving:", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0 0 4px" } }),
-            vui.part.column({
-              style: cardStyle(),
-              content: summaryRows.length ? summaryRows : [vui.part.text({ text: "No recognized fields found.", style: { fontSize: "0.76em", color: PUI.textFaint, margin: "0" } })]
-            }),
-            vui.part.collapsibleSection({
-              title: "Raw JSON",
-              initialCollapsed: true,
-              content: [vui.part.text({ text: draftText, style: { fontFamily: PUI.mono, fontSize: "0.7em", whiteSpace: "pre-wrap", margin: "0", color: PUI.textDim } })]
-            }),
-            vui.part.row({
-              style: { justifyContent: "flex-end", gap: "6px", marginTop: "8px" },
-              content: [
-                vui.part.button({ text: "Cancel", closeModalId: "pulse_suggest", style: chipStyle(false), callback: async () => {} }),
-                vui.part.button({
-                  text: "Save",
-                  closeModalId: "pulse_suggest",
-                  style: chipStyle(true, PUI.green),
-                  callback: async () => {
-                    const state = await loadState();
-                    if (!state.profiles[contactId]) state.profiles[contactId] = { overrides: {} };
-                    const ov = state.profiles[contactId].overrides;
-                    if (parsed.dynamic) ov.dynamic = pickOne(parsed.dynamic, VALID_DYNAMIC, ov.dynamic);
-                    if (parsed.pacing) ov.pacing = pickOne(parsed.pacing, VALID_PACING, ov.pacing);
-                    if (parsed.poise) ov.poise = pickOne(parsed.poise, VALID_POISE, ov.poise);
-                    if (parsed.voice) ov.voice = pickOne(parsed.voice, VALID_VOICE, ov.voice);
-                    if (parsed.sexting) ov.sexting = pickOne(parsed.sexting, VALID_SEXTING, ov.sexting);
-                    if (parsed.afterglow) ov.afterglow = pickOne(parsed.afterglow, VALID_AFTERGLOW, ov.afterglow);
-                    if (parsed.drive) ov.drive = pickOne(parsed.drive, VALID_DRIVE, ov.drive);
-                    if (parsed.focusBrakeSens) ov.focusBrakeSens = pickOne(parsed.focusBrakeSens, VALID_FOCUS, ov.focusBrakeSens);
-                    if (parsed.riskBrakeSens) ov.riskBrakeSens = pickOne(parsed.riskBrakeSens, VALID_RISK, ov.riskBrakeSens);
-                    if (typeof parsed.riskThrill === "boolean") ov.riskThrill = parsed.riskThrill;
-                    if (Array.isArray(parsed.turnOns)) ov.turnOns = parsed.turnOns.slice(0, 6).map(String);
-                    if (Array.isArray(parsed.erogenous)) ov.erogenous = parsed.erogenous.slice(0, 5).map(String);
-                    if (Array.isArray(parsed.turnOffs)) ov.turnOffs = parsed.turnOffs.slice(0, 6).map(String);
-                    if (Array.isArray(parsed.limits)) ov.limits = parsed.limits.slice(0, 6).map(String);
-                    await saveState(state);
-                    await pushAllContexts(state);
-                    await renderActiveScreen();
-                    await pulseToast("Suggested profile saved.", "success");
-                  }
-                })
-              ]
-            })
-          ]
+          content: modalBody
         })
-      ]
-    });
+      ];
+      _renderedInAction = true;
+      _lastModalNodes = content;
+      refreshPinnedIds();
+      if (isUpdate) {
+        await extClient.updateModal({ modalId: "pulse_suggest", title: modalTitle, content });
+      } else {
+        await extClient.openModal({ modalId: "pulse_suggest", title: modalTitle, size: "medium", replaceExisting: true, content });
+      }
+    };
+
+    await renderSuggestModal(false);
   } catch {
     await pulseToast("Profile suggestion failed.", "error");
   } finally {
@@ -8759,6 +8931,7 @@ extClient.onHostConnected(async () => {
       instructions: {
         pulse_analyze: { description: "Pulse Tier 2 scene analyzer JSON", filter: ["pulse"], user: "", default: PULSE_ANALYZE_DEFAULT },
         pulse_profile_suggest: { description: "Pulse lorebook profile suggestion JSON", filter: ["pulse"], user: "", default: PULSE_PROFILE_SUGGEST_DEFAULT },
+        pulse_profile_suggest_more: { description: "Pulse lorebook extended profile suggestion JSON", filter: ["pulse"], user: "", default: PULSE_PROFILE_SUGGEST_MORE_DEFAULT },
         pulse_checkin: { description: "Pulse background lingering-tension check-in text", filter: ["pulse"], user: "", default: PULSE_CHECKIN_DEFAULT }
       }
     }, 8000);
