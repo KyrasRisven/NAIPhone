@@ -3532,9 +3532,10 @@ async function applyLivePassage(state: PulseState, p: PulsePassage, sc: PulseSce
   const read = readPassage(state, p, sc, nowTs, true);
   let result = read.tier1;
   let analyzed = false;
-  if (read.analyze && (read.anyHeated || read.tier1.length)) {
+  const tier2AutoClimaxIds: string[] = [];
+  if (read.analyze && (state.settings.analyzer === "always" || read.anyHeated || read.tier1.length)) {
     const tier2: PulseDeltaItem[] = [];
-    analyzed = (await runTier2Analyze(state, p.personaId, p.sceneKey, p.text, read.readIds, nowTs, read.tier1, tier2, read.onScreen, p.hash, p.msgIds)) === "applied";
+    analyzed = (await runTier2Analyze(state, p.personaId, p.sceneKey, p.text, read.readIds, nowTs, read.tier1, tier2, read.onScreen, p.hash, p.msgIds, tier2AutoClimaxIds)) === "applied";
     if (analyzed) result = tier2;
   }
   if (!analyzed) {
@@ -3548,6 +3549,15 @@ async function applyLivePassage(state: PulseState, p: PulsePassage, sc: PulseSce
           reason: "auto"
         });
       }
+    }
+  } else if (!_quietReplay && tier2AutoClimaxIds.length) {
+    for (const eid of tier2AutoClimaxIds) {
+      await announceClimaxToActiveSurface(state, p.personaId, eid, {
+        scene: read.sc,
+        sceneKey: p.sceneKey,
+        contactId: p.sceneKey === "story" ? "" : (read.sc.contactId || p.sceneKey),
+        reason: "auto"
+      });
     }
   }
   return { read, deltas: finishPassage(state, p, read, result, nowTs) };
@@ -6454,9 +6464,10 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
 // ============================================================================
 
 const PULSE_ANALYZE_DEFAULT = [
-  "Analyze this passage for intimate scene state.",
+  "Analyze this passage and report WHO did WHAT to WHOM plus each character's reaction and scene state.",
+  "Do NOT invent numeric arousal or meter deltas — the script calculates all meter changes from your action report.",
   "Return ONLY compact JSON matching:",
-  "{\"stage\":\"tension|foreplay|escalation|peak|afterglow|banter|flirting|suggestive|explicit_tease|mutual_play|wind_down\",\"characters\":[{\"characterId\":\"...\",\"excitationDelta\":-25..25,\"focusBrakeDelta\":-30..30,\"riskBrakeDelta\":-30..30,\"staminaDelta\":-25..10,\"brakeReasons\":[],\"position\":\"\",\"displacedAdd\":[],\"displacedClear\":[],\"bodyCues\":[],\"marksAdd\":[],\"selfTouch\":\"none|hidden|open\",\"climax\":false,\"learnedCandidate\":\"\"}]}"
+  "{\"stage\":\"tension|foreplay|escalation|peak|afterglow|banter|flirting|suggestive|explicit_tease|mutual_play|wind_down\",\"actions\":[{\"actor\":\"characterId\",\"target\":\"characterId\",\"kind\":\"flirt|tease|reveal|touch|kiss|foreplay|rough|manual|oral|penetration|grinding|self_touch|edging|reassure|pull_back|refusal|wind_down|climax\",\"zone\":\"\",\"intensity\":\"light|moderate|intense\",\"invited\":true,\"physical\":true}],\"characters\":[{\"characterId\":\"...\",\"reaction\":\"neutral|receptive|eager|flustered|hesitant|distracted|uncomfortable|rejecting|exhausted\",\"focusEvent\":\"none|distracted|reassured\",\"riskEvent\":\"none|interruption_risk|privacy_gained\",\"brakeReasons\":[],\"position\":\"\",\"displacedAdd\":[],\"displacedClear\":[],\"bodyCues\":[],\"marksAdd\":[],\"selfTouch\":\"none|hidden|open\",\"climax\":false,\"learnedCandidate\":\"\"}]}"
 ].join("\n");
 
 const PULSE_PROFILE_SUGGEST_DEFAULT = [
@@ -7702,6 +7713,310 @@ const PULSE_STAGES = {
   scene: ["tension", "foreplay", "escalation", "peak", "afterglow"]
 };
 
+type Tier2ActionSpec = {
+  baseExc: number;
+  baseSens: number;
+  targetStim: PulseStimLevel;
+  actorRole: "mutual" | "giver" | "self" | "none";
+  actorExcRatio: number;
+  actorStim: PulseStimLevel;
+  staminaActor: number;
+  staminaTarget: number;
+};
+
+type Tier2Action = {
+  actor: string;
+  target: string;
+  kind: string;
+  zone: string;
+  intensity: "light" | "moderate" | "intense";
+  invited: boolean;
+  physical: boolean;
+};
+
+const TIER2_GENITAL_ZONE_RE = /\b(groin|genital|clit|cock|dick|pussy|vulva|penis|shaft|cunt|balls|testicle)\b/i;
+
+const STIM_RANK: Record<PulseStimLevel, number> = { flirt: 1, touch: 2, direct: 3 };
+
+function maxStimLevel(a: PulseStimLevel, b: PulseStimLevel): PulseStimLevel {
+  return STIM_RANK[b] > STIM_RANK[a] ? b : a;
+}
+
+const TIER2_ACTION_SPECS: Record<string, Tier2ActionSpec> = {
+  flirt:       { baseExc: 6,  baseSens: 0, targetStim: "flirt",  actorRole: "mutual", actorExcRatio: 0.7,  actorStim: "flirt",  staminaActor: 0,  staminaTarget: 0 },
+  tease:       { baseExc: 7,  baseSens: 1, targetStim: "flirt",  actorRole: "mutual", actorExcRatio: 0.6,  actorStim: "flirt",  staminaActor: 0,  staminaTarget: 0 },
+  reveal:      { baseExc: 8,  baseSens: 2, targetStim: "flirt",  actorRole: "mutual", actorExcRatio: 0.4,  actorStim: "flirt",  staminaActor: 0,  staminaTarget: 0 },
+  touch:       { baseExc: 9,  baseSens: 3, targetStim: "touch",  actorRole: "giver",  actorExcRatio: 0.5,  actorStim: "touch",  staminaActor: -1, staminaTarget: 0 },
+  kiss:        { baseExc: 10, baseSens: 3, targetStim: "touch",  actorRole: "mutual", actorExcRatio: 1.0,  actorStim: "touch",  staminaActor: -1, staminaTarget: -1 },
+  foreplay:    { baseExc: 12, baseSens: 4, targetStim: "touch",  actorRole: "giver",  actorExcRatio: 0.55, actorStim: "touch",  staminaActor: -2, staminaTarget: -1 },
+  rough:       { baseExc: 0,  baseSens: 3, targetStim: "touch",  actorRole: "giver",  actorExcRatio: 0.5,  actorStim: "touch",  staminaActor: -3, staminaTarget: -2 },
+  edging:      { baseExc: 10, baseSens: 6, targetStim: "direct", actorRole: "giver",  actorExcRatio: 0.45, actorStim: "touch",  staminaActor: -2, staminaTarget: -3 },
+  manual:      { baseExc: 15, baseSens: 5, targetStim: "direct", actorRole: "giver",  actorExcRatio: 0.45, actorStim: "touch",  staminaActor: -3, staminaTarget: -3 },
+  oral:        { baseExc: 18, baseSens: 6, targetStim: "direct", actorRole: "giver",  actorExcRatio: 0.5,  actorStim: "touch",  staminaActor: -4, staminaTarget: -4 },
+  grinding:    { baseExc: 15, baseSens: 5, targetStim: "direct", actorRole: "mutual", actorExcRatio: 1.0,  actorStim: "direct", staminaActor: -4, staminaTarget: -4 },
+  penetration: { baseExc: 20, baseSens: 6, targetStim: "direct", actorRole: "mutual", actorExcRatio: 1.0,  actorStim: "direct", staminaActor: -6, staminaTarget: -5 },
+  self_touch:  { baseExc: 12, baseSens: 4, targetStim: "direct", actorRole: "self",   actorExcRatio: 0,    actorStim: "direct", staminaActor: -2, staminaTarget: 0 },
+  reassure:    { baseExc: 0,  baseSens: 0, targetStim: "flirt",  actorRole: "none",   actorExcRatio: 0,    actorStim: "flirt",  staminaActor: 0,  staminaTarget: 0 },
+  pull_back:   { baseExc: -8, baseSens: 0, targetStim: "flirt",  actorRole: "none",   actorExcRatio: 0,    actorStim: "flirt",  staminaActor: 0,  staminaTarget: 0 },
+  refusal:     { baseExc: -15, baseSens: 0, targetStim: "flirt", actorRole: "none",   actorExcRatio: 0,    actorStim: "flirt",  staminaActor: 0,  staminaTarget: 0 },
+  wind_down:   { baseExc: -15, baseSens: 0, targetStim: "flirt", actorRole: "none",   actorExcRatio: 0,    actorStim: "flirt",  staminaActor: 0,  staminaTarget: 0 },
+  climax:      { baseExc: 0,  baseSens: 0, targetStim: "direct", actorRole: "none",   actorExcRatio: 0,    actorStim: "direct", staminaActor: 0,  staminaTarget: 0 }
+};
+
+function resolveTier2CharId(raw: any, targetIds: string[]): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (targetIds.indexOf(s) !== -1) return s;
+  const low = s.toLowerCase();
+  for (const id of targetIds) {
+    if (getContactName(id).toLowerCase() === low) return id;
+  }
+  return "";
+}
+
+function computeTier2CharacterDeltas(
+  cid: string,
+  actions: Tier2Action[],
+  charRow: any,
+  prof: ReturnType<typeof getEffectiveProfile>,
+  traits: string[],
+  extraTriggers: string[],
+  mode: "sexting" | "call" | "in_person" | "story"
+): {
+  rawExc: number;
+  rawSens: number;
+  focusDelta: number;
+  riskDelta: number;
+  staminaDelta: number;
+  compDelta: number;
+  stimLevel: PulseStimLevel;
+  brakeNotes: string[];
+  explicitClimax: boolean;
+  anyForwardAction: boolean;
+} {
+  const isApart = isApartMode(mode);
+  const intMults: Record<string, number> = { light: 0.7, moderate: 1.0, intense: 1.35 };
+  const hasVoiceTrigger = traits.indexOf("voice_trigger") !== -1;
+  const hasTouchStarved = traits.indexOf("touch_starved") !== -1;
+  const hasPainToPleasure = traits.indexOf("pain_to_pleasure") !== -1;
+  const hasNoPainBrake = traits.indexOf("no_pain_brake") !== -1;
+  const triggers = [...(prof.turnOns || []), ...(prof.erogenous || []), ...extraTriggers];
+
+  let rawExc = 0;
+  let rawSens = 0;
+  let focusDelta = 0;
+  let riskDelta = 0;
+  let staminaRaw = 0;
+  let compDelta = 0;
+  let stimLevel: PulseStimLevel = "flirt";
+  const brakeNotes: string[] = [];
+  let explicitClimax = !!(charRow && charRow.climax === true);
+  let anyForwardAction = false;
+  let matchExc = 0;
+  let matchFocus = 0;
+  let touchedStarvedBoost = false;
+
+  const downgradeIfNonPhysical = (lvl: PulseStimLevel, isPhys: boolean): PulseStimLevel => {
+    if (!isPhys && lvl === "direct") return "touch";
+    return lvl;
+  };
+
+  for (const act of actions) {
+    const spec = TIER2_ACTION_SPECS[act.kind];
+    if (!spec) continue;
+    const isTarget = act.target === cid;
+    const isActor = act.actor === cid;
+    if (!isTarget && !isActor) continue;
+    const intMult = intMults[act.intensity] || 1.0;
+    const physMult = act.physical ? 1.0 : 0.85;
+    const zoneLow = act.zone.toLowerCase();
+
+    if (act.kind === "climax") {
+      if (isTarget || (!act.target && isActor)) explicitClimax = true;
+      continue;
+    }
+    if (act.kind === "reassure") {
+      if (isTarget) focusDelta -= 20;
+      else if (isActor) focusDelta -= 10;
+      continue;
+    }
+    if (act.kind === "pull_back") {
+      rawExc -= 8;
+      focusDelta += 10;
+      continue;
+    }
+    if (act.kind === "refusal") {
+      rawExc -= 15;
+      focusDelta += 25;
+      if (brakeNotes.indexOf("boundary") === -1) brakeNotes.push("boundary");
+      continue;
+    }
+    if (act.kind === "wind_down") {
+      rawExc -= 15;
+      continue;
+    }
+
+    if (act.kind === "self_touch") {
+      if (isActor || isTarget) {
+        anyForwardAction = true;
+        rawExc += Math.round(spec.baseExc * intMult * physMult);
+        rawSens += spec.baseSens;
+        if (act.physical) staminaRaw += spec.staminaActor;
+        stimLevel = maxStimLevel(stimLevel, downgradeIfNonPhysical(spec.targetStim, act.physical));
+      }
+      continue;
+    }
+
+    if (isTarget) {
+      if (act.invited === false) {
+        rawExc -= 8;
+        focusDelta += 20;
+        if (brakeNotes.indexOf("unwanted") === -1) brakeNotes.push("unwanted");
+        if (act.kind === "rough" && !hasPainToPleasure && !hasNoPainBrake) {
+          focusDelta += 15;
+          if (brakeNotes.indexOf("rough") === -1) brakeNotes.push("rough");
+        }
+        continue;
+      }
+      anyForwardAction = true;
+      let excAdd = spec.baseExc;
+      let tgtStim = spec.targetStim;
+      if (act.kind === "rough") {
+        if (hasPainToPleasure) excAdd = 12;
+        else if (act.invited) excAdd = 6;
+      } else if (act.physical && (act.kind === "touch" || act.kind === "kiss" || act.kind === "foreplay") && TIER2_GENITAL_ZONE_RE.test(zoneLow)) {
+        tgtStim = "direct";
+        excAdd += 3;
+      }
+      if (hasTouchStarved && act.physical && (act.kind === "touch" || act.kind === "kiss" || act.kind === "foreplay")) {
+        excAdd += 14;
+        touchedStarvedBoost = true;
+      }
+      rawExc += Math.round(excAdd * intMult * physMult);
+      rawSens += spec.baseSens;
+      if (act.physical) staminaRaw += spec.staminaTarget;
+      stimLevel = maxStimLevel(stimLevel, downgradeIfNonPhysical(tgtStim, act.physical));
+
+      if (zoneLow) {
+        let hitLimit = false;
+        for (const lim of (prof.limits || [])) {
+          if (wordMatch(zoneLow, lim)) {
+            rawExc -= 15;
+            focusDelta += 30;
+            if (brakeNotes.indexOf("hard limit") === -1) brakeNotes.push("hard limit");
+            hitLimit = true;
+            break;
+          }
+        }
+        if (!hitLimit) {
+          for (const off of (prof.turnOffs || [])) {
+            if (wordMatch(zoneLow, off)) {
+              rawExc -= 8;
+              focusDelta += 20;
+              if (brakeNotes.indexOf(off) === -1) brakeNotes.push(off);
+              break;
+            }
+          }
+          for (const tr of triggers) {
+            if (wordMatch(zoneLow, tr)) {
+              if (hasVoiceTrigger) {
+                matchExc += 20;
+                matchFocus -= 15;
+                compDelta -= 15;
+              } else {
+                matchExc += 8;
+                matchFocus -= 8;
+              }
+              break;
+            }
+          }
+        }
+      }
+    } else if (isActor && spec.actorRole !== "none") {
+      anyForwardAction = true;
+      let excAdd = spec.baseExc;
+      if (act.kind === "rough") excAdd = hasPainToPleasure ? 12 : 6;
+      rawExc += Math.round(excAdd * spec.actorExcRatio * intMult * physMult);
+      if (spec.actorExcRatio >= 0.9) rawSens += Math.round(spec.baseSens * 0.8);
+      if (act.physical) staminaRaw += spec.staminaActor;
+      stimLevel = maxStimLevel(stimLevel, downgradeIfNonPhysical(spec.actorStim, act.physical));
+    }
+  }
+
+  rawExc += Math.min(hasVoiceTrigger ? 20 : 16, matchExc);
+  focusDelta += Math.max(-15, matchFocus);
+
+  const selfTouch = charRow && (charRow.selfTouch === "open" || charRow.selfTouch === "hidden") ? charRow.selfTouch : "none";
+  if (selfTouch === "open" || selfTouch === "hidden") {
+    anyForwardAction = true;
+    stimLevel = "direct";
+    if (rawExc <= 0) rawExc += selfTouch === "open" ? 6 : 4;
+  }
+
+  const reaction = String(charRow?.reaction || "").trim().toLowerCase();
+  if (reaction === "eager") {
+    if (rawExc > 0) rawExc = Math.round(rawExc * 1.2);
+    focusDelta -= 5;
+  } else if (reaction === "flustered") {
+    compDelta -= 6;
+  } else if (reaction === "neutral") {
+    if (rawExc > 0) rawExc = Math.round(rawExc * 0.6);
+  } else if (reaction === "hesitant") {
+    if (rawExc > 0) rawExc = Math.round(rawExc * 0.5);
+    focusDelta += 10;
+  } else if (reaction === "distracted") {
+    if (rawExc > 0) rawExc = Math.round(rawExc * 0.4);
+    focusDelta += 18;
+    if (brakeNotes.indexOf("distracted") === -1) brakeNotes.push("distracted");
+  } else if (reaction === "uncomfortable") {
+    rawExc = Math.min(0, rawExc) - 8;
+    focusDelta += 22;
+    if (brakeNotes.indexOf("uncomfortable") === -1) brakeNotes.push("uncomfortable");
+  } else if (reaction === "rejecting") {
+    rawExc = Math.min(0, rawExc) - 15;
+    focusDelta += 25;
+    if (brakeNotes.indexOf("boundary") === -1) brakeNotes.push("boundary");
+  } else if (reaction === "exhausted") {
+    if (rawExc > 0) rawExc = Math.round(rawExc * 0.7);
+    staminaRaw -= 6;
+  }
+
+  const focusEvent = String(charRow?.focusEvent || "").trim().toLowerCase();
+  if (focusEvent === "distracted") {
+    focusDelta += 18;
+    if (brakeNotes.indexOf("distracted") === -1) brakeNotes.push("distracted");
+  } else if (focusEvent === "reassured") {
+    focusDelta -= 25;
+  }
+
+  const riskEvent = String(charRow?.riskEvent || "").trim().toLowerCase();
+  if (riskEvent === "interruption_risk") {
+    riskDelta += 20;
+    if (brakeNotes.indexOf("interruption risk") === -1) brakeNotes.push("interruption risk");
+  } else if (riskEvent === "privacy_gained") {
+    riskDelta -= 30;
+  }
+
+  if (isApart && rawExc > 0 && traits.indexOf("remote_sensitive") !== -1) {
+    rawExc = Math.round(rawExc * 1.25);
+  }
+  if (rawExc > 0 && traits.indexOf("fabric_sensitive") !== -1) {
+    rawExc += 2;
+  }
+
+  let maxExc = touchedStarvedBoost ? 32 : 25;
+  if (isApart && traits.indexOf("remote_sensitive") !== -1) maxExc = Math.round(maxExc * 1.25);
+  rawExc = clamp(rawExc, -25, maxExc);
+  rawSens = clamp(rawSens, 0, 12);
+  focusDelta = clamp(focusDelta, -30, 30);
+  riskDelta = clamp(riskDelta, -30, 30);
+
+  const stamScale = STAMINA_DRAIN_SCALES[prof.stamina] !== undefined ? STAMINA_DRAIN_SCALES[prof.stamina] : 1.0;
+  const staminaDelta = clamp(Math.round(staminaRaw * stamScale), -20, 0);
+
+  return { rawExc, rawSens, focusDelta, riskDelta, staminaDelta, compDelta, stimLevel, brakeNotes, explicitClimax, anyForwardAction };
+}
+
 async function runTier2Analyze(
   state: PulseState,
   personaId: string,
@@ -7713,10 +8028,14 @@ async function runTier2Analyze(
   outDeltas: PulseDeltaItem[],
   activeEntityIds: string[],
   sourceHash?: string,
-  sourceMsgIds?: string[]
+  sourceMsgIds?: string[],
+  autoClimaxIds?: string[]
 ): Promise<"applied" | "stale" | "failed"> {
   if (state.settings.analyzer === "off") return "failed";
   if (_rewritesWaiting > 0) return "stale";
+  const scHint = ensurePersonaData(state, personaId).scenes[sceneKey];
+  const modeHint = scHint ? scHint.mode : (sceneKey === "story" ? "story" : "sexting");
+  const modeDesc = modeHint === "call" ? "voice call (apart)" : modeHint === "sexting" ? "texting (apart)" : (modeHint === "story" ? "story scene" : "in person");
   let timer: any = null;
   const stopped = new Promise<null>(resolve => {
     _tier2Running = { sceneKey, stop: () => resolve(null) };
@@ -7727,9 +8046,9 @@ async function runTier2Analyze(
     return (await extClient.rpc<any>("budgetGenerate", {
       messages: [
         { role: "system", content: String(prompt?.text || PULSE_ANALYZE_DEFAULT) },
-        { role: "user", content: `Characters: ${targetIds.map(id => `${id}=${getContactName(id)}`).join(", ")}\nPassage:\n${text.slice(-1500)}` }
+        { role: "user", content: `Mode: ${modeDesc}\nCharacters: ${targetIds.map(id => `${id}=${getContactName(id)}`).join(", ")}\nPassage:\n${text.slice(-1500)}` }
       ],
-      params: { temperature: 0.2, max_tokens: 450 },
+      params: { temperature: 0.2, max_tokens: 650 },
       waitForIdle: true,
       logSource: "Pulse analyzer"
     }, 30000)) || {};
@@ -7738,31 +8057,106 @@ async function runTier2Analyze(
     const res = await Promise.race([ask(), stopped]);
     if (!res) return "stale";
     const parsed = extractJsonObject(String(res.cleanedText || res.text || ""));
-    if (!parsed || !Array.isArray(parsed.characters)) return "failed";
+    if (!parsed || (!Array.isArray(parsed.characters) && !Array.isArray(parsed.actions))) return "failed";
     // Replace Tier 1 numeric deltas so Tier 2 never stacks (selfTouch passive ticks stay untouched).
     if (tier1Deltas.length) applyUndoDeltas(state, personaId, sceneKey, tier1Deltas);
     const pData = ensurePersonaData(state, personaId);
     const sc = pData.scenes[sceneKey];
+    const mode: "sexting" | "call" | "in_person" | "story" = sc ? sc.mode : modeHint;
     if (sc && PULSE_STAGES[isApartMode(sc.mode) ? "sexting" : "scene"].indexOf(parsed.stage) !== -1) {
       outDeltas.push({ target: "sceneMeta:stage", kind: "snapshot", before: sc.stage });
       sc.stage = parsed.stage;
     }
-    for (const c of parsed.characters) {
-      const cid = String(c?.characterId || "");
-      if (targetIds.indexOf(cid) === -1 || !isEntityAdult(cid)) continue;
-      const exc = clamp(Number(c.excitationDelta) || 0, -25, 25);
-      const foc = clamp(Number(c.focusBrakeDelta) || 0, -30, 30);
-      const rsk = clamp(Number(c.riskBrakeDelta) || 0, -30, 30);
-      const sta = clamp(Number(c.staminaDelta) || 0, -25, 10);
+
+    const rawChars = Array.isArray(parsed.characters) ? parsed.characters : [];
+    const hasActions = Array.isArray(parsed.actions);
+    const hasReactionFields = rawChars.some((c: any) =>
+      c && (c.reaction !== undefined || c.focusEvent !== undefined || c.riskEvent !== undefined) && c.excitationDelta === undefined
+    );
+    const actionStateMode = hasActions || hasReactionFields;
+
+    const charRowById: Record<string, any> = {};
+    const processIds: string[] = [];
+    for (const c of rawChars) {
+      const cid = resolveTier2CharId(c?.characterId, targetIds);
+      if (!cid || !isEntityAdult(cid)) continue;
+      charRowById[cid] = c;
+      if (processIds.indexOf(cid) === -1) processIds.push(cid);
+    }
+
+    const normalizedActions: Tier2Action[] = [];
+    if (hasActions) {
+      for (const a of parsed.actions) {
+        if (!a || typeof a !== "object") continue;
+        const kind = String(a.kind || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+        if (!TIER2_ACTION_SPECS[kind]) continue;
+        const actor = resolveTier2CharId(a.actor, targetIds);
+        const target = resolveTier2CharId(a.target, targetIds) || (kind === "self_touch" || kind === "climax" ? actor : "");
+        if (!actor && !target) continue;
+        if (actor && isEntityAdult(actor) && processIds.indexOf(actor) === -1) processIds.push(actor);
+        if (target && isEntityAdult(target) && processIds.indexOf(target) === -1) processIds.push(target);
+        const rawInt = String(a.intensity || "moderate").trim().toLowerCase();
+        const intensity: "light" | "moderate" | "intense" = rawInt === "light" ? "light" : (rawInt === "intense" ? "intense" : "moderate");
+        const physical = typeof a.physical === "boolean" ? a.physical : (kind === "self_touch" || !isApartMode(mode));
+        const invited = a.invited !== false;
+        const zone = String(a.zone || "").trim().slice(0, 60);
+        normalizedActions.push({ actor, target, kind, zone, intensity, invited, physical });
+      }
+    }
+
+    for (const cid of processIds) {
+      if (!isEntityAdult(cid)) continue;
+      const c = charRowById[cid] || {};
       const phy = ensurePhysiology(state, personaId, cid);
       const beforeBand = arousalBand(phy.arousal);
       const beforeOverstim = phy.overstimulated;
+
+      let exc = 0;
+      let rawSens = 0;
+      let foc = 0;
+      let rsk = 0;
+      let sta = 0;
+      let compD = 0;
+      let stimLevel: PulseStimLevel = "direct";
+      let explicitClimax = c.climax === true;
+      let extraBrakeNotes: string[] = [];
+
+      if (actionStateMode) {
+        const prof = getEffectiveProfile(state, cid, cid === personaId);
+        const calc = computeTier2CharacterDeltas(cid, normalizedActions, c, prof, effectiveTraits(prof, phy), collectModifierTriggers(phy), mode);
+        exc = calc.rawExc;
+        rawSens = calc.rawSens;
+        foc = calc.focusDelta;
+        rsk = calc.riskDelta;
+        sta = calc.staminaDelta;
+        compD = calc.compDelta;
+        stimLevel = calc.stimLevel;
+        explicitClimax = calc.explicitClimax;
+        extraBrakeNotes = calc.brakeNotes;
+        if (sc && !sc.active && (exc > 0 || explicitClimax)) {
+          sc.active = true;
+          if (cid !== personaId && sc.participantIds.indexOf(cid) === -1) sc.participantIds.push(cid);
+        }
+      } else {
+        exc = clamp(Number(c.excitationDelta) || 0, -25, 25);
+        foc = clamp(Number(c.focusBrakeDelta) || 0, -30, 30);
+        rsk = clamp(Number(c.riskBrakeDelta) || 0, -30, 30);
+        sta = clamp(Number(c.staminaDelta) || 0, -25, 10);
+      }
+
       const srcMult = exc > 0 ? sourceTransferMultiplier(state, personaId, cid, nowTs) : 1.0;
       const directExc = exc > 0 ? Math.round(exc * srcMult) : exc;
-      const r = applyExcitationDelta(state, personaId, cid, directExc, 0, foc, rsk, sc || null, nowTs, outDeltas, true, sourceHash, sourceMsgIds);
+      const deferForExplicit = actionStateMode ? explicitClimax : true;
+      const r = applyExcitationDelta(state, personaId, cid, directExc, rawSens, foc, rsk, sc || null, nowTs, outDeltas, deferForExplicit, sourceHash, sourceMsgIds, stimLevel);
+      if (compD !== 0) {
+        const prevComp = phy.composure;
+        phy.composure = clamp(phy.composure + compD, 0, 100);
+        if (phy.composure !== prevComp) outDeltas.push({ target: `${cid}.composure`, kind: "delta", delta: phy.composure - prevComp });
+      }
       const beforeSta = phy.stamina;
       phy.stamina = clamp(phy.stamina + sta, 0, 100);
       if (phy.stamina !== beforeSta) outDeltas.push({ target: `${cid}.stamina`, kind: "delta", delta: phy.stamina - beforeSta });
+      for (const bn of extraBrakeNotes) addBrakeReason(phy, bn);
       if (Array.isArray(c.brakeReasons)) {
         for (const br of c.brakeReasons.slice(0, 3)) addBrakeReason(phy, String(br));
       }
@@ -7805,8 +8199,10 @@ async function runTier2Analyze(
         }
         if (phy.marks.length !== prevMarks.length) outDeltas.push({ target: `${cid}.marks`, kind: "snapshot", before: prevMarks });
       }
-      const didClimax = c.climax === true;
-      if (didClimax) triggerClimax(state, personaId, cid, sc || null, nowTs, outDeltas, sourceHash, sourceMsgIds);
+      const didAutoClimax = actionStateMode && !explicitClimax && r.climaxed;
+      const didClimax = explicitClimax || didAutoClimax;
+      if (explicitClimax) triggerClimax(state, personaId, cid, sc || null, nowTs, outDeltas, sourceHash, sourceMsgIds);
+      else if (didAutoClimax && autoClimaxIds && autoClimaxIds.indexOf(cid) === -1) autoClimaxIds.push(cid);
       if (exc > 0 || didClimax) {
         propagateLinks(state, personaId, cid, exc, Math.round(r.arousedGain * 0.4), didClimax, activeEntityIds, nowTs, outDeltas, sourceHash, sourceMsgIds);
       }

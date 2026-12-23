@@ -4591,6 +4591,196 @@ test("72. Suggest profile from lorebook: second-pass Suggest further generates r
   } finally { h.dispose(); }
 });
 
+test("73. Tier 2 action-state analyzer: script computes arousal, ceilings, traits, reactions, and undo", async () => {
+  const tid = "char_mira";
+  const mkBase = (phyOverrides = {}, profileOverrides = {}, bodyOverrides = {}) => ({
+    schemaVersion: 3,
+    clockMode: "phone",
+    lastClockTs: 1000,
+    settings: { vocab: "natural", speed: 1.0, analyzer: "always", staticProfileTiming: "when_heated", antiCliche: true, storyContext: true, chatContext: true, visualTags: true, backgroundCheckIns: false, chatStatusBarButton: "modal", integrations: { dressr: true, mapr: true, needr: true, streamr: true, hex: true, chastity: true } },
+    profiles: profileOverrides,
+    pairs: {},
+    personas: {
+      __PROTAGONIST__: {
+        mutedThreads: [],
+        body: { bodyWords: "penis", poise: "mid", pacing: "steady", drive: "mid", focusBrakeSens: "mid", riskBrakeSens: "mid", riskThrill: false, toyResponse: "normal", refractory: "normal", staminaPref: "normal", traits: [], fantasyNote: "", ...bodyOverrides },
+        physiology: {
+          __PROTAGONIST__: { arousal: 80, excitation: 80, composure: 50, sensitivity: 30, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 },
+          char_mira: { arousal: 80, excitation: 80, composure: 50, sensitivity: 30, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 },
+          ...phyOverrides
+        },
+        links: [],
+        pendingLinkEchoes: [],
+        dismissedLoreLinks: [],
+        scenes: {
+          [tid]: { contactId: tid, isGroup: false, participantIds: [tid], mode: "in_person", stage: "foreplay", paceLock: "natural", nudge: "", lastPassageTs: 1000, active: true, byParticipant: { char_mira: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 80, counted: false }, __PROTAGONIST__: { privacy: "private", position: "", displaced: [], bodyCues: [], selfTouch: "none", heatedTurns: 1, sceneClimaxCount: 0, peakArousal: 80, counted: false } } }
+        }
+      }
+    },
+    appliedStory: [],
+    appliedChat: []
+  });
+
+  // 1. Actor vs target directionality & ceilings: Alex gives oral to Mira (both at 80)
+  //    Mira gets "direct" -> rises past 84%. Alex (giver) gets "touch" -> capped at 84%.
+  let capturedPrompt = null;
+  let h = createPulseHarness({
+    initialState: mkBase(),
+    budgetGenerateHandler: (params) => {
+      capturedPrompt = params;
+      return {
+        text: JSON.stringify({
+          stage: "escalation",
+          actions: [
+            { actor: "__PROTAGONIST__", target: "Mira", kind: "oral", zone: "vulva", intensity: "moderate", invited: true, physical: true }
+          ],
+          characters: [
+            { characterId: "Mira", reaction: "eager", focusEvent: "none", riskEvent: "none", position: "lying back" },
+            { characterId: "__PROTAGONIST__", reaction: "receptive", focusEvent: "none", riskEvent: "none" }
+          ]
+        })
+      };
+    }
+  });
+  try {
+    await h.boot();
+    await h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      text: "Alex drops down and kisses Mira softly.",
+      contactId: tid,
+      threadId: tid,
+      isGroup: false,
+      memberIds: [tid, "__PROTAGONIST__"],
+      inPerson: true,
+      msgIds: ["t73_1"],
+      personaId: "__PROTAGONIST__"
+    });
+    assert.match(capturedPrompt.messages[0].content, /WHO did WHAT to WHOM/i, "system prompt asks for structured actions");
+    assert.match(capturedPrompt.messages[1].content, /^Mode: in person\n/, "user prompt includes scene mode");
+    const st = h.getState();
+    const miraPhy = st.personas.__PROTAGONIST__.physiology.char_mira;
+    const alexPhy = st.personas.__PROTAGONIST__.physiology.__PROTAGONIST__;
+    assert.equal(miraPhy.totalClimaxCount, 1, `expected Mira (direct target) to cross 84 and auto-climax from 80, got arousal=${miraPhy.arousal}`);
+    assert.equal(alexPhy.arousal, 84, `expected Alex (giver) capped at 84, got ${alexPhy.arousal}`);
+    assert.equal(alexPhy.totalClimaxCount, 0, "giver must not climax from touch-tier cap");
+    assert.equal(st.personas.__PROTAGONIST__.scenes[tid].byParticipant.char_mira.position, "lying back");
+    assert.ok(miraPhy.stamina < 100 && alexPhy.stamina < 100, "physical oral drains stamina");
+
+    // Delete reverts Tier 2 script-computed deltas cleanly
+    await h.sendHook({ type: "naiphone:thread:messagesRemoved", contactId: "char_mira", threadId: tid, msgIds: ["t73_1"], reason: "delete" });
+    const afterDel = h.getState();
+    assert.equal(afterDel.personas.__PROTAGONIST__.physiology.char_mira.arousal, 80, "delete reverts Mira arousal");
+    assert.equal(afterDel.personas.__PROTAGONIST__.physiology.char_mira.totalClimaxCount, 0, "delete reverts Mira auto-climax");
+    assert.equal(afterDel.personas.__PROTAGONIST__.physiology.__PROTAGONIST__.arousal, 80, "delete reverts Alex arousal");
+    assert.equal(afterDel.personas.__PROTAGONIST__.physiology.char_mira.stamina, 100, "delete reverts Mira stamina");
+  } finally { h.dispose(); }
+
+  // 2. Flirt caps at 65% and apart oral (physical: false) caps at 84%
+  const stFlirt = mkBase({
+    char_mira: { arousal: 64, excitation: 64, composure: 50, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+  });
+  h = createPulseHarness({
+    initialState: stFlirt,
+    budgetGenerateHandler: () => ({
+      text: JSON.stringify({
+        stage: "flirting",
+        actions: [{ actor: "__PROTAGONIST__", target: "char_mira", kind: "flirt", zone: "", intensity: "intense", invited: true, physical: false }],
+        characters: [{ characterId: "char_mira", reaction: "eager" }]
+      })
+    })
+  });
+  try {
+    await h.boot();
+    await h.sendHook({ type: "naiphone:narrative:passage", source: "rp", text: "You look dangerous tonight.", contactId: tid, threadId: tid, isGroup: false, memberIds: [tid, "__PROTAGONIST__"], inPerson: false, msgIds: ["t73_f"], personaId: "__PROTAGONIST__" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal, 65, "flirt must cap at 65");
+  } finally { h.dispose(); }
+
+  const stApart = mkBase({
+    char_mira: { arousal: 80, excitation: 80, composure: 50, sensitivity: 20, stamina: 100, focusBrake: 0, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+  });
+  stApart.personas.__PROTAGONIST__.scenes[tid].mode = "sexting";
+  h = createPulseHarness({
+    initialState: stApart,
+    budgetGenerateHandler: () => ({
+      text: JSON.stringify({
+        stage: "explicit_tease",
+        actions: [{ actor: "__PROTAGONIST__", target: "char_mira", kind: "oral", zone: "vulva", intensity: "intense", invited: true, physical: false }],
+        characters: [{ characterId: "char_mira", reaction: "eager" }]
+      })
+    })
+  });
+  try {
+    await h.boot();
+    await h.sendHook({ type: "naiphone:narrative:passage", source: "rp", text: "Talking about what I want to do to you.", contactId: tid, threadId: tid, isGroup: false, memberIds: [tid, "__PROTAGONIST__"], inPerson: false, msgIds: ["t73_a"], personaId: "__PROTAGONIST__" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal, 84, "non-physical apart oral must cap at 84");
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.stamina, 100, "non-physical oral drains no stamina");
+  } finally { h.dispose(); }
+
+  // 3. Erogenous zone match, pain_to_pleasure vs normal rough, endless stamina, rejecting reaction, privacy_gained surge
+  const stTraits = mkBase(
+    {
+      char_mira: { arousal: 30, excitation: 30, composure: 60, sensitivity: 20, stamina: 100, focusBrake: 20, riskBrake: 40, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 },
+      __PROTAGONIST__: { arousal: 30, excitation: 30, composure: 60, sensitivity: 20, stamina: 100, focusBrake: 20, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+    },
+    { char_mira: { overrides: { erogenous: ["neck"], stamina: "endless" }, learned: [], sourceHash: "" } }
+  );
+  h = createPulseHarness({
+    initialState: stTraits,
+    budgetGenerateHandler: () => ({
+      text: JSON.stringify({
+        stage: "escalation",
+        actions: [
+          { actor: "__PROTAGONIST__", target: "char_mira", kind: "kiss", zone: "neck", intensity: "moderate", invited: true, physical: true },
+          { actor: "__PROTAGONIST__", target: "char_mira", kind: "penetration", zone: "", intensity: "moderate", invited: true, physical: true }
+        ],
+        characters: [
+          { characterId: "char_mira", reaction: "eager", riskEvent: "privacy_gained" }
+        ]
+      })
+    })
+  });
+  try {
+    await h.boot();
+    await h.sendHook({
+      type: "naiphone:narrative:passage", source: "rp", text: "They lock the door and move together.",
+      contactId: tid, threadId: tid, isGroup: false, memberIds: [tid, "__PROTAGONIST__"], inPerson: true,
+      msgIds: ["t73_t"], personaId: "__PROTAGONIST__"
+    });
+    const m = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+    assert.ok(m.focusBrake < 20, `erogenous neck kiss should lower focusBrake, got ${m.focusBrake}`);
+    assert.equal(m.riskBrake, 10, "privacy_gained should lower riskBrake by 30");
+    assert.equal(m.stamina, 100, "endless stamina takes 0 drain from penetration");
+    assert.equal(m.justSurged, true, "privacy_gained -30 risk brake triggers surge");
+  } finally { h.dispose(); }
+
+  // Rejecting reaction drops arousal and raises focus brake
+  const stRej = mkBase({
+    char_mira: { arousal: 40, excitation: 40, composure: 60, sensitivity: 20, stamina: 100, focusBrake: 10, riskBrake: 0, brakeReasons: [], justSurged: false, justPeaked: false, totalClimaxCount: 0, overstimulated: false, overstimIdleMinutes: 0, refractoryUntilTs: null, afterglowUntilTs: null, marks: [], stimuli: [], modifiers: [], recentLinkEcho: null, offscreenLinkHits: [], recentLog: [], lastUpdatedTs: 1000 }
+  });
+  h = createPulseHarness({
+    initialState: stRej,
+    budgetGenerateHandler: () => ({
+      text: JSON.stringify({
+        stage: "tension",
+        actions: [{ actor: "__PROTAGONIST__", target: "char_mira", kind: "rough", zone: "", intensity: "moderate", invited: false, physical: true }],
+        characters: [{ characterId: "char_mira", reaction: "rejecting" }]
+      })
+    })
+  });
+  try {
+    await h.boot();
+    await h.sendHook({
+      type: "naiphone:narrative:passage", source: "rp", text: "Mira pulls away sharply.",
+      contactId: tid, threadId: tid, isGroup: false, memberIds: [tid, "__PROTAGONIST__"], inPerson: true,
+      msgIds: ["t73_r"], personaId: "__PROTAGONIST__"
+    });
+    const m = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+    assert.ok(m.arousal < 40, `rejecting + uninvited rough must drop arousal, got ${m.arousal}`);
+    assert.equal(m.focusBrake, 40, "rejecting + uninvited rough clamps focusBrake delta at +30");
+  } finally { h.dispose(); }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================
