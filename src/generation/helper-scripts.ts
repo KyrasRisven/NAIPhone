@@ -312,15 +312,23 @@ async function _phoneRouteGeneration(kind: PhoneGenKind, args: any[]): Promise<a
     throw localError;
 }
 
+// 9.1.12: for the traffic monitor. The time includes the wait for the input allowance or a free helper.
+function _phoneTrackedGeneration(kind: PhoneGenKind, args: any[]): Promise<any> {
+    const tracked = trackTraffic("gen", "", `${args[1]?.model || "default model"}${kind === 'story' ? " (with story)" : ""}`, true);
+    const out = _phoneRouteGeneration(kind, args);
+    if (tracked) out.then(() => endTraffic(tracked, true), () => endTraffic(tracked, false));
+    return out;
+}
+
 /** Drop-in for routedGenerate(messages, params, callback?, behaviour?, signal?) */
 // 9.1.4: generation helpers. Plain and story generation try this script's budget first and fall back to installed NAIPhone Generation Helper scripts on an output-quota error; the original error is rethrown if no helper can serve.
 function routedGenerate(...args: any[]): Promise<any> {
-    return _phoneRouteGeneration('generate', args);
+    return _phoneTrackedGeneration('generate', args);
 }
 
 /** Drop-in for routedGenerateWithStory(messages, params, options?, callback?, behaviour?, signal?) */
 function routedGenerateWithStory(...args: any[]): Promise<any> {
-    return _phoneRouteGeneration('story', args);
+    return _phoneTrackedGeneration('story', args);
 }
 
 // 9.1.11: a short answer. A model that thinks first spends a small max_tokens on the thinking

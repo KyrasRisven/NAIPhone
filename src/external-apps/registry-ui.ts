@@ -201,6 +201,7 @@ async function broadcastHostAdultChanged(adultContentEnabled: boolean): Promise<
             adultContentEnabled,
             updatedAt: Date.now()
         });
+        trackTraffic("out", TRAFFIC_ALL_APPS, "host:adult-changed");
     } catch (e) {
         api.v1.error(`[ExtHost] broadcast host:adult-changed failed: ${formatExtHostError(e)}`);
     }
@@ -896,9 +897,12 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
         senderScriptId: getNaiphoneHostScriptId(),
         targetScriptId: targetScriptId || undefined
     };
+    // 9.1.12: the traffic monitor shows an answer as the result of its request, not as a second line.
+    const isAnswer = payload?.type === "rpc:response" || payload?.type === "rpc:progress";
     try {
         if (targetScriptId && typeof msgApi.send === "function") {
             await msgApi.send(targetScriptId, envelope);
+            if (!isAnswer) trackTraffic("out", targetScriptId, payload?.type);
             return true;
         }
     }
@@ -908,6 +912,7 @@ async function sendToExternalScript(targetScriptId: string, payload: Record<stri
     try {
         if (typeof msgApi.broadcast === "function") {
             await msgApi.broadcast(envelope);
+            if (!isAnswer) trackTraffic("out", TRAFFIC_ALL_APPS, payload?.type);
             return true;
         }
     }
@@ -963,6 +968,7 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
             senderScriptId: getNaiphoneHostScriptId(),
             ...readyPayload
         });
+        trackTraffic("out", TRAFFIC_ALL_APPS, readyPayload.type);
         await msgApi.broadcast({
             protocol: NAIPHONE_EXT_PROTOCOL,
             apiVersion: NAIPHONE_EXT_API_VERSION,
@@ -970,6 +976,7 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
             senderScriptId: getNaiphoneHostScriptId(),
             ...coreReadyPayload
         });
+        trackTraffic("out", TRAFFIC_ALL_APPS, coreReadyPayload.type);
     }
     catch (e) {
         api.v1.error(`[ExtHost] broadcast host:ready failed: ${formatExtHostError(e)}`);

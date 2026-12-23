@@ -20,6 +20,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 - Cached lorebook entries and categories for 2 s (`src/storage/lorebook-data.ts`), omitted `NAIPhone Data (pictures)` from `getLorebookEntries` unless `includePictures` is true, added `includeAvatars` to `getContacts`, avoided duplicating `avatarRaw`, and fixed the recursive `nai-required-bridge` id check in `src/ui/phone-window.ts`.
 - Migrated all external apps (Discard, Dressr, Mapr, Needr, OurSpace, Planr, Pulse, Streamr, Tether, Vibes) to declare bus routes and send events via `naiphone:bus:packet`, debounced Dressr and Vibes bursts, filtered Vibes location invalidations to the active persona and paired devices, and updated `apps/tether/tether-sandbox-test.mjs` to unwrap bus packets.
 
+### Traffic monitor
+- `src/settings/traffic-monitor.ts` (new, before `generation/helper-scripts.ts` in `src/order.txt`): `trackTraffic(kind, scriptId, name, timed)` and `endTraffic(item, ok)`. Counts are in 60 steps of 10 seconds, with at most 200 names per step (more names count as "other"), plus the last 10 items of each kind. All of it is in plain variables, with no storage and no message text.
+- Callers: `handleIncomingExternalMessage`, `handleExternalRpcRequest` (result and time), `sendToExternalScript`, `_sendDirectHookMessage`, `_broadcastHookMessage`, `_sendBusEnvelopeDirect`, `dispatchBusEvent`, the host broadcasts, and `routedGenerate` / `routedGenerateWithStory`. A new place that sends to apps must call `trackTraffic` too.
+- `rpc:response` and `rpc:progress` have no line of their own. Messages that apps send directly to each other are not visible to the host.
+
 ### Batch WebP conversion for existing contact pictures (bridge 8.4.43)
 - Added `convertAllContactAvatarsToWebp` in `src/core/utilities-modals.ts` and the button in `src/settings/modal.ts`. Sends existing PNG and JPEG data URLs one at a time via hidden parts `nai-webp-conv-req` and `nai-webp-conv-res` to `dataUrlToWebp` in `bridge/NAIPhone-bridge.user.js` (bridge 8.4.43).
 - Updated the `hideAdultApps` toggle in `src/settings/modal.ts` to call `onInstalledVersionsChanged()` so the bridge updates at once.

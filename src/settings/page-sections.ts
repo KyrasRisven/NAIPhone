@@ -246,6 +246,10 @@ async function openDebugInfoPage(refresh: () => void): Promise<void> {
         api.v1.ui.part.button({ text: "\u{1F504} Refresh", style: { width: "100%", marginTop: "6px" }, callback: async () => {
             try { await handle?.close(); } catch {}
             await openDebugInfoPage(refresh);
+        } }),
+        api.v1.ui.part.button({ text: "\u{1F4CA} Traffic monitor", style: { width: "100%", marginTop: "6px" }, callback: async () => {
+            try { await handle?.close(); } catch {}
+            await openTrafficMonitorPage();
         } })
     ] }, () => openDebugInfoPage(refresh));
 }

@@ -30,6 +30,9 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         return;
     if (typeof data.targetScriptId === "string" && data.targetScriptId && data.targetScriptId !== selfId)
         return;
+    // 9.1.12: an rpc:request has its own line in handleExternalRpcRequest, with a result and a time.
+    if (t !== "rpc:request")
+        trackTraffic("in", fromId, t === "naiphone:bus:packet" ? `for other apps: ${String(data.topic || data.payload?.type || "unknown")}` : t);
     if (t === "naiphone:bus:routes") {
         await registerBusRoutes(fromId, data, true);
         return;

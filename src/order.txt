@@ -11,6 +11,7 @@ clickr/points-storage.ts
 images/request-storage.ts
 tokens/counter-output-budget.ts
 tokens/output-allowance.ts
+settings/traffic-monitor.ts
 generation/helper-scripts.ts
 messenger/chat-types-local-context.ts
 messenger/online-state.ts

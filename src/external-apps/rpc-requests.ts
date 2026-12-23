@@ -3,6 +3,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
     const requestId = String(data.requestId || "");
     const method = String(data.method || "");
     const params = (data.params && typeof data.params === "object") ? data.params : {};
+    const tracked = trackTraffic("in", fromScriptId, method, true);
     const reply = async (ok: boolean, result?: any, error?: string) => {
         const sent = await sendToExternalScript(fromScriptId, {
             type: "rpc:response",
@@ -11,6 +12,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             result,
             error
         });
+        endTraffic(tracked, ok && sent);
         // 9.1.11: a short answer instead, so the app does not wait for its time limit.
         if (!sent && ok) {
             await sendToExternalScript(fromScriptId, {

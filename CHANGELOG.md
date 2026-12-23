@@ -5,6 +5,7 @@ Newest first. The same notes show in the phone after an update. These are for pl
 ## 9.1.12
 - Change: Phone & add-on apps › opening the phone and switching between add-on apps is much faster. Messages now route directly between apps instead of going out to every app at once, and lorebook reads are cached across apps.
 - New: Settings › Debug info › the debug log now lists the active add-on app routing table (subscriptions, service routes and message counts).
+- New: Settings › Debug info › 📊 Traffic monitor. It shows the most common requests of the last 1, 5 or 10 minutes and the last 10 requests: between NAIPhone and your apps, and to the AI. It helps you to find an app that is slow or asks too much. The list is only in memory, so it is empty after a restart.
 - Change: Main release downloads and the GitHub Pages site now leave out 18+ add-on apps by default. On the Pages site, tick "Show 18+ apps" to show them.
 - New: Settings › Data Management › Convert Existing Contact Pictures to WebP. Turns existing PNG and JPEG contact pictures into smaller WebP files one at a time, so more pictures fit under the 300 KB limit. It needs the bridge 8.4.43 or newer.
 - New: Settings › Chats › Pick group speaker in two steps (off by default). When nobody is named in a group chat, a short first AI call picks who replies next, then the reply runs as that character alone. Group chat reply formatting is also cleaner.

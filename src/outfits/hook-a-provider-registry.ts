@@ -236,6 +236,7 @@ async function _sendDirectHookMessage(targetScriptId: string, payload: Record<st
     try {
         if (targetScriptId && typeof msgApi.send === "function") {
             await msgApi.send(targetScriptId, envelope);
+            trackTraffic("out", targetScriptId, payload?.type);
             return;
         }
     } catch (e) {
@@ -259,6 +260,7 @@ async function _broadcastHookMessage(payload: Record<string, any>): Promise<void
         if (typeof msgApi.broadcast !== "function") return;
         try {
             await msgApi.broadcast(envelope);
+            trackTraffic("out", TRAFFIC_ALL_APPS, topic);
         } catch (e) {
             api.v1.error(`[ExtHooks] messaging.broadcast failed (${topic}): ${formatExtHostError(e)}`);
         }

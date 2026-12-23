@@ -126,6 +126,7 @@ async function _sendBusEnvelopeDirect(targetScriptId: string, envelope: Record<s
     try {
         if (typeof msgApi.send === "function") {
             await msgApi.send(targetScriptId, msg);
+            trackTraffic("out", targetScriptId, envelope.type);
             return;
         }
     } catch (e) {
@@ -144,7 +145,7 @@ async function dispatchBusEvent(
     if (!msgApi) return;
     if (_busRoutes.size === 0) {
         if (typeof msgApi.broadcast === "function") {
-            try { await msgApi.broadcast(envelope); }
+            try { await msgApi.broadcast(envelope); trackTraffic("out", TRAFFIC_ALL_APPS, topic); }
             catch (e) {
                 api.v1.error(`[BusSwitch] fallback broadcast failed (${topic}): ${formatExtHostError(e)}`);
             }
