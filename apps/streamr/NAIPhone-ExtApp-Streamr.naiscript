@@ -271,7 +271,7 @@ class NAIPhoneExternalAppClient {
       type: "app:register",
       manifest: this.manifest,
       bus: {
-        subscribe: ["naiphone:outfit:invalidated", "naiphone:clock:tick", "naiphone:needs:pushSnapshot", "naiphone:needs:clear", "naiphone:needs:result", "naiphone:stream:*"],
+        subscribe: ["naiphone:outfit:invalidated", "naiphone:clock:tick", "naiphone:time:thawReaction", "naiphone:needs:pushSnapshot", "naiphone:needs:clear", "naiphone:needs:result", "naiphone:stream:*"],
         provides: [{ topic: "naiphone:stream:*", priority: 60, providerId: this.manifest.appId }]
       }
     });
@@ -5797,6 +5797,22 @@ function handleStreamrHook(type: string, data: any): Promise<void> {
       _timeHeld = false;
       _movableIds = [];
     }
+    return Promise.resolve();
+  }
+  if (type === "naiphone:time:thawReaction" && data?.targetType === "stream") {
+    _timeHeld = false;
+    _movableIds = [];
+    void (async () => {
+      try {
+        const st = await loadStreamrState();
+        const s = st.activeStream;
+        if (!s || s.startedAt !== Number(data?.streamId) || s.endedByStreamer || _streamrBusy) return;
+        await executeStreamBeat({
+          mode: "hex_hit",
+          hexHitDirective: `TIME RESUMES LIVE ON CAMERA! Everything that happened during the stop hits ${s.streamerName} all at once in a single instant: ${String(data?.summary || "")} React immediately BOTH in spoken voice on mic AND with vivid visible physical action on camera (posture, knees buckling, expression, checking missing or changed clothes, trembling, looking around)!`
+        });
+      } catch {}
+    })();
     return Promise.resolve();
   }
   // 1.17.0: Needr's messages only fill a cache, and a beat waits for a Needr answer, so they skip the queue.

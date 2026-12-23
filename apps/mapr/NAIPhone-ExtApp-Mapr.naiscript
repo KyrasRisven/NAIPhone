@@ -649,6 +649,54 @@ let _planInfo = { seen: false, error: "", lastAnswerTs: null, unplaced: [] };
 let _clockSeen = false; // 1.0.48: the host sent a clock state or a clock tick
 let _timeHeld = false;
 let _movableIds = [];
+let _frozenLocBaselines = {};
+
+function captureFrozenLocBaselines(state, movableIds) {
+    const next = {};
+    const pres = state && state.presence ? state.presence : {};
+    const ids = Object.keys(pres);
+    for (let i = 0; i < ids.length; i++) {
+        const cid = ids[i];
+        if (movableIds.indexOf(cid) !== -1) continue;
+        const pr = pres[cid];
+        if (!pr) continue;
+        const loc = pr.locationId && state.locations[pr.locationId] ? state.locations[pr.locationId] : null;
+        const sub = loc && pr.subZoneId ? (loc.subZones || []).find(function (z) { return z.id === pr.subZoneId; }) : null;
+        next[cid] = {
+            locationId: pr.locationId || "",
+            locationName: loc ? loc.name : "",
+            subZoneId: pr.subZoneId || "",
+            subZoneName: sub ? sub.name : ""
+        };
+    }
+    _frozenLocBaselines = next;
+}
+
+function buildFrozenLocThawReports(state) {
+    const entries = [];
+    const baselines = _frozenLocBaselines;
+    _frozenLocBaselines = {};
+    const ids = Object.keys(baselines);
+    for (let i = 0; i < ids.length; i++) {
+        const cid = ids[i];
+        const base = baselines[cid];
+        const pr = state && state.presence ? state.presence[cid] : null;
+        if (!pr) continue;
+        const curLocId = pr.locationId || "";
+        const curSubId = pr.subZoneId || "";
+        if (curLocId === base.locationId && curSubId === base.subZoneId) continue;
+        const loc = curLocId && state.locations[curLocId] ? state.locations[curLocId] : null;
+        const sub = loc && curSubId ? (loc.subZones || []).find(function (z) { return z.id === curSubId; }) : null;
+        const nowLabel = loc ? (sub ? (sub.name + " at " + loc.name) : loc.name) : "somewhere else";
+        const wasLabel = base.locationName ? (base.subZoneName ? (base.subZoneName + " at " + base.locationName) : base.locationName) : "";
+        entries.push({
+            characterId: cid,
+            summary: "Location suddenly changed: now in " + nowLabel + (wasLabel ? (" (was in " + wasLabel + ")") : "") + ".",
+            severity: 2
+        });
+    }
+    return entries;
+}
 
 function updateTimeHoldFromClock(payload) {
     if (!payload || typeof payload !== "object") return;
@@ -6178,7 +6226,8 @@ async function registerAppWithHost() {
             settingsSummary: "World map, schedules, travel & Hook D locations",
             hasBackgroundActivity: true,
             backgroundWeight: 16,
-            skipCachedLaunchRender: true
+            skipCachedLaunchRender: true,
+            handlesTimeThaw: true
         },
         bus: {
             subscribe: [
@@ -6189,7 +6238,8 @@ async function registerAppWithHost() {
                 "naiphone:scene:switched",
                 "naiphone:plans:*",
                 "naiphone:location:*",
-                "naiphone:schedule:*"
+                "naiphone:schedule:*",
+                "naiphone:time:thawCollect"
             ],
             provides: [
                 { topic: "naiphone:location:*", priority: 60, providerId: APP_ID },
@@ -9320,7 +9370,11 @@ async function processClockTick(payload) {
         clock: (payload && payload.clock) || _clockInfo.clock
     };
     _clockSeen = true;
+    const wasHeld = _timeHeld;
     updateTimeHoldFromClock(payload);
+    if (!wasHeld && _timeHeld) {
+        captureFrozenLocBaselines(state, _movableIds);
+    }
 
     if (reason !== "sync" && tickSeq > 0 && tickSeq <= state.lastProcessedTickSeq) {
         return;
@@ -20906,7 +20960,18 @@ async function handleUiEvent(data) {
             }
             // 1.0.23: the chosen sub-zone. Before, it was always the first one.
             const subId = pickValidSubZoneId(dest, _modalMoveSubZoneId);
-            await initiateCharacterTravel(state, cid, dest, subId, act, { instant: true, allowPrivate: true });
+            if (_timeHeld && !canActInTime(cid)) {
+                const pr = state.presence[cid];
+                pr.locationId = dest.id;
+                pr.subZoneId = subId;
+                pr.status = "present";
+                pr.travelTargetLocationId = null;
+                pr.travelEtaMinutes = 0;
+                pr.travelElapsedMinutes = 0;
+                pr.activityText = act;
+            } else {
+                await initiateCharacterTravel(state, cid, dest, subId, act, { instant: true, allowPrivate: true });
+            }
             setCharacterPin(state, cid, 120);
             await saveState(state);
             await syncHostContextAndHooks(state);
@@ -21948,6 +22013,21 @@ async function handleIncomingMessage(arg0, arg1) {
     // ── Hook B: World Clock Tick ────────────────────────────────────────────
     if (msgType === "naiphone:clock:tick") {
         await processClockTick(data);
+        return;
+    }
+
+    if (msgType === "naiphone:time:thawCollect") {
+        const state = await loadState();
+        _timeHeld = false;
+        _movableIds = [];
+        const entries = buildFrozenLocThawReports(state);
+        try { await syncHostContextAndHooks(state); } catch (e) {}
+        await sendToHost({
+            type: "naiphone:time:thawReport",
+            requestId: String(data && data.requestId || ""),
+            appId: APP_ID,
+            entries: entries
+        }, false);
         return;
     }
 

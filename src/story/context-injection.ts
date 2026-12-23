@@ -164,6 +164,11 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     } catch (e) { alwaysEntry = null; }
     let timeEntry: any = null;
     try { timeEntry = await storyTimeLorebookEntry(); } catch (e) { timeEntry = null; }
+    let thawEntry: any = null;
+    try {
+        const thawBlock = getPendingThawContextBlock();
+        if (thawBlock) thawEntry = { name: "⚡ Sudden Changes", content: thawBlock, appearWithPermanent: true, active: true };
+    } catch (e) { thawEntry = null; }
     let arcEntry: any = null;
     try {
         arcEntry = await storyArcLorebookEntry();
@@ -173,7 +178,7 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
             if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it. Never mention this note. ]`;
         }
     } catch (e) { arcEntry = null; }
-    if (!arcEntry && !timeEntry && !alwaysEntry) return base;
-    const entries = [...((base && base.temporaryLorebookEntries) || []), ...(alwaysEntry ? [alwaysEntry] : []), ...(timeEntry ? [timeEntry] : []), ...(arcEntry ? [arcEntry] : [])];
+    if (!arcEntry && !timeEntry && !alwaysEntry && !thawEntry) return base;
+    const entries = [...((base && base.temporaryLorebookEntries) || []), ...(alwaysEntry ? [alwaysEntry] : []), ...(thawEntry ? [thawEntry] : []), ...(timeEntry ? [timeEntry] : []), ...(arcEntry ? [arcEntry] : [])];
     return { ...(base || {}), temporaryLorebookEntries: entries };
 };

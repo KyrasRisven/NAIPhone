@@ -167,6 +167,10 @@ function createPulseHarness(opts = {}) {
       hostState.rewriteReady = { requestId: msg.requestId, slots: JSON.parse(JSON.stringify(hostState.contextSlots)) };
       return;
     }
+    if (t === "naiphone:time:thawReport") {
+      hostState.broadcasts.push(msg);
+      return;
+    }
     if (t === "app:set-context") {
       const slot = msg.slot || "default";
       if (msg.enabled === false) {
@@ -4843,6 +4847,12 @@ test("74. Frozen-time deferred banking and simultaneous thaw burst", async () =>
       .map(v => [v.body, v.sharedBody, ...(v.sections || []).map(s => s.body), ...(v.threadSections || []).map(s => s.body)].join("\n"))
       .join("\n");
     assert.ok(allCtx.includes("Sudden rush:") || allCtx.includes("Sudden shock:"), "context must include Sudden rush/shock");
+
+    // Verify naiphone:time:thawCollect replies with naiphone:time:thawReport.
+    await h.sendHook({ type: "naiphone:time:thawCollect", requestId: "req_thaw_74" });
+    const report = (h.host.broadcasts || []).find(m => m && m.type === "naiphone:time:thawReport" && m.requestId === "req_thaw_74");
+    assert.ok(report && Array.isArray(report.entries) && report.entries.length > 0, "thawCollect must reply with thawReport entries");
+    assert.ok(report.entries.some(e => e.characterId === "char_mira" && e.summary && e.summary.length > 0), "thawReport must summarize char_mira");
   } finally { h.dispose(); }
 });
 

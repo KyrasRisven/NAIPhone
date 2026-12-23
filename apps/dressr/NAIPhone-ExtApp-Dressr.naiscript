@@ -1763,7 +1763,8 @@ async function registerWithHost(): Promise<void> {
             settingsSummary: "closets, saved outfits, wardrobe mode, LLM prompts",
             // 1.1.0: nothing left to do in the background without wishlists and shipping.
             hasBackgroundActivity: false,
-            skipCachedLaunchRender: true
+            skipCachedLaunchRender: true,
+            handlesTimeThaw: true
         },
         bus: {
             subscribe: [
@@ -1771,6 +1772,7 @@ async function registerWithHost(): Promise<void> {
                 "naiphone:gallery:purged",
                 "naiphone:location:invalidated",
                 "naiphone:outfit:*",
+                "naiphone:time:thawCollect",
                 "dressr:outfit:*"
             ],
             provides: [
@@ -4556,6 +4558,72 @@ const COLD_DEGREES = 8;
 
 let _ambientClock: { night: boolean; wet: boolean; cold: boolean } | null = null;
 let _ambientQueue: Promise<void> = Promise.resolve();
+let _timeHeld = false;
+let _movableIds: string[] = [];
+let _frozenOutfitBaselines: Record<string, { itemIds: string[]; namesById: Record<string, string>; flags: Record<string, boolean> }> = {};
+
+function captureFrozenOutfitBaselines(state: DressrState, movableIds: string[]): void {
+    const next: Record<string, { itemIds: string[]; namesById: Record<string, string>; flags: Record<string, boolean> }> = {};
+    for (const cid of Object.keys(state.wardrobes || {})) {
+        if (movableIds.indexOf(cid) !== -1) continue;
+        const eq = getEquippedItemsForCharacter(state, cid);
+        const cov = computeCoverageForCharacter(state, cid);
+        const namesById: Record<string, string> = {};
+        const itemIds: string[] = [];
+        for (const it of eq.wearable) {
+            itemIds.push(it.id);
+            namesById[it.id] = it.name;
+        }
+        next[cid] = {
+            itemIds,
+            namesById,
+            flags: {
+                isNude: !!cov.flags.isNude,
+                isTopless: !!cov.flags.isTopless,
+                isBottomless: !!cov.flags.isBottomless,
+                isCommando: !!cov.flags.isCommando,
+                isBraless: !!cov.flags.isBraless
+            }
+        };
+    }
+    _frozenOutfitBaselines = next;
+}
+
+function buildFrozenOutfitThawReports(state: DressrState): { characterId: string; summary: string; severity: number }[] {
+    const entries: { characterId: string; summary: string; severity: number }[] = [];
+    const baselines = _frozenOutfitBaselines;
+    _frozenOutfitBaselines = {};
+    for (const cid of Object.keys(baselines)) {
+        const base = baselines[cid];
+        if (!state.wardrobes[cid]) continue;
+        const eq = getEquippedItemsForCharacter(state, cid);
+        const cov = computeCoverageForCharacter(state, cid);
+        const curIds = new Set(eq.wearable.map(it => it.id));
+        const baseIds = new Set(base.itemIds);
+        const removed = base.itemIds.filter(id => !curIds.has(id)).map(id => base.namesById[id] || "item");
+        const added = eq.wearable.filter(it => !baseIds.has(it.id)).map(it => it.locked ? `${it.name} (locked)` : it.name);
+        const states: string[] = [];
+        if (cov.flags.isNude && !base.flags.isNude) states.push("completely naked");
+        else {
+            if (cov.flags.isTopless && !base.flags.isTopless) states.push("topless");
+            if (cov.flags.isBottomless && !base.flags.isBottomless) states.push("bottomless");
+        }
+        if (cov.flags.isCommando && !base.flags.isCommando) states.push("commando / underwear missing");
+        if (cov.flags.isBraless && !base.flags.isBraless) states.push("braless / bra missing");
+        const parts: string[] = [];
+        if (removed.length) parts.push(`removed ${removed.join(", ")}`);
+        if (added.length) parts.push(`now wearing ${added.join(", ")}`);
+        if (states.length) parts.push(`now ${states.join(", ")}`);
+        if (parts.length) {
+            entries.push({
+                characterId: cid,
+                summary: `Clothing suddenly changed: ${parts.join("; ")}.`,
+                severity: states.length ? 3 : 2
+            });
+        }
+    }
+    return entries;
+}
 
 // A naiphone:clock:tick message. True when something that matters here changed.
 function noteAmbientClock(data: any): boolean {
@@ -14635,7 +14703,36 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
 
     // 1.15.0: Hook B, the clock and the weather
     if (msgType === "naiphone:clock:tick") {
-        if (noteAmbientClock(data)) await queueAmbientCheck();
+        const wasHeld = _timeHeld;
+        if (data?.timeHold && typeof data.timeHold === "object") {
+            _timeHeld = true;
+            _movableIds = Array.isArray(data.timeHold.movableIds) ? data.timeHold.movableIds.map(String) : [];
+        } else if (data?.clock && typeof data.clock === "object" && typeof data.clock.held === "boolean") {
+            _timeHeld = data.clock.held === true;
+            if (!_timeHeld) _movableIds = [];
+        } else if (data?.timeHold === null) {
+            _timeHeld = false;
+            _movableIds = [];
+        }
+        if (!wasHeld && _timeHeld) {
+            const state = await loadState();
+            captureFrozenOutfitBaselines(state, _movableIds);
+        }
+        if (noteAmbientClock(data) && !_timeHeld) await queueAmbientCheck();
+        return;
+    }
+    if (msgType === "naiphone:time:thawCollect") {
+        const state = await loadState();
+        _timeHeld = false;
+        _movableIds = [];
+        const entries = buildFrozenOutfitThawReports(state);
+        try { await syncDressrStoryContext(state); } catch {}
+        await sendToHost({
+            type: "naiphone:time:thawReport",
+            requestId: String(data?.requestId || ""),
+            appId: DRESSR_APP_ID,
+            entries
+        });
         return;
     }
 

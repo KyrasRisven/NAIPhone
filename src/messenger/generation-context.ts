@@ -924,6 +924,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     try {
         const _extMembers = contact.isGroup ? (contact.memberIds || []) : [contactId];
         _extChatSystemBlocks = await getActiveExternalChatContextBlocks(contactId, threadId, "system", _extMembers, currentPersonaId);
+        const _thawBlock = getPendingThawContextBlock(_extMembers);
+        if (_thawBlock) _extChatSystemBlocks.push(_thawBlock);
     } catch {}
 
     // ── Section 1 ([system]): Pure Static Behavioral Rules ONLY ──────────────

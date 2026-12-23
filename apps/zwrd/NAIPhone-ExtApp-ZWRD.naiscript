@@ -660,6 +660,18 @@ async function handleIncomingMessage(arg0, arg1) {
         });
     }
     if (t === "naiphone:time:messageHeld") return enqueue(function () { return onMessageHeld(data); });
+    if (t === "naiphone:time:thawReacted") {
+        const ids = Array.isArray(data.contactIds) ? data.contactIds.map(String) : [];
+        if (ids.length > 0) {
+            return enqueue(async function () {
+                const state = await loadState();
+                const before = state.waiting.length;
+                state.waiting = state.waiting.filter(function (w) { return ids.indexOf(w.contactId) === -1; });
+                if (state.waiting.length !== before) await afterChange();
+            });
+        }
+        return;
+    }
     if (t === "naiphone:time:holdChanged") {
         // The player let time go in Clock Settings. Changes that ZWRD asked for need no answer.
         if (data.held === false && data.appId === APP_ID && data.reason === "player") return enqueue(function () { return resumeTime("", true); });

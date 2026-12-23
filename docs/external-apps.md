@@ -31,6 +31,7 @@ Every `naiphone-ext/1.0` message carries `protocol: "naiphone-ext/1.0"`, `type`,
 | `supportsHexHitNow` | The app handles the Hex screen's "hit now" itself. |
 | `handlesReplyRewrite` | Since 1.13. The app gets `naiphone:thread:replyRewrite` before a Redo or Swipe, and answers it. |
 | `handlesChannelChange` | Since 1.14. Before the first words of a voice call, NAIPhone waits for the app's answer to `naiphone:thread:channelChanged`. |
+| `handlesTimeThaw` | Since 1.19. When a time hold ends, NAIPhone sends `naiphone:time:thawCollect` and waits up to 1.5 s for `naiphone:time:thawReport` so all deferred changes combine into one unified reaction. |
 | `version` | The app's own version, such as `"1.0.42"` (since 1.8). Settings › Debug info lists it. |
 
 Since API `1.18`, the `app:register` envelope also accepts an optional sibling `bus` object (`{ subscribe?, provides?, replace? }`) to register Bus Switch routes in the same handshake message. See [Bus Switch](#bus-switch-api-118-hooks-19).
@@ -140,6 +141,11 @@ An app with its own timers in real time can subscribe to `naiphone:time:holdChan
 | --- | --- | --- |
 | `naiphone:time:holdChanged` | Core → Broadcast | `{ held, appId, hold: { appId, label, movableIds, startedAt } \| null, reason ("app" \| "player" \| "app_left"), updatedAt }` |
 | `naiphone:time:messageHeld` | Core → Broadcast | `{ contactId, threadId, displayName, isGroup, personaId, presentIds, kind ("text" \| "do" \| "narrate"), partial, emitsPassage, updatedAt }` when the player writes to somebody frozen |
+| `naiphone:time:thawCollect` | Core → App | `{ requestId, prevHold, updatedAt }` sent on thaw to scripts registered with `handlesTimeThaw: true` |
+| `naiphone:time:thawReport` | App → Core | `{ requestId, appId, entries: [{ characterId, summary, severity?, climaxCount? }] }` answering `naiphone:time:thawCollect` |
+| `naiphone:time:thawSummary` | Core → Broadcast | `{ byCharacterId, updatedAt }` merged summary of deferred changes reported on thaw |
+| `naiphone:time:thawReaction` | Core → Broadcast | `{ targetType: "stream", streamId, characterId, summary, visibleToPlayer, updatedAt }` asking a live stream to react once to all thaw changes |
+| `naiphone:time:thawReacted` | Core → Broadcast | `{ contactIds, updatedAt }` after Core triggers the single unified thaw reaction |
 
 ---
 

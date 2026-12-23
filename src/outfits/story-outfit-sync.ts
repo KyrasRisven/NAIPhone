@@ -380,6 +380,7 @@ async function runStoryNarrativeOutfitScan(generationNodeId: number): Promise<vo
     let nearbyIds: string[] = [];
     try { nearbyIds = await contactsInPersonaRoom(); } catch { }
     void broadcastNarrativePassage(delta, priorParts.join("\n"), "story", [], { nearbyIds });
+    if (!_timeHold) consumePendingThawFor();
     if (!(await isNarrativeOutfitSyncEnabled())) return;
     await enqueueNarrativeOutfitScan(delta, priorParts.join("\n"), "story");
 }

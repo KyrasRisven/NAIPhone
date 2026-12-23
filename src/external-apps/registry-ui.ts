@@ -72,6 +72,7 @@ type ExternalAppManifest = {
     supportsHexHitNow?: boolean;
     handlesReplyRewrite?: boolean;  // 9.1.12 (API 1.13): see announceReplyRewrite
     handlesChannelChange?: boolean;  // 9.1.12 (API 1.14): see noteChannelChange (messenger/calls.ts)
+    handlesTimeThaw?: boolean;  // 9.1.12 (API 1.19): see collectAndTriggerThawReaction (clock/time-hold.ts)
     version?: string;  // 9.1.9 (API 1.8): the app's own version, for Settings › Debug info
     registeredAt: number;
 };
@@ -252,15 +253,15 @@ async function broadcastThreadMessagesRemoved(
 const REPLY_REWRITE_WAIT_MS = 1000;
 const _pendingAppAnswers = new Map<string, { waiting: Set<string>; finish: () => void }>();
 
-async function _scriptsThatHandle(what: "handlesReplyRewrite" | "handlesChannelChange"): Promise<string[]> {
+async function _scriptsThatHandle(what: "handlesReplyRewrite" | "handlesChannelChange" | "handlesTimeThaw"): Promise<string[]> {
     const apps = Array.from(_externalApps.values()).filter(a => a[what] === true && !!a.ownerScriptId);
     if (!apps.length) return [];
     const adult = await readAdultContentEnabled();
     return Array.from(new Set(apps.filter(a => !a.adultOnly || adult).map(a => a.ownerScriptId)));
 }
 
-// Calls send(), then waits until each of these scripts answers with this requestId, 1 second at most.
-async function askScriptsAndWait(scripts: string[], requestId: string, send: () => void): Promise<void> {
+// Calls send(), then waits until each of these scripts answers with this requestId, waitMs at most.
+async function askScriptsAndWait(scripts: string[], requestId: string, send: () => void, waitMs: number = REPLY_REWRITE_WAIT_MS): Promise<void> {
     if (!scripts.length) { send(); return; }
     await new Promise<void>((resolve) => {
         const finish = () => {
@@ -270,7 +271,7 @@ async function askScriptsAndWait(scripts: string[], requestId: string, send: () 
             clearPendingTimer(timerId);
             resolve();
         };
-        const timerId = api.v1.timers.setTimeout(finish, REPLY_REWRITE_WAIT_MS);
+        const timerId = api.v1.timers.setTimeout(finish, waitMs);
         _pendingAppAnswers.set(requestId, { waiting: new Set(scripts), finish });
         send();
     });
