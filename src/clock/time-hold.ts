@@ -8,7 +8,7 @@
 //     the chat without a reply.
 // The hold is only in memory. The app keeps its own state and asks for the hold again after
 // app:registered. So a hold cannot outlive the app that made it: a reload without the app ends it.
-type TimeHold = { appId: string; label: string; movableIds: string[]; startedAt: number };
+type TimeHold = { appId: string; label: string; movableIds: string[]; narrateInPerson: boolean; startedAt: number };
 let _timeHold: TimeHold | null = null;
 
 function canActInTimeHold(characterId: string): boolean {
@@ -40,13 +40,13 @@ async function announceTimeHold(appId: string, reason: "app" | "player" | "app_l
 }
 
 // Returns an error text, or "".
-async function holdTime(appId: string, movable: any): Promise<string> {
+async function holdTime(appId: string, movable: any, narrateInPerson: boolean = true): Promise<string> {
     const app = _externalApps.get(appId);
     if (!app) return "Only a registered app can hold time";
     if (_timeHold && _timeHold.appId !== appId) return `Time is already held by ${_timeHold.label}`;
     const movableIds = Array.from(new Set((Array.isArray(movable) ? movable : []).map(x => String(x || "").trim()).filter(Boolean))).slice(0, 200);
-    if (_timeHold && _timeHold.movableIds.join("\n") === movableIds.join("\n")) return "";
-    _timeHold = { appId, label: app.label, movableIds, startedAt: _timeHold ? _timeHold.startedAt : Date.now() };
+    if (_timeHold && _timeHold.movableIds.join("\n") === movableIds.join("\n") && _timeHold.narrateInPerson === narrateInPerson) return "";
+    _timeHold = { appId, label: app.label, movableIds, narrateInPerson, startedAt: _timeHold ? _timeHold.startedAt : Date.now() };
     await announceTimeHold(appId, "app");
     return "";
 }
@@ -61,8 +61,8 @@ async function releaseTimeHold(appId: string, reason: "app" | "player" | "app_le
 }
 
 // What generateChatReply does while time is held:
-//   "go" = as normal, "quiet" = save the player's message with no reply, "stop" = nothing.
-async function timeHoldGate(contactId: string, userMessage: string | null, quietCall: boolean, kind: "text" | "do" | "narrate" = "text"): Promise<"go" | "quiet" | "stop"> {
+//   "go" = as normal, "quiet" = save the player's message with no reply, "narrate" = narrate the frozen scene, "stop" = nothing.
+async function timeHoldGate(contactId: string, userMessage: string | null, quietCall: boolean, kind: "text" | "do" | "narrate" = "text"): Promise<"go" | "quiet" | "narrate" | "stop"> {
     if (!_timeHold) return "go";
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
@@ -96,11 +96,14 @@ async function timeHoldGate(contactId: string, userMessage: string | null, quiet
         if (!quietCall) api.v1.ui.toast(`${contact.isGroup ? "Everyone here" : contact.displayName} is frozen in time.`, { type: "info" });
         return "stop";
     }
-    const emitsPassage = kind !== "text" && roleplayOn(contact);
+    const threadId = getThreadId(me, contactId, !!contact.isGroup);
+    const isInPerson = contactId === LOCATION_CHAT_ID || (!contact.isGroup && (await getChatChannel(contactId, threadId)) === "in_person");
+    const shouldNarrate = _timeHold.narrateInPerson !== false && isInPerson;
+    const emitsPassage = shouldNarrate || (kind !== "text" && roleplayOn(contact));
     await _broadcastHookMessage({
         type: "naiphone:time:messageHeld",
         contactId,
-        threadId: getThreadId(me, contactId, !!contact.isGroup),
+        threadId,
         displayName: contact.displayName,
         isGroup: !!contact.isGroup,
         personaId: me,
@@ -110,5 +113,5 @@ async function timeHoldGate(contactId: string, userMessage: string | null, quiet
         emitsPassage,
         updatedAt: Date.now()
     });
-    return "quiet";
+    return shouldNarrate ? "narrate" : "quiet";
 }

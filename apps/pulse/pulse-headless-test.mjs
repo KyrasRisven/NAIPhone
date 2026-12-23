@@ -4781,6 +4781,71 @@ test("73. Tier 2 action-state analyzer: script computes arousal, ceilings, trait
   } finally { h.dispose(); }
 });
 
+test("74. Frozen-time deferred banking and simultaneous thaw burst", async () => {
+  const h = createPulseHarness();
+  try {
+    await h.boot();
+    // Freeze time via Hook B.
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 10,
+      currTimestamp: 1000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: true },
+      timeHold: { appId: "test", label: "Test", movableIds: ["__PROTAGONIST__"], startedAt: 1 }
+    });
+    // Five physical frozen passages + Dressr removal + Vibes excitation_delta.
+    for (let i = 0; i < 5; i++) {
+      await h.sendHook({
+        type: "naiphone:narrative:passage",
+        source: "story",
+        personaId: "__PROTAGONIST__",
+        text: `Turn ${i + 1}: Player caresses Mira intimately, sliding a hand between her thighs and touching her clit.`,
+        priorText: "",
+        timeHeld: true,
+        movableIds: ["__PROTAGONIST__"]
+      });
+    }
+    await h.sendHook({
+      type: "naiphone:outfit:coverageUpdated",
+      characterId: "char_mira",
+      diff: { isBaseline: false, newlyExposed: [{ zone: "groin" }, { zone: "chest" }] },
+      snapshot: { flags: { isCommando: true } }
+    });
+    await h.sendHook({
+      type: "naiphone:intimacy:applyEvent",
+      characterId: "char_mira",
+      event: "excitation_delta",
+      delta: 30,
+      eventId: "thaw_ev_1"
+    });
+    const mid = h.getState().personas?.__PROTAGONIST__?.physiology?.char_mira;
+    assert.equal(mid?.arousal || 0, 0, "live arousal must stay 0 while frozen");
+    assert.ok((mid?.frozenBank?.turns || 0) >= 6, `frozenBank must accumulate turns, got ${mid?.frozenBank?.turns}`);
+    assert.ok((mid?.frozenBank?.strippedZones || []).includes("groin"), "frozenBank must record stripped zones");
+
+    // Thaw time via Hook B.
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 11,
+      currTimestamp: 1000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: false },
+      timeHold: null
+    });
+    const post = h.getState().personas?.__PROTAGONIST__?.physiology?.char_mira;
+    assert.equal(post.frozenBank, null, "frozenBank must clear on thaw");
+    assert.ok(post.thawRush && (post.thawRush.arousalJump > 0 || post.thawRush.climaxes > 0), "thaw burst must jump arousal or trigger climax");
+    assert.ok(post.thawRush.strippedZones.includes("groin"), "thawRush must preserve stripped zones");
+    const allCtx = Object.values(h.host.contextSlots || {})
+      .map(v => [v.body, v.sharedBody, ...(v.sections || []).map(s => s.body), ...(v.threadSections || []).map(s => s.body)].join("\n"))
+      .join("\n");
+    assert.ok(allCtx.includes("Sudden rush:") || allCtx.includes("Sudden shock:"), "context must include Sudden rush/shock");
+  } finally { h.dispose(); }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================

@@ -101,7 +101,7 @@ function normalizeState(raw) {
     const f = r.after && typeof r.after === "object" ? r.after : null;
     return {
         version: 1,
-        settings: { limit: LIMITS.indexOf(s.limit) !== -1 ? s.limit : 0, chatButton: s.chatButton !== false },
+        settings: { limit: LIMITS.indexOf(s.limit) !== -1 ? s.limit : 0, chatButton: s.chatButton !== false, narrateFrozen: s.narrateFrozen !== false },
         movers: (Array.isArray(r.movers) ? r.movers : []).map(String),
         active: a ? { wielderId: String(a.wielderId || ""), wielderName: String(a.wielderName || "Player"), seconds: count(a.seconds) } : null,
         after: f ? {
@@ -113,7 +113,16 @@ function normalizeState(raw) {
         } : null,
         waiting: (Array.isArray(r.waiting) ? r.waiting : [])
             .filter(function (w) { return w && w.contactId; })
-            .map(function (w) { return { contactId: String(w.contactId), name: String(w.name || "Someone"), isGroup: w.isGroup === true, personaId: String(w.personaId || "") }; })
+            .map(function (w) {
+                return {
+                    contactId: String(w.contactId),
+                    name: String(w.name || "Someone"),
+                    isGroup: w.isGroup === true,
+                    personaId: String(w.personaId || ""),
+                    fromLocationChat: w.fromLocationChat === true,
+                    notes: Array.isArray(w.notes) ? w.notes.map(String).filter(Boolean).slice(-5) : []
+                };
+            })
             .slice(-MAX_WAITING),
         best: count(r.best)
     };
@@ -261,7 +270,7 @@ function errorText(e) { return String((e && e.message) || e); }
 // Asks NAIPhone to hold time. Returns false (with a message) when it does not.
 async function requestHold(state) {
     try {
-        await rpcCall("holdTime", { movableIds: [state.active.wielderId].concat(state.movers) });
+        await rpcCall("holdTime", { movableIds: [state.active.wielderId].concat(state.movers), narrateInPerson: state.settings.narrateFrozen !== false });
         _hostTooOld = false;
         return true;
     } catch (e) {
@@ -319,7 +328,23 @@ async function countSecond() {
 
 async function onPassage(data) {
     const state = await loadState();
-    if (state.active) { await countSecond(); return; }
+    if (state.active) {
+        if (data && data.source && data.source !== "story" && typeof data.text === "string" && data.text.trim()) {
+            const snippet = data.text.replace(/\s+/g, " ").trim().slice(0, 120);
+            const fromLoc = data.contactId === "location-chat";
+            for (let i = 0; i < state.waiting.length; i++) {
+                const w = state.waiting[i];
+                const match = fromLoc ? w.fromLocationChat === true : (w.contactId === String(data.contactId || ""));
+                if (match) {
+                    if (!Array.isArray(w.notes)) w.notes = [];
+                    if (w.notes[w.notes.length - 1] !== snippet) w.notes.push(snippet);
+                    w.notes = w.notes.slice(-5);
+                }
+            }
+        }
+        await countSecond();
+        return;
+    }
     if (!state.after) return;
     // Only main story passages age the after-stop context, so tapping waiting chats does not expire it early.
     if (data && data.source && data.source !== "story") return;
@@ -337,12 +362,12 @@ async function onMessageHeld(data) {
         for (let i = 0; i < presentIds.length; i++) {
             const pid = presentIds[i];
             if (!state.waiting.some(function (w) { return w.contactId === pid && w.personaId === personaId; })) {
-                state.waiting.push({ contactId: pid, name: nameOf(pid) || "Someone", isGroup: false, personaId: personaId });
+                state.waiting.push({ contactId: pid, name: nameOf(pid) || "Someone", isGroup: false, personaId: personaId, fromLocationChat: true, notes: [] });
             }
         }
         state.waiting = state.waiting.slice(-MAX_WAITING);
     } else if (contactId && !state.waiting.some(function (w) { return w.contactId === contactId && w.personaId === personaId; })) {
-        state.waiting.push({ contactId: contactId, name: String(data.displayName || "Someone"), isGroup: data.isGroup === true, personaId: personaId });
+        state.waiting.push({ contactId: contactId, name: String(data.displayName || "Someone"), isGroup: data.isGroup === true, personaId: personaId, fromLocationChat: false, notes: [] });
         state.waiting = state.waiting.slice(-MAX_WAITING);
     }
     if (data.emitsPassage === true || data.partial === true) {
@@ -378,11 +403,14 @@ async function letReact(contactId, personaId) {
         return;
     }
     const who = state.after ? state.after.wielderName : _persona.displayName;
+    const recap = (w.fromLocationChat && Array.isArray(w.notes) && w.notes.length)
+        ? " (" + w.notes.slice(-4).join(" / ").slice(0, 650) + ")"
+        : "";
     try {
         await rpcCall("sendThreadRoleplay", {
             contactId: contactId,
             source: "ZWRD",
-            text: "Time moves again. Everything that " + who + " did in the stopped time reaches " + (w.isGroup ? "everyone here" : w.name) + " in one instant.",
+            text: "Time moves again. Everything that " + who + " did in the stopped time hits " + (w.isGroup ? "everyone here" : w.name) + " all at once in a single instant." + recap,
             triggerReply: true
         });
     } catch (e) {
@@ -419,7 +447,8 @@ function buildContext(state) {
         return {
             header: "[ TIME MOVES AGAIN ]",
             body: "A moment ago " + w + " stopped time" + (state.after.seconds ? " for about " + secondsText(state.after.seconds) : "") + ". Now time moves as normal. "
-                + "Only " + names + " lived through the stop. For everyone else no time passed: they see only the sudden results, all at once, and do not know the cause unless they know of this power."
+                + "Only " + names + " lived through the stop. For everyone else no time passed, so every physical sensation, touch, displacement, and change from the stop hits them all at once in a single instant. "
+                + "If they knew about this power or agreed to the session beforehand, they recognize what happened; otherwise they feel only the sudden results with no explanation."
         };
     }
     return null;
@@ -538,7 +567,10 @@ async function renderApp() {
             return chip(n ? secondsText(n) : "No limit", state.settings.limit === n, "limit:set", { limit: n });
         }), { flexWrap: "wrap", gap: "6px", margin: "0" })]));
 
-    parts.push(uiRow([chip((state.settings.chatButton ? "✓ " : "") + "⏱️ button in chats", state.settings.chatButton, "chatbutton:toggle")], { margin: "0" }));
+    parts.push(uiRow([
+        chip((state.settings.chatButton ? "✓ " : "") + "⏱️ button in chats", state.settings.chatButton, "chatbutton:toggle"),
+        chip((state.settings.narrateFrozen ? "✓ " : "") + "Narrate frozen scenes", state.settings.narrateFrozen, "narrate:toggle")
+    ], { flexWrap: "wrap", gap: "6px", margin: "0" }));
     if (state.best) parts.push(uiText("Longest stop: " + secondsText(state.best), { fontSize: "0.78em", opacity: "0.7" }));
 
     await sendToHost({
@@ -572,6 +604,11 @@ async function handleUiEvent(data) {
         return afterChange();
     }
     if (data.actionId === "chatbutton:toggle") { state.settings.chatButton = !state.settings.chatButton; return afterChange(); }
+    if (data.actionId === "narrate:toggle") {
+        state.settings.narrateFrozen = !state.settings.narrateFrozen;
+        if (state.active) await requestHold(state);
+        return afterChange();
+    }
     if (data.actionId === "mover:toggle") {
         const id = String(p.id || "");
         if (!id) return;

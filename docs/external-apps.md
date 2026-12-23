@@ -129,7 +129,7 @@ An app can stop time on the phone with the `holdTime` RPC, and let it move again
 
 - The clock does not move, and Core sends no forward `naiphone:clock:tick`. `advanceClock` answers with the time that did not change. The player can still set the clock by hand in Clock Settings.
 - Core rolls no background activity, so no `app:background-tick` and no `app:player-activity-tick` comes.
-- A character who is not in `movableIds` writes no reply, does not answer a call, and does not answer a Scrollr comment. A message from the player to them stays in the chat with no reply. In a group chat, only members in `movableIds` speak. The player's persona can always act.
+- A character who is not in `movableIds` writes no reply, does not answer a call, and does not answer a Scrollr comment. A message from the player to them stays in the chat with no reply. In a group chat, only members in `movableIds` speak. The player's persona can always act. When `narrateInPerson` is `true` (default), an in-person chat whose target speakers are all frozen runs a third-person narrator blurb describing the action and the frozen characters' total stillness instead of staying silent.
 - Redo and Swipe still work.
 
 Only one app can hold time, and only that app can release it. The player can also end a hold in Clock Settings. The hold is only in memory, so save your own state, and call `holdTime` again after `app:registered`. `app:unregister` ends the hold. Core does not tell the AI that time is stopped. Do that with `app:set-context`.
@@ -258,7 +258,7 @@ Use `playerActivity` only for proactive outreach aimed at the player (for exampl
 | `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `skipLocation` (since 1.4: no location from the location provider), the Hook A/D switches of the calling app apply (since 9.1.6), `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
 | `deleteImageRequests` / `getImageRequestsMeta` | `ids`, `sourceApp`, `deleteFromBridge`, `includeSources`, `excludeSources` / `ids` or `category` | `deleted` / `requests`, `defaultModel` |
 | `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot. `advanceClock` moves 366 days at most per call, refuses a number that is not finite, and returns `{ formatted, clock, held, appliedMinutes }` (since 1.19). |
-| `holdTime` / `releaseTime` | `movableIds` (up to 200) / — | `{ hold }` (since 1.19). Stops time on the phone, or lets it move again. Call `holdTime` again to change `movableIds`. It fails while another app holds time. See [Time hold](#time-hold-since-api-119) |
+| `holdTime` / `releaseTime` | `movableIds` (up to 200), `narrateInPerson?` (default `true`) / — | `{ hold }` (since 1.19). Stops time on the phone, or lets it move again. Call `holdTime` again to change `movableIds` or `narrateInPerson`. It fails while another app holds time. See [Time hold](#time-hold-since-api-119) |
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits. A change by an app stays after an undo in the story, so an app that undoes a purchase gives the credits back itself |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
 | `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages. Since 1.14, a message spoken on a voice call has `callId`, and the line for the start or the end of a call has `call` |

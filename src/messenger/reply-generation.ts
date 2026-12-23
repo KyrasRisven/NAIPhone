@@ -49,6 +49,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
     let _sentOne = false;
     // 9.1.11: set before the first wait, or a fast second tap on Send starts a second reply.
     isGeneratingChat = true;
+    let _frozenNarrate = false;
+    const _rawUserInput = typeof userMessage === "string" ? userMessage : "";
     try {
         // 9.1.6: the location chat answers only when someone else is in the player's place.
         if (contactId === LOCATION_CHAT_ID) {
@@ -83,6 +85,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 const _th = await timeHoldGate(contactId, userMessage, contextOptions?.backgroundActivity === true || idleToken !== undefined, _holdKind);
                 if (_th === "stop") { isGeneratingChat = false; _forcedGenSenderId = null; return false; }
                 if (_th === "quiet") skipAI = true;
+                if (_th === "narrate") { _frozenNarrate = true; skipAI = true; }
             }
         }
     } catch (e) { isGeneratingChat = false; throw e; }
@@ -132,32 +135,38 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             if (_cmode === "do") {
                 const _pc = tempState.contacts.find(c => c.lorebookId === tempState.currentPersonaId);
                 const _pn = _pc?.displayName || await resolveDisplayName(tempState.currentPersonaId);
-                // 8.67.0: with "actions can fail" on, the outcome is rolled first.
-                // 9.1.12: with the AI rating on, the difficulty sets the odds. A trivial action has no roll.
-                let _outNote = "";
-                let _difficulty: ActionDifficulty | null = null;
-                let _fit: ActionFit = null;
-                let _doCtx: DoContext | null = null;
-                try { _doCtx = await doContext(tempState, threadId, contactId, currentPersonaId, _pn, userMessage); }
-                catch (e) { api.v1.log(`[Do] no notes about the characters: ${String((e as any)?.message || e)}`); }
-                if (await getRpSwitch("rp_uncertain")) {
-                    if (await getRpSwitch("rp_ai_difficulty")) {
-                        const _rated = await rateActionDifficulty(_doCtx, _pn, userMessage);
-                        _difficulty = _rated?.difficulty || null;
-                        _fit = _rated?.fit || null;
+                if (_frozenNarrate) {
+                    const _actLine = `${_pn} ${userMessage.trim().replace(/^\*+|\*+$/g, "").trim()}`;
+                    await insertBlurbMessage(contactId, _actLine, _pn, false, false, false);
+                    _composeMode.delete(contactId);
+                } else {
+                    // 8.67.0: with "actions can fail" on, the outcome is rolled first.
+                    // 9.1.12: with the AI rating on, the difficulty sets the odds. A trivial action has no roll.
+                    let _outNote = "";
+                    let _difficulty: ActionDifficulty | null = null;
+                    let _fit: ActionFit = null;
+                    let _doCtx: DoContext | null = null;
+                    try { _doCtx = await doContext(tempState, threadId, contactId, currentPersonaId, _pn, userMessage); }
+                    catch (e) { api.v1.log(`[Do] no notes about the characters: ${String((e as any)?.message || e)}`); }
+                    if (await getRpSwitch("rp_uncertain")) {
+                        if (await getRpSwitch("rp_ai_difficulty")) {
+                            const _rated = await rateActionDifficulty(_doCtx, _pn, userMessage);
+                            _difficulty = _rated?.difficulty || null;
+                            _fit = _rated?.fit || null;
+                        }
+                        if (_difficulty !== "trivial") {
+                            const _roll = rollActionOutcome(_difficulty || "normal", await getBaseDifficulty());
+                            _outNote = _roll.note;
+                            api.v1.ui.toast(`\u{1F3B2} ${_difficulty ? `${_difficulty[0].toUpperCase()}${_difficulty.slice(1)}${_fit ? ` (${_fit} at this)` : ""}: ${_roll.label.toLowerCase()}` : _roll.label}`, { type: "info" });
+                        }
                     }
-                    if (_difficulty !== "trivial") {
-                        const _roll = rollActionOutcome(_difficulty || "normal", await getBaseDifficulty());
-                        _outNote = _roll.note;
-                        api.v1.ui.toast(`\u{1F3B2} ${_difficulty ? `${_difficulty[0].toUpperCase()}${_difficulty.slice(1)}${_fit ? ` (${_fit} at this)` : ""}: ${_roll.label.toLowerCase()}` : _roll.label}`, { type: "info" });
-                    }
+                    const _prose = await actionToProse(_pn, _pc?.gender, userMessage, _outNote, _difficulty !== null, _doCtx);
+                    await insertBlurbMessage(contactId, _prose, _pn, false);
+                    // 8.66.0: Do is for one action; the box goes back to Say.
+                    _composeMode.delete(contactId);
                 }
-                const _prose = await actionToProse(_pn, _pc?.gender, userMessage, _outNote, _difficulty !== null, _doCtx);
-                await insertBlurbMessage(contactId, _prose, _pn, false);
-                // 8.66.0: Do is for one action; the box goes back to Say.
-                _composeMode.delete(contactId);
             } else {
-                await insertBlurbMessage(contactId, userMessage, "Narration", false);
+                await insertBlurbMessage(contactId, userMessage, "Narration", false, false, !_frozenNarrate);
             }
             userMessage = null;
         }
@@ -268,6 +277,9 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         const _effectiveContactOnline = await getEffectiveOnlineState(contact);
         // 9.1.12: somebody on a call is there, whatever the online state says.
         if (!_replyAsPersona && (skipAI || (!_openCall && (_effectiveContactOnline.contactOffline || _reactivatedFromOffline)))) {
+            if (_frozenNarrate) {
+                return await generateFrozenSceneNarration(contactId, threadId, currentPersonaId, _rawUserInput, forceDisableImagePrompt, forceRequireImagePrompt, { ...(contextOptions || {}), replyAsPersona: false });
+            }
             if (!onSuccess) await renderChatWindow(contactId, false);
             return;
         }

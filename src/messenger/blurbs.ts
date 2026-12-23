@@ -91,6 +91,85 @@ async function insertBlurbMessage(contactId: string, text: string, source: strin
     if (render && _currentScreen === contactId) await renderChatWindow(contactId, false);
     return id;
 }
+
+// 9.1.12: Narrate an in-person action while every target speaker is frozen in time.
+// Produces one third-person blurb detailing the action and the frozen character's total stillness,
+// then emits a single combined narrative passage so wardrobe/physiology apps see both halves.
+async function generateFrozenSceneNarration(
+    contactId: string,
+    threadId: string,
+    currentPersonaId: string,
+    rawUserInput: string,
+    forceDisableImagePrompt: boolean,
+    forceRequireImagePrompt: boolean,
+    contextOptions?: ChatContextBuildOptions
+): Promise<boolean> {
+    const _setTyping = async (on: boolean) => {
+        try {
+            const c = await getAppCache();
+            if (on) {
+                c.chat_sim_typing_for = contactId;
+                delete c.chat_sim_typing_as_persona;
+            } else {
+                delete c.chat_sim_typing_for;
+            }
+            await saveAppCache(c);
+        } catch { }
+    };
+    await _setTyping(true);
+    if (_currentScreen === contactId) await renderChatWindow(contactId, true);
+    try {
+        const state = await getChatState();
+        const contact = state.contacts.find(c => c.lorebookId === contactId);
+        if (!contact) return false;
+        const currentPersonaName = await resolveDisplayName(currentPersonaId);
+        const frozenIds = contact.isGroup
+            ? (contact.memberIds || []).filter(id => id !== currentPersonaId && !canActInTimeHold(id))
+            : [contactId];
+        const frozenNames = frozenIds
+            .map(id => state.contacts.find(c => c.lorebookId === id)?.displayName || "")
+            .filter(Boolean);
+        const frozenLabel = frozenNames.length === 0
+            ? "the frozen character"
+            : frozenNames.length === 1
+                ? frozenNames[0]
+                : frozenNames.slice(0, -1).join(", ") + " and " + frozenNames[frozenNames.length - 1];
+
+        const ctx = await buildChatGenerationContext(contactId, true, forceDisableImagePrompt, forceRequireImagePrompt, contextOptions);
+        if (!ctx) return false;
+        ctx.messages.push({
+            role: "user",
+            content: `[ NARRATE FROZEN SCENE ONLY ]\n`
+                + `Time is stopped. ${frozenLabel} ${frozenNames.length > 1 ? "are" : "is"} completely frozen in place and CANNOT move, speak, think, feel, notice, or react.\n`
+                + `Write 2 to 4 sentences of vivid third-person narration continuing directly from what ${currentPersonaName} just did in the transcript above. `
+                + `Describe the concrete physical result of ${currentPersonaName}'s action (posture, touch, clothing displacement, physical state) and explicitly detail ${frozenLabel}'s motionless, unblinking, unresponsive stillness.\n`
+                + `Never write dialogue, thoughts, or voluntary movement for any frozen character. Output only the narration with no character name prefix and no brackets.`
+        });
+        const maxTok = Math.max(220, Math.min(420, Number(ctx.chatParams?.max_tokens) || 300));
+        const res = await routedGenerate(ctx.messages as any, { ...ctx.chatParams, max_tokens: maxTok });
+        const rawOut = String(res?.choices?.[0]?.text || "");
+        try { await appendOutputTokenUsage(rawOut, String(ctx.chatParams?.model || ""), "Frozen Narration"); } catch { }
+        let cleaned = stripReasoningArtifacts(rawOut).trim();
+        cleaned = cleaned
+            .replace(/^(narration\s*:\s*)/i, "")
+            .replace(/^[\u27ea\s]+|[\u27eb\s]+$/g, "")
+            .replace(/^["\u201c]|["\u201d]$/g, "")
+            .replace(/\s*\n+\s*/g, " ")
+            .trim();
+        if (!cleaned) return false;
+
+        const nid = await insertBlurbMessage(contactId, cleaned, "Narration", true, false, false, "", "", threadId);
+        const combined = rawUserInput.trim() ? `${currentPersonaName}: ${rawUserInput.trim()}\n${cleaned}` : cleaned;
+        queueNarrativeOutfitText(contactId, combined, "rp", "", nid || "");
+        return true;
+    } catch (e) {
+        api.v1.error("[FrozenNarration] failed:", e);
+        return false;
+    } finally {
+        await _setTyping(false);
+        if (_currentScreen === contactId) await renderChatWindow(contactId, false);
+    }
+}
 // Pull narration out of a character's reply: text inside the blurb marker, or
 // (as a fallback, because models forget the marker) a whole paragraph that is
 // one *action*. Short inline *actions* stay in the text. One blurb per reply.

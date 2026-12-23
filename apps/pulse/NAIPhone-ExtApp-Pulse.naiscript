@@ -860,7 +860,7 @@ const vui = {
         ...(opts.keepTyped === true ? { keepTyped: true } : {}),
         ...(typeof opts.placeholder === "string" ? { placeholder: opts.placeholder } : {}),
         ...(opts.disabled ? { disabled: true } : {}),
-        ...(opts.style ? { style: opts.style } : {}),
+        style: { fontSize: "16px", minHeight: "38px", minWidth: "0", boxSizing: "border-box", ...(opts.style || {}) },
         ...(changeActionId && opts.immediate === true ? { changeActionId, immediate: true } : {}),
         ...(submitActionId ? { submitActionId } : {})
       };
@@ -901,7 +901,7 @@ const vui = {
         label: opts.label,
         initialValue: !!opts.initialValue,
         ...(opts.disabled ? { disabled: true } : {}),
-        ...(opts.style ? { style: opts.style } : {}),
+        style: { minHeight: "36px", padding: "4px 2px", alignItems: "center", ...(opts.style || {}) },
         ...(changeActionId ? { changeActionId, immediate: true } : {})
       };
     }
@@ -993,6 +993,29 @@ type PulseMark = {
   clearsOnBathe?: boolean;
 };
 
+type PulseFrozenBank = {
+  rawExc: number;
+  rawSens: number;
+  directTurns: number;
+  touchTurns: number;
+  climaxCount: number;
+  exposureGain: number;
+  strippedZones: string[];
+  sceneKey: string;
+  turns: number;
+};
+
+type PulseThawRush = {
+  atTs: number;
+  turns: number;
+  arousalJump: number;
+  climaxes: number;
+  overstimulated: boolean;
+  strippedZones: string[];
+  shyShock: boolean;
+  remainingPassages: number;
+};
+
 type PulsePhysiology = {
   arousal: number;
   composure: number;
@@ -1016,6 +1039,8 @@ type PulsePhysiology = {
   recentLinkEcho: any | null;
   offscreenLinkHits: any[];
   recentLog?: { time: string; text: string; sourcePassageHash?: string; sourceMsgIds?: string[] }[];
+  frozenBank?: PulseFrozenBank | null;
+  thawRush?: PulseThawRush | null;
   lastUpdatedTs: number;
 };
 
@@ -1202,8 +1227,129 @@ function defaultPhysiology(poise: string = "mid", traits: string[] = [], nowTs: 
     recentLinkEcho: null,
     offscreenLinkHits: [],
     recentLog: [],
+    frozenBank: null,
+    thawRush: null,
     lastUpdatedTs: nowTs
   };
+}
+
+function ensureFrozenBank(phy: PulsePhysiology, sceneKey: string): PulseFrozenBank {
+  if (!phy.frozenBank) {
+    phy.frozenBank = {
+      rawExc: 0, rawSens: 0, directTurns: 0, touchTurns: 0, climaxCount: 0,
+      exposureGain: 0, strippedZones: [], sceneKey: sceneKey || "", turns: 0
+    };
+  } else if (sceneKey && !phy.frozenBank.sceneKey) {
+    phy.frozenBank.sceneKey = sceneKey;
+  }
+  return phy.frozenBank;
+}
+
+function bankFrozenPassageForEntity(
+  state: PulseState,
+  personaId: string,
+  eid: string,
+  mode: "sexting" | "call" | "in_person" | "story",
+  sceneKey: string,
+  text: string
+): boolean {
+  if (mode !== "story" && mode !== "in_person") return false;
+  if (!eid || !isEntityAdult(eid)) return false;
+  const phy = ensurePhysiology(state, personaId, eid);
+  const prof = getEffectiveProfile(state, eid, false);
+  const scan = scanTextForCues(text, prof, effectiveTraits(prof, phy), mode, collectModifierTriggers(phy));
+  if (!scan.hasTouch && !scan.hasExplicit && !scan.hasClimax) return false;
+  const bank = ensureFrozenBank(phy, sceneKey);
+  bank.turns += 1;
+  bank.rawExc += Math.max(0, Math.round(scan.rawExc));
+  bank.rawSens += Math.max(0, Math.round(scan.rawSens));
+  if (scan.hasExplicit || scan.hasClimax) bank.directTurns += 1;
+  else if (scan.hasTouch) bank.touchTurns += 1;
+  if (scan.hasClimax) bank.climaxCount += 1;
+  if (sceneKey) bank.sceneKey = sceneKey;
+  return true;
+}
+
+async function flushFrozenBanks(state: PulseState, nowTs: number): Promise<boolean> {
+  let flushedAny = false;
+  for (const pid of Object.keys(state.personas)) {
+    const pData = state.personas[pid];
+    if (!pData || !pData.physiology) continue;
+    for (const cid of Object.keys(pData.physiology)) {
+      const phy = pData.physiology[cid];
+      const bank = phy && phy.frozenBank;
+      if (!bank || (bank.turns <= 0 && bank.rawExc <= 0 && bank.climaxCount <= 0 && bank.strippedZones.length === 0)) continue;
+      phy.frozenBank = null;
+      if (!isEntityAdult(cid)) continue;
+      flushedAny = true;
+      const beforeArousal = phy.arousal;
+      const prof = getEffectiveProfile(state, cid, cid === pid);
+      const traits = effectiveTraits(prof, phy);
+      const sensScale = getModifierScale(phy, "sensitivity");
+      const scKey = bank.sceneKey || "story";
+      const scMode: PulseScene["mode"] = scKey === "story" ? "story" : "in_person";
+      const isGrp = scKey === "story" || scKey === LOCATION_CHAT_ID || _contacts.some(c => c && c.isGroup && c.lorebookId === scKey);
+      const sc = ensureScene(state, pid, scKey, scMode, isGrp ? "" : cid, isGrp, nowTs);
+      sc.active = true;
+      if (cid !== pid && sc.participantIds.indexOf(cid) === -1) sc.participantIds.push(cid);
+      ensureParticipant(state, pid, sc, cid);
+      if (bank.directTurns > 0 || bank.climaxCount > 0) sc.stage = "escalation";
+      else if (sc.stage === "banter") sc.stage = "tension";
+
+      phy.sensitivity = clamp(phy.sensitivity + Math.round((bank.rawSens + Math.min(20, bank.turns * 3)) * sensScale), 0, 100);
+      let remExc = Math.min(240, bank.rawExc + (bank.climaxCount > 0 ? bank.climaxCount * 20 : 0));
+      const stimLevel: PulseStimLevel = (bank.directTurns > 0 || bank.climaxCount > 0) ? "direct" : "touch";
+      let climaxes = 0;
+      while (remExc > 0) {
+        const chunk = Math.min(25, remExc);
+        remExc -= chunk;
+        const r = applyExcitationDelta(state, pid, cid, chunk, 0, 0, 0, sc, nowTs, undefined, false, undefined, undefined, stimLevel);
+        if (r.climaxed) climaxes += 1;
+      }
+      const peakCap = Math.min(3, bank.climaxCount);
+      if (peakCap > climaxes && traits.indexOf("no_pleasure") === -1 && traits.indexOf("orgasm_lock") === -1 && traits.indexOf("numbed") === -1) {
+        while (climaxes < peakCap) {
+          triggerClimax(state, pid, cid, sc, nowTs);
+          climaxes += 1;
+        }
+      }
+      if (climaxes > 0 && state.settings.integrations.needr) {
+        await sendNeedrApplyEvent(cid, "release", true, `pulse_thaw_${nowTs}_${cid}`);
+      }
+      if (bank.turns >= 2 || climaxes > 0) {
+        phy.composure = clamp(phy.composure - Math.min(30, bank.turns * 5 + climaxes * 10), 0, 100);
+      }
+      let shyShock = false;
+      if (bank.strippedZones.length > 0) {
+        phy.composure = clamp(phy.composure - Math.min(25, bank.strippedZones.length * 8), 0, 100);
+        const pair = ensurePair(state, cid, pid);
+        if (prof.dynamic === "shy" && pair.familiarity < 40) {
+          applyExcitationDelta(state, pid, cid, 0, 0, 20, 0, sc, nowTs);
+          addBrakeReason(phy, "suddenly exposed");
+          shyShock = true;
+        }
+      }
+      const arousalJump = Math.max(0, Math.round(phy.arousal - beforeArousal));
+      phy.thawRush = {
+        atTs: nowTs,
+        turns: bank.turns,
+        arousalJump,
+        climaxes,
+        overstimulated: phy.overstimulated,
+        strippedZones: bank.strippedZones.slice(0, 6),
+        shyShock,
+        remainingPassages: 2
+      };
+      const summary: string[] = [];
+      if (arousalJump > 0) summary.push(`Arousal +${arousalJump}`);
+      if (climaxes > 0) summary.push(`${climaxes} climax${climaxes === 1 ? "" : "es"}`);
+      if (bank.strippedZones.length > 0) summary.push(`exposed: ${bank.strippedZones.slice(0, 4).join(", ")}`);
+      if (summary.length) {
+        appendRecentLog(phy, `Sudden rush: ${summary.join(", ")}${bank.turns > 1 ? ` (${bank.turns} turns hit at once)` : ""}`, nowTs);
+      }
+    }
+  }
+  return flushedAny;
 }
 
 function defaultPair(): PulsePair {
@@ -2307,10 +2453,22 @@ function handleClockTick(data: any): Promise<void> {
       await saveState(state);
       return;
     }
-    if (wasHeld && !_timeHeld && state.clockMode === "real") {
-      state.lastClockTs = currTs;
-      await saveState(state);
-      return;
+    if (wasHeld && !_timeHeld) {
+      const flushed = await flushFrozenBanks(state, currTs);
+      if (state.clockMode === "real") {
+        state.lastClockTs = currTs;
+        await saveState(state);
+        if (flushed) {
+          await pushAllContexts(state);
+          if (_isOpen) await renderActiveScreen();
+        }
+        return;
+      }
+      if (flushed) {
+        await saveState(state);
+        await pushAllContexts(state);
+        if (_isOpen) await renderActiveScreen();
+      }
     }
     if (prevMode !== state.clockMode) {
       await saveState(state);
@@ -3718,7 +3876,20 @@ function handleNarrativePassage(data: any): Promise<void> {
       const held = data.timeHeld === true || _timeHeld;
       const mov = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
       const activeMentioned = held ? mentioned.filter(id => id === personaId || mov.indexOf(id) !== -1) : mentioned;
-      if (!activeMentioned.length) return;
+      let bankedAny = false;
+      if (held) {
+        const frozenMentioned = mentioned.filter(id => id !== personaId && mov.indexOf(id) === -1);
+        for (const fid of frozenMentioned) {
+          if (bankFrozenPassageForEntity(state, personaId, fid, "story", "story", text)) bankedAny = true;
+        }
+      }
+      if (!activeMentioned.length) {
+        if (bankedAny) {
+          await writeBranchPassages((branch || []).concat([h]).slice(-MAX_APPLIED_STORY));
+          await saveState(state);
+        }
+        return;
+      }
       const sc = ensureScene(state, personaId, "story", "story", "", true, nowTs);
       const withPersona = storyHasPersona(text, String(data.priorText || ""), activeMentioned);
       sc.personaAbsent = !withPersona;
@@ -3734,12 +3905,21 @@ function handleNarrativePassage(data: any): Promise<void> {
         personaId, sceneKey: "story", mode: "story", text, weights, withPersona, spendNudge: true, hash: h,
         leads: (eid, scene) => eid === personaId || scene.participantIds[0] === eid
       }, sc, nowTs);
+      if (!held) {
+        for (const eid of read.readIds) {
+          const phyR = pData.physiology[eid];
+          if (phyR && phyR.thawRush) {
+            phyR.thawRush.remainingPassages -= 1;
+            if (phyR.thawRush.remainingPassages <= 0) phyR.thawRush = null;
+          }
+        }
+      }
       if (deltas) {
         state.appliedStory.push({ personaId, hash: h, atTs: nowTs, ...(read.usedNudge ? { usedNudge: read.usedNudge } : {}), deltas });
         if (state.appliedStory.length > MAX_APPLIED_STORY) state.appliedStory = state.appliedStory.slice(-MAX_APPLIED_STORY);
         if (!early) await writeBranchPassages(nextBranch);
       }
-      if (deltas || read.echoed) {
+      if (deltas || read.echoed || bankedAny) {
         await saveState(state);
         await pushAllContexts(state);
         if (_isOpen) await renderActiveScreen();
@@ -3756,12 +3936,22 @@ function handleNarrativePassage(data: any): Promise<void> {
       ? data.memberIds.map(String)
       : (isGroup ? [] : [contactId, personaId]);
     if (!isThreadAdultSafe(memberIds.concat(nearbyIds))) return;
-    if (data.timeHeld === true || _timeHeld) {
-      const mov = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
-      if (!memberIds.some(id => id !== personaId && mov.indexOf(id) !== -1)) return;
-    }
     if (data.channel === "text" || data.channel === "call" || data.channel === "in_person") _channelByThread[threadId] = data.channel;
     const mode: "sexting" | "call" | "in_person" = data.inPerson === true ? "in_person" : data.channel === "call" ? "call" : "sexting";
+    let bankedChat = false;
+    if (data.timeHeld === true || _timeHeld) {
+      const mov = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
+      const frozenMembers = memberIds.filter(id => id !== personaId && mov.indexOf(id) === -1);
+      if (mode === "in_person") {
+        for (const fid of frozenMembers) {
+          if (bankFrozenPassageForEntity(state, personaId, fid, "in_person", threadId, text)) bankedChat = true;
+        }
+      }
+      if (!memberIds.some(id => id !== personaId && mov.indexOf(id) !== -1)) {
+        if (bankedChat) await saveState(state);
+        return;
+      }
+    }
     const parts: PulseChatPart[] = (Array.isArray(data.messages) ? data.messages : [])
       .map((m: any) => ({ msgId: String(m?.msgId || ""), senderId: String(m?.senderId || ""), text: String(m?.text || "").trim() }))
       .filter((m: PulseChatPart) => m.text);
@@ -3790,13 +3980,22 @@ function handleNarrativePassage(data: any): Promise<void> {
       joined = swiped;
     }
     const { read, deltas } = await applyLivePassage(state, chatPassage(passage, true), chatScene(state, passage, nowTs), nowTs);
+    if (!(data.timeHeld === true || _timeHeld)) {
+      for (const eid of read.readIds) {
+        const phyR = pData.physiology[eid];
+        if (phyR && phyR.thawRush) {
+          phyR.thawRush.remainingPassages -= 1;
+          if (phyR.thawRush.remainingPassages <= 0) phyR.thawRush = null;
+        }
+      }
+    }
     if (deltas) recordChatPassage(state, passage, read.usedNudge, deltas, nowTs);
     else if (joined && prev) {
       // Nothing to record: keep the entry of the Swipe as it was.
       if (scene) scene.nudge = nudgeBefore;
       state.appliedChat.push(prev);
     }
-    if (deltas || read.echoed) {
+    if (deltas || read.echoed || bankedChat) {
       await saveState(state);
       await pushAllContexts(state);
       if (_isOpen) await renderActiveScreen();
@@ -4045,6 +4244,19 @@ function buildDynamicBlockForEntity(
   if (scene.paceLock === "build_slow") {
     lines.push("Pacing: lingers near the edge instead of rushing.");
   }
+  if (phy.thawRush && phy.thawRush.remainingPassages > 0) {
+    const rush = phy.thawRush;
+    const strippedNote = rush.strippedZones.length ? `; clothing suddenly missing or displaced (${rush.strippedZones.join(", ")} exposed)` : "";
+    if (rush.climaxes >= 2 || (rush.climaxes >= 1 && rush.overstimulated)) {
+      lines.push(`Sudden rush: all accumulated sensation just hit ${name} in a single instant, triggering ${rush.climaxes} overwhelming climax${rush.climaxes === 1 ? "" : "es"} and sudden overstimulation${strippedNote}.`);
+    } else if (rush.climaxes === 1) {
+      lines.push(`Sudden rush: all accumulated sensation just hit ${name} at once, triggering a sudden climax${strippedNote}.`);
+    } else if (rush.arousalJump >= 25) {
+      lines.push(`Sudden rush: a huge wave of accumulated sensation just struck ${name} all at once (+${rush.arousalJump} arousal)${strippedNote}.`);
+    } else if (rush.strippedZones.length) {
+      lines.push(`Sudden shock: ${name} suddenly realizes clothing is missing or displaced (${rush.strippedZones.join(", ")} exposed)${rush.shyShock ? ", feeling sudden embarrassment" : ""}.`);
+    }
+  }
   if (scene.nudge && entityId !== personaId) lines.push(`Direction: ${scene.nudge}.`);
   if (!isPlayerInChat) {
     if (scene.mode === "call") {
@@ -4184,6 +4396,7 @@ function isEntityHeated(
   if (activeStimuli(phy, nowTs).length > 0) return true;
   if (bp && bp.selfTouch !== "none") return true;
   if (phy.recentLinkEcho && nowTs - (phy.recentLinkEcho.atTs || 0) < 15) return true;
+  if (phy.thawRush && phy.thawRush.remainingPassages > 0) return true;
   if (scene && scene.active && !!scene.nudge) return true;
   return false;
 }
@@ -4423,8 +4636,8 @@ let _linkPickerOpen: "" | "from" | "to" = "";
 
 function chipStyle(active: boolean, accent: string = PUI.accent, disabled: boolean = false): Record<string, any> {
   return {
-    padding: "5px 9px",
-    fontSize: "0.8em",
+    padding: "7px 11px",
+    fontSize: "0.82em",
     fontFamily: PUI.font,
     margin: "0",
     borderRadius: "8px",
@@ -4432,7 +4645,12 @@ function chipStyle(active: boolean, accent: string = PUI.accent, disabled: boole
     background: active ? `${accent}33` : PUI.surface,
     color: active ? "#fff" : PUI.textDim,
     opacity: disabled ? "0.45" : "1",
-    minWidth: "0"
+    minWidth: "36px",
+    minHeight: "36px",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    boxSizing: "border-box"
   };
 }
 
@@ -4451,7 +4669,7 @@ function sectionHeader(text: string): ExtUiNode {
   return vui.part.text({
     text: text.toUpperCase(),
     style: {
-      fontSize: "0.72em",
+      fontSize: "0.78em",
       fontWeight: "bold",
       letterSpacing: "0.08em",
       color: PUI.textDim,
@@ -4494,7 +4712,7 @@ function labeledInput(opts: {
 
 // 1.3.2: one short line that says what a control does.
 function hintText(text: string): ExtUiNode {
-  return vui.part.text({ text, style: { fontSize: "0.74em", color: PUI.textFaint, margin: "0", lineHeight: "1.35" } });
+  return vui.part.text({ text, style: { fontSize: "0.78em", color: PUI.textFaint, margin: "0", lineHeight: "1.35" } });
 }
 
 const SAVE_TEXT_HINT = "Typed text saves when you tap Save, press Enter, or tap any other button.";
@@ -4645,8 +4863,9 @@ function buildToggleSection(
           width: "100%",
           textAlign: "left",
           justifyContent: "flex-start",
-          padding: "5px 6px",
-          fontSize: "0.78em",
+          padding: "8px 8px",
+          minHeight: "38px",
+          fontSize: "0.82em",
           fontWeight: "bold",
           borderRadius: "6px",
           border: "none",
@@ -4739,7 +4958,7 @@ function buildNavBar(state?: PulseState): ExtUiNode {
   ];
   return vui.part.row({
     style: {
-      gap: "3px",
+      gap: "4px",
       padding: "6px 6px",
       flexShrink: "0",
       background: PUI.bg,
@@ -4750,11 +4969,13 @@ function buildNavBar(state?: PulseState): ExtUiNode {
       style: {
         ...chipStyle(_screen === t.id || (_screen === "profile" && t.id === "contacts")),
         flex: "1 1 auto",
+        minWidth: "0",
+        minHeight: "36px",
         whiteSpace: "nowrap",
         textAlign: "center",
         justifyContent: "center",
         padding: "6px 4px",
-        fontSize: "0.74em"
+        fontSize: "0.78em"
       },
       callback: async () => {
         _confirmAction = "";
@@ -4831,8 +5052,9 @@ function buildGasBrakeLine(state: PulseState, personaId: string, entityId: strin
         width: "100%",
         textAlign: "left",
         justifyContent: "flex-start",
-        padding: "4px 6px",
-        fontSize: "0.78em",
+        padding: "8px 8px",
+        minHeight: "38px",
+        fontSize: "0.8em",
         borderRadius: "6px",
         border: `1px solid ${brakeLoad >= 50 ? "#f9731666" : "rgba(255,255,255,0.12)"}`,
         background: brakeLoad >= 50 ? "rgba(249,115,22,0.14)" : "rgba(255,255,255,0.04)",
@@ -4874,9 +5096,9 @@ function buildGasBrakeLine(state: PulseState, personaId: string, entityId: strin
     nodes.push(vui.part.row({ style: { gap: "4px", flexWrap: "wrap", marginTop: "3px" }, content: chips }));
     const logEntries = (phy.recentLog || []).slice().reverse();
     if (logEntries.length) {
-      nodes.push(vui.part.text({ text: "Recent changes", style: { fontSize: "0.74em", fontWeight: "bold", color: PUI.textDim, margin: "4px 0 1px" } }));
+      nodes.push(vui.part.text({ text: "Recent changes", style: { fontSize: "0.78em", fontWeight: "bold", color: PUI.textDim, margin: "4px 0 1px" } }));
       for (const e of logEntries) {
-        nodes.push(vui.part.text({ text: `${e.time} · ${e.text}`, style: { fontSize: "0.72em", color: PUI.textFaint, margin: "0" } }));
+        nodes.push(vui.part.text({ text: `${e.time} · ${e.text}`, style: { fontSize: "0.78em", color: PUI.textFaint, margin: "0" } }));
       }
     }
   }
@@ -5199,7 +5421,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
       });
       const cardNodes: ExtUiNode[] = [
         vui.part.row({
-          style: { justifyContent: "space-between", alignItems: "center", gap: "6px" },
+          style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" },
           content: [
             vui.part.row({
               style: { alignItems: "center", gap: "6px", flex: "1", minWidth: "0" },
@@ -5210,19 +5432,19 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
             }),
             vui.part.text({
               text: `${refRem > 0 ? `Refr ${refRem}m · ` : ""}${agRem > 0 ? `Afterglow ${agRem}m · ` : ""}Climaxes: ${bp.sceneClimaxCount}`,
-              style: { fontSize: "0.71em", color: PUI.textDim, margin: "0" }
+              style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" }
             })
           ]
         }),
         ...(extChips ? [extChips] : []),
         ...meterGrid(phy),
         vui.part.row({
-          style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
+          style: { gap: "6px", alignItems: "center", flexWrap: "wrap" },
           content: [
-            vui.part.text({ text: "Arousal:", style: { fontSize: "0.74em", color: PUI.textDim, margin: "0" } }),
+            vui.part.text({ text: "Arousal:", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }),
             ...[-15, 15].map(step => vui.part.button({
               text: step > 0 ? "+15" : "-15",
-              style: chipStyle(false, step > 0 ? PUI.accent : PUI.blue),
+              style: { ...chipStyle(false, step > 0 ? PUI.accent : PUI.blue), minWidth: "42px" },
               callback: async () => {
                 const prof = getEffectiveProfile(state, eid, eid === personaId);
                 const traits = effectiveTraits(prof, phy);
@@ -5243,10 +5465,10 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
                 await renderActiveScreen();
               }
             })),
-            vui.part.text({ text: "Poise:", style: { fontSize: "0.74em", color: PUI.textDim, margin: "0 0 0 4px" } }),
+            vui.part.text({ text: "Poise:", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0 0 0 4px" } }),
             ...[-15, 15].map(step => vui.part.button({
               text: step > 0 ? "+15" : "-15",
-              style: chipStyle(false, PUI.blue),
+              style: { ...chipStyle(false, PUI.blue), minWidth: "42px" },
               callback: async () => {
                 const before = phy.composure;
                 phy.composure = clamp(phy.composure + step, 0, 100);
@@ -5282,7 +5504,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
       }
 
       cardNodes.push(vui.part.row({
-        style: { gap: "4px", alignItems: "center", flexWrap: "wrap" },
+        style: { gap: "6px", alignItems: "center", flexWrap: "wrap" },
         content: [
           vui.part.text({ text: "Self-touch:", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }),
           ...VALID_SELF_TOUCH.map(st => vui.part.button({
@@ -5395,7 +5617,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
           ]
         }),
         vui.part.row({
-          style: { gap: "4px", flexWrap: "wrap" },
+          style: { gap: "6px", flexWrap: "wrap" },
           content: PRESET_NUDGES.map(n => vui.part.button({
             text: n.label,
             style: chipStyle(sc.nudge === n.text),
@@ -5409,7 +5631,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
           }))
         }),
         vui.part.row({
-          style: { gap: "4px", alignItems: "center" },
+          style: { gap: "6px", alignItems: "center" },
           content: [
             vui.part.textInput({
               fieldKey: `custom_nudge_${_nudgeInputSeq}`,
@@ -5417,7 +5639,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
               placeholder: "Custom beat note...",
               keepTyped: true,
               immediate: false,
-              style: { flex: "1" },
+              style: { flex: "1", minWidth: "0" },
               onChange: (v) => { _customNudgeDraft = v.slice(0, 140); },
               onSubmit: async (v) => { await setCustomNudge(v); }
             }),
@@ -5436,7 +5658,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
       style: cardStyle(),
       content: [
         vui.part.row({
-          style: { gap: "4px", flexWrap: "wrap" },
+          style: { gap: "6px", flexWrap: "wrap" },
           content: [
             vui.part.button({
               text: "Stop / Pull back",
@@ -5465,7 +5687,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
           ]
         }),
         vui.part.row({
-          style: { gap: "4px", flexWrap: "wrap" },
+          style: { gap: "6px", flexWrap: "wrap" },
           content: [
             vui.part.button({
               text: _confirmAction === "confirm_cool_down" ? "Tap again: reset meters" : "Cool down",
@@ -5522,7 +5744,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
     const preview = buildThreadContext(state, personaId, _selectedSceneKey, nowTs);
     const previewText = [preview.staticBody, preview.dynamicBody].filter(Boolean).join("\n\n") || "(empty — Pulse is silent)";
     items.push(buildToggleSection(`preview_ctx:${_selectedSceneKey}`, `Preview context (~${approxTokens(previewText)} tok)`, () => [
-      vui.part.text({ text: previewText, style: { fontFamily: PUI.mono, fontSize: "0.72em", whiteSpace: "pre-wrap", margin: "0", color: PUI.textDim } }),
+      vui.part.text({ text: previewText, style: { fontFamily: PUI.mono, fontSize: "0.78em", whiteSpace: "pre-wrap", margin: "0", color: PUI.textDim } }),
       ...(!supportsV113 ? [
         vui.part.text({ text: "Copy scene note for Director Whisper", style: { fontSize: "0.78em", color: PUI.textDim, margin: "4px 0 0" } }),
         vui.part.multilineTextInput({ fieldKey: "copy_note_box", initialValue: preview.dynamicBody || preview.staticBody, placeholder: "Copy scene note for Director Whisper" })
@@ -5544,18 +5766,18 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
     for (const c of adults.slice(0, 20)) {
       const pair = ensurePair(state, c.lorebookId, personaId);
       items.push(vui.part.row({
-        style: { ...cardStyle(), alignItems: "center", justifyContent: "space-between", marginBottom: "5px" },
+        style: { ...cardStyle(), alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", marginBottom: "5px" },
         content: [
           avatarNode(c.lorebookId, 30),
           vui.part.column({
             style: { flex: "1", gap: "1px", margin: "0 0 0 6px", minWidth: "0" },
             content: [
               vui.part.text({ text: c.displayName || c.lorebookId, style: { fontWeight: "bold", fontSize: "0.84em", margin: "0", color: PUI.text } }),
-              vui.part.text({ text: `Fam\u00a0${Math.round(pair.familiarity)} · Tension\u00a0${Math.round(pair.tension)}`, style: { fontSize: "0.76em", color: PUI.textDim, margin: "0" } })
+              vui.part.text({ text: `Fam\u00a0${Math.round(pair.familiarity)} · Tension\u00a0${Math.round(pair.tension)}`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } })
             ]
           }),
           vui.part.row({
-            style: { gap: "4px" },
+            style: { gap: "6px" },
             content: [
               vui.part.button({
                 text: "Start",
@@ -5577,7 +5799,7 @@ function buildSceneScreen(state: PulseState): ExtUiNode[] {
       }));
     }
     if (adults.length > 20) {
-      items.push(vui.part.text({ text: `Showing 20 of ${adults.length} adult contacts (open Profiles to browse all).`, style: { fontSize: "0.72em", color: PUI.textFaint, marginTop: "4px" } }));
+      items.push(vui.part.text({ text: `Showing 20 of ${adults.length} adult contacts (open Profiles to browse all).`, style: { fontSize: "0.78em", color: PUI.textFaint, marginTop: "4px" } }));
     }
     if (hiddenCount > 0) {
       items.push(hintText(`${hiddenCount} contact${hiddenCount === 1 ? "" : "s"} hidden (age under 18 or unset).`));
@@ -5599,7 +5821,7 @@ function buildContactsScreen(state: PulseState): ExtUiNode[] {
     // 1.3.2: the host sends typed text only on Enter or a tap. A filter at each key would redraw the field and lose the cursor.
     items.push(hintText("Type a name, then press Enter or tap Filter."));
     items.push(vui.part.row({
-      style: { gap: "4px", alignItems: "center", marginBottom: "6px" },
+      style: { gap: "6px", alignItems: "center", marginBottom: "6px" },
       content: [
         vui.part.textInput({
           fieldKey: "contacts_filter",
@@ -5607,7 +5829,7 @@ function buildContactsScreen(state: PulseState): ExtUiNode[] {
           placeholder: "Filter contacts...",
           keepTyped: true,
           immediate: false,
-          style: { flex: "1" },
+          style: { flex: "1", minWidth: "0" },
           onChange: (v) => { _contactsFilter = v; },
           onSubmit: async (v) => { _contactsFilter = v; await renderActiveScreen(); }
         }),
@@ -5637,7 +5859,7 @@ function buildContactsScreen(state: PulseState): ExtUiNode[] {
           style: { flex: "1", gap: "1px", margin: "0 0 0 6px", minWidth: "0" },
           content: [
             vui.part.text({ text: c.displayName || c.lorebookId, style: { fontWeight: "bold", fontSize: "0.86em", margin: "0", color: PUI.text } }),
-            vui.part.text({ text: `${prof.dynamic} · ${prof.pacing.replace(/_/g, " ")} · Fam\u00a0${Math.round(pair.familiarity)} · Tension\u00a0${Math.round(pair.tension)}${inActive ? " · in a scene" : ""}`, style: { fontSize: "0.76em", color: PUI.textDim, margin: "0" } })
+            vui.part.text({ text: `${prof.dynamic} · ${prof.pacing.replace(/_/g, " ")} · Fam\u00a0${Math.round(pair.familiarity)} · Tension\u00a0${Math.round(pair.tension)}${inActive ? " · in a scene" : ""}`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } })
           ]
         }),
         vui.part.button({
@@ -5675,7 +5897,7 @@ function buildLabeledChoiceRow(
       vui.part.text({ text: label, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }),
       ...(opts?.hint && _showOptionHints ? [hintText(opts.hint)] : []),
       vui.part.row({
-        style: { gap: "4px", flexWrap: "wrap" },
+        style: { gap: "6px", flexWrap: "wrap" },
         content: [
           ...options.map(o => vui.part.button({
             text: o.label,
@@ -5805,7 +6027,7 @@ function buildProfileScreen(state: PulseState): ExtUiNode[] {
     content: [
       meterBar("Familiarity", pair.familiarity, PUI.green),
       meterBar("Tension", pair.tension, PUI.accent),
-      vui.part.text({ text: `Encounters: ${pair.totals.encounters} · Sexting: ${pair.totals.sextingSessions}`, style: { fontSize: "0.73em", color: PUI.textDim, margin: "0" } }),
+      vui.part.text({ text: `Encounters: ${pair.totals.encounters} · Sexting: ${pair.totals.sextingSessions}`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }),
       labeledInput({
         label: "Learned notes (semicolon separated)",
         fieldKey: `learned_${cid}`,
@@ -5992,7 +6214,7 @@ function buildPersonaScreen(state: PulseState): ExtUiNode[] {
     style: cardStyle(),
     content: [
       vui.part.text({ text: `Your Body (${_persona.displayName})`, style: { fontWeight: "bold", fontSize: "0.9em", color: PUI.text, margin: "0" } }),
-      ...(!b.bodyWords ? [vui.part.text({ text: "Choose your body below (Pulse never guesses it from the lorebook).", style: { fontSize: "0.75em", color: "#fde68a", margin: "0" } })] : []),
+      ...(!b.bodyWords ? [vui.part.text({ text: "Choose your body below (Pulse never guesses it from the lorebook).", style: { fontSize: "0.78em", color: "#fde68a", margin: "0" } })] : []),
       buildLabeledChoiceRow(
         "Your body",
         VALID_BODY.map(v => ({ value: v, label: v })),
@@ -6095,7 +6317,7 @@ function buildSettingsScreen(state: PulseState): ExtUiNode[] {
     await renderActiveScreen();
   };
   const items: ExtUiNode[] = [
-    vui.part.text({ text: `Pulse v${APP_VERSION} · Host API ${extClient.hostApiVersion}`, style: { fontSize: "0.73em", color: PUI.textFaint, margin: "0 0 2px" } }),
+    vui.part.text({ text: `Pulse v${APP_VERSION} · Host API ${extClient.hostApiVersion}`, style: { fontSize: "0.78em", color: PUI.textFaint, margin: "0 0 2px" } }),
     ...(!supportsV113 ? [buildBanner("Chat notes and the 💓 chat button need a newer NAIPhone (after 9.1.11).", PUI.blue)] : [])
   ];
 
@@ -6199,7 +6421,7 @@ function buildSettingsScreen(state: PulseState): ExtUiNode[] {
           })
         ]
       }),
-      vui.part.text({ text: "Saves and loads a disabled Pulse Data lorebook entry.", style: { fontSize: "0.71em", color: PUI.textFaint, margin: "0" } }),
+      vui.part.text({ text: "Saves and loads a disabled Pulse Data lorebook entry.", style: { fontSize: "0.78em", color: PUI.textFaint, margin: "0" } }),
       vui.part.button({
         text: _confirmAction === "reset_live" ? "Tap again to clear live meters & scenes" : "Reset current persona live state",
         confirmKey: "reset_live",
@@ -6374,7 +6596,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
     }
     content.push(vui.part.text({ text: "Beat nudge", style: { fontSize: "0.78em", color: PUI.textDim, margin: "4px 0 2px" } }));
     content.push(vui.part.row({
-      style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" },
+      style: { gap: "6px", flexWrap: "wrap", marginBottom: "6px" },
       content: PRESET_NUDGES.map(n => vui.part.button({
         text: n.label,
         style: chipStyle(sc.nudge === n.text),
@@ -6389,7 +6611,7 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
       }))
     }));
     content.push(vui.part.row({
-      style: { gap: "4px", flexWrap: "wrap", marginTop: "4px" },
+      style: { gap: "6px", flexWrap: "wrap", marginTop: "4px" },
       content: [
         vui.part.button({
           text: "Stop / Pull back",
@@ -7303,7 +7525,21 @@ async function handleCoverageUpdated(data: any): Promise<void> {
     applyExcitationDelta(state, personaId, personaId, gain, 0, 0, 0, null, nowTs, undefined, false, undefined, undefined, "touch");
     const prof = getEffectiveProfile(state, cid, false);
     const pair = ensurePair(state, cid, personaId);
-    if (canActInTime(cid, personaId) && prof.dynamic === "shy" && pair.familiarity < 40) {
+    if (!canActInTime(cid, personaId)) {
+      const bank = ensureFrozenBank(ensurePhysiology(state, personaId, cid), "");
+      bank.exposureGain += gain;
+      const zones: string[] = [];
+      for (const item of (diff.newlyExposed || [])) {
+        const z = String(item?.zone || "");
+        if (EXPOSURE_TRIGGER_ZONES.indexOf(z) !== -1 && zones.indexOf(z) === -1) zones.push(z);
+      }
+      if (flags.isCommando === true) zones.push("underwear removed");
+      if (flags.isBraless === true) zones.push("bra removed");
+      if (flags.isNude === true) zones.push("completely naked");
+      for (const z of zones) {
+        if (bank.strippedZones.indexOf(z) === -1 && bank.strippedZones.length < 8) bank.strippedZones.push(z);
+      }
+    } else if (prof.dynamic === "shy" && pair.familiarity < 40) {
       applyExcitationDelta(state, personaId, cid, 0, 0, 20, 0, null, nowTs);
       addBrakeReason(ensurePhysiology(state, personaId, cid), "self-conscious");
     }
@@ -7551,6 +7787,28 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
     const phy = ensurePhysiology(state, personaId, cid);
     const marks = markMeters(state, personaId).filter(m => m.entityId === cid);
     let res: { surged: boolean; climaxed: boolean } | null = null;
+    if (ev !== "revert" && !canActInTime(cid, personaId)) {
+      if (ev === "excitation_delta" || ev === "arousal_delta") {
+        const d = clamp(Number(data.delta) || 0, 0, 40);
+        if (d > 0) {
+          const bank = ensureFrozenBank(phy, "");
+          bank.rawExc += d;
+          bank.directTurns += 1;
+          bank.turns += 1;
+          await saveState(state);
+        }
+        return;
+      }
+      if (ev === "climax" || ev === "solo_climax") {
+        const bank = ensureFrozenBank(phy, "");
+        bank.climaxCount += 1;
+        bank.directTurns += 1;
+        bank.turns += 1;
+        bank.rawExc += 25;
+        await saveState(state);
+        return;
+      }
+    }
     if (ev === "revert") {
       const idx = _inboundEventRing.findIndex(e => e.eventId === data.eventId);
       if (idx !== -1) {
@@ -8405,7 +8663,7 @@ async function suggestProfileFromLorebook(contactId: string): Promise<void> {
         vui.part.text({ text: "Review suggested profile defaults before saving:", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0 0 4px" } }),
         vui.part.column({
           style: cardStyle(),
-          content: summaryRows.length ? summaryRows : [vui.part.text({ text: "No recognized fields found.", style: { fontSize: "0.76em", color: PUI.textFaint, margin: "0" } })]
+          content: summaryRows.length ? summaryRows : [vui.part.text({ text: "No recognized fields found.", style: { fontSize: "0.78em", color: PUI.textFaint, margin: "0" } })]
         })
       ];
 
@@ -8428,7 +8686,7 @@ async function suggestProfileFromLorebook(contactId: string): Promise<void> {
         modalBody.push(sectionHeader("Extended & Fantasy Fields"));
         modalBody.push(vui.part.column({
           style: cardStyle(),
-          content: moreRows.length ? moreRows : [vui.part.text({ text: "No extra fields suggested.", style: { fontSize: "0.76em", color: PUI.textFaint, margin: "0" } })]
+          content: moreRows.length ? moreRows : [vui.part.text({ text: "No extra fields suggested.", style: { fontSize: "0.78em", color: PUI.textFaint, margin: "0" } })]
         }));
       }
 
@@ -8782,7 +9040,7 @@ function buildExternalLayerChips(state: PulseState, personaId: string, entityId:
     }));
   }
   if (!chips.length) return null;
-  return vui.part.row({ style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" }, content: chips });
+  return vui.part.row({ style: { gap: "6px", flexWrap: "wrap", marginBottom: "6px" }, content: chips });
 }
 
 function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "screen" | "modal", onRedraw: () => Promise<void>): ExtUiNode[] {
@@ -8826,7 +9084,7 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
       style: cardStyle(),
       content: [
         ...(adultEntities.length < 2
-          ? [vui.part.text({ text: "Need at least two adult characters (18+) to create a shared sensation link.", style: { fontSize: "0.75em", color: PUI.textDim, margin: "0" } })]
+          ? [vui.part.text({ text: "Need at least two adult characters (18+) to create a shared sensation link.", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } })]
           : [
               buildLabeledChoiceRow(
                 "Preset",
@@ -8922,7 +9180,7 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
   ];
 
   if (!(pData.links || []).length) {
-    content.push(vui.part.text({ text: "No shared sensation links yet. Link two adult characters above so physical sensations carry between them.", style: { fontSize: "0.76em", color: PUI.textDim, margin: "0 0 6px" } }));
+    content.push(vui.part.text({ text: "No shared sensation links yet. Link two adult characters above so physical sensations carry between them.", style: { fontSize: "0.78em", color: PUI.textDim, margin: "0 0 6px" } }));
   }
 
   for (const lnk of pData.links || []) {
@@ -8936,9 +9194,9 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
       style: cardStyle(),
       content: [
         vui.part.row({
-          style: { justifyContent: "space-between", alignItems: "center", gap: "6px" },
+          style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" },
           content: [
-            vui.part.text({ text: `${getContactName(lnk.fromId)} ${lnk.direction === "two_way" ? "↔" : "→"} ${getContactName(lnk.toId)} (${lnk.source})`, style: { fontSize: "0.8em", fontWeight: "bold", color: PUI.text, margin: "0", flex: "1" } }),
+            vui.part.text({ text: `${getContactName(lnk.fromId)} ${lnk.direction === "two_way" ? "↔" : "→"} ${getContactName(lnk.toId)} (${lnk.source})`, style: { fontSize: "0.8em", fontWeight: "bold", color: PUI.text, margin: "0", flex: "1", minWidth: "0" } }),
             vui.part.button({
               text: _confirmAction === rmKey ? "Tap again: remove" : "Remove ×",
               confirmKey: rmKey,
@@ -8960,7 +9218,7 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
         buildLabeledChoiceRow(`Strength (${lnk.strength}x)`, [{ value: "0.5", label: "Dulled 0.5x" }, { value: "1.0", label: "Equal 1x" }, { value: "1.5", label: "Amplified 1.5x" }], strengthStr, async (v) => { lnk.strength = Number(v) || 1.0; await saveAndRedraw(); }),
         vui.part.text({
           text: `${typeof lnk.delay === "number" ? `${lnk.delay} min delay` : (lnk.delay === "next_turn" ? "Next turn" : "Instant")} · ${lnk.climaxMode.replace(/_/g, " ")} · ${lnk.transfer}${typeof lnk.expiresAt === "number" ? ` · Expires in ${Math.max(0, Math.ceil(lnk.expiresAt - nowTs))}m` : ""}`,
-          style: { fontSize: "0.76em", color: PUI.textFaint, margin: "0" }
+          style: { fontSize: "0.78em", color: PUI.textFaint, margin: "0" }
         }),
         buildToggleSection(`link_more:${lnk.linkId}`, "More link options", () => [
           vui.part.text({ text: `Delay (${typeof lnk.delay === "number" ? `${lnk.delay}m` : (lnk.delay === "next_turn" ? "Next turn" : "Instant")})`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "2px 0 0" } }),
@@ -8973,10 +9231,10 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
             }))
           }),
           vui.part.row({
-            style: { gap: "4px", alignItems: "flex-end" },
+            style: { gap: "6px", alignItems: "flex-end" },
             content: [
               vui.part.column({
-                style: { flex: "1", margin: "0" },
+                style: { flex: "1", minWidth: "0", margin: "0" },
                 // 1.3.2: typed text applies on any tap or Enter, not only on Set. Before, it was lost on another tap.
                 content: [labeledInput({ label: "Custom delay (minutes, 1-720)", fieldKey: `ldelay_${lnk.linkId}`, initialValue: customDelayDraft, placeholder: "e.g. 20", scope, onChange: async (v) => { customDelayDraft = v; if (v.trim()) { lnk.delay = normalizeLinkDelay(v); await saveState(state); await pushAllContexts(state); } }, onSubmit: async () => { await saveAndRedraw(); } })]
               }),
@@ -9035,9 +9293,9 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
       content: pending.map((ec: any) => {
         const whenTxt = typeof ec.deliverAtTs === "number" ? `in ${Math.max(0, Math.ceil(ec.deliverAtTs - nowTs))}m` : "Next turn";
         return vui.part.row({
-          style: { justifyContent: "space-between", alignItems: "center", gap: "6px" },
+          style: { justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" },
           content: [
-            vui.part.text({ text: `${getContactName(ec.fromId)} → ${getContactName(ec.toId)} (${whenTxt})`, style: { fontSize: "0.76em", color: PUI.textDim, margin: "0", flex: "1" } }),
+            vui.part.text({ text: `${getContactName(ec.fromId)} → ${getContactName(ec.toId)} (${whenTxt})`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0", flex: "1", minWidth: "0" } }),
             vui.part.button({
               text: "Cancel ×",
               style: chipStyle(false, PUI.red),
@@ -9081,7 +9339,7 @@ function buildLinksContent(state: PulseState, defaultTargetId: string, scope: "s
               })
             ]
           }),
-          ...phy.offscreenLinkHits.map((h: any) => vui.part.text({ text: `${h.seen ? "[seen]" : "[new]"} ${formatOffscreenHit(h)}`, style: { fontSize: "0.72em", color: PUI.textDim, margin: "0" } }))
+          ...phy.offscreenLinkHits.map((h: any) => vui.part.text({ text: `${h.seen ? "[seen]" : "[new]"} ${formatOffscreenHit(h)}`, style: { fontSize: "0.78em", color: PUI.textDim, margin: "0" } }))
         ]
       }));
     }

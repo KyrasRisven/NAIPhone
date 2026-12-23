@@ -414,7 +414,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         if (method === "holdTime" || method === "releaseTime") {
             const appId = sanitizeExtAppId(params.appId || data.appId) || extAppIdForScript(fromScriptId) || "";
             if (_externalApps.get(appId)?.ownerScriptId !== fromScriptId) { await reply(false, undefined, "Unknown app"); return; }
-            const problem = method === "holdTime" ? await holdTime(appId, params.movableIds) : "";
+            const problem = method === "holdTime" ? await holdTime(appId, params.movableIds, params.narrateInPerson !== false) : "";
             if (method === "releaseTime") await releaseTimeHold(appId);
             await reply(!problem, { hold: timeHoldInfo() }, problem || undefined);
             return;
