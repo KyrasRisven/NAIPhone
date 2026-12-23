@@ -4474,8 +4474,12 @@ test("72. Suggest profile from lorebook: second-pass Suggest further generates r
       fantasyNote: "glows faintly when aroused"
     })
   });
+  const longBackground = "WORLD_LORE ".repeat(260); // >2500 chars to simulate crowded Memory/Always-On context
   const h = await started({
-    roleplayBundle: { loreContext: "Mira is a bold, teasing mage who runs warm and recovers quickly." },
+    loreEntries: [
+      { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "Mira is a bold, teasing mage who runs warm and recovers quickly." }
+    ],
+    roleplayBundle: { loreContext: `${longBackground}OTHER_CHARACTER_TAIL` },
     budgetGenerateHandler: (params) => {
       calls.push(params);
       if (params.logSource === "Pulse profile suggest") {
@@ -4523,12 +4527,21 @@ test("72. Suggest profile from lorebook: second-pass Suggest further generates r
     assert.match(calls[0].messages[0].content, /turnOns.*erogenous.*turnOffs.*limits/i, "pass 1 prompt must instruct generating list fields");
     assert.match(calls[0].messages[0].content, /lead\|responsive\|switch\|brat\|shy\|tease/, "pass 1 prompt must list exact enum values");
     assert.equal(calls[0].params.max_tokens, 500, "pass 1 max_tokens must be 500");
+    assert.match(calls[0].messages[1].content, /^Target character: Mira\n/, "pass 1 must name the target character first");
+    assert.ok(
+      calls[0].messages[1].content.indexOf("Mira is a bold, teasing mage") !== -1 &&
+      calls[0].messages[1].content.indexOf("Mira is a bold, teasing mage") < calls[0].messages[1].content.indexOf("Background Context"),
+      "pass 1 must include direct target lorebook entry before secondary background context"
+    );
 
     // Click Suggest further -> Pass 2 runs and updates modal in place with conflict banner & filtered fields
     await h.clickButton(m1.content[0], /^Suggest further$/, "pulse_suggest");
     assert.equal(calls.length, 2);
     assert.equal(calls[1].logSource, "Pulse profile suggest more");
-    assert.match(calls[1].messages[1].content, /Mira is a bold, teasing mage/, "pass 2 must include lorebook context");
+    assert.match(calls[1].messages[0].content, /touch_starved \(/, "pass 2 system prompt must include realistic trait descriptions");
+    assert.match(calls[1].messages[0].content, /pheromone_aura \(/, "pass 2 system prompt must include fantasy trait descriptions");
+    assert.match(calls[1].messages[1].content, /^Target character: Mira\n/, "pass 2 must name the target character first");
+    assert.match(calls[1].messages[1].content, /Mira is a bold, teasing mage/, "pass 2 must include direct lorebook context");
     assert.match(calls[1].messages[1].content, /First pass profile:/, "pass 2 must include first pass JSON");
 
     const m2 = h.host.modals.pulse_suggest;

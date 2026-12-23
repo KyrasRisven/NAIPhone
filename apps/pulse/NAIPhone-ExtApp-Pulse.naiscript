@@ -6466,11 +6466,16 @@ const PULSE_PROFILE_SUGGEST_DEFAULT = [
   "Return ONLY compact JSON: {\"dynamic\":\"...\",\"pacing\":\"...\",\"poise\":\"...\",\"voice\":\"...\",\"sexting\":\"...\",\"afterglow\":\"...\",\"drive\":\"...\",\"focusBrakeSens\":\"...\",\"riskBrakeSens\":\"...\",\"riskThrill\":false,\"turnOns\":[\"short phrase\"],\"erogenous\":[\"body zone\"],\"turnOffs\":[\"short phrase\"],\"limits\":[\"hard limit\"]}"
 ].join("\n");
 
+const TRAIT_DESC_BY_ID: Record<string, string> = {};
+for (const tr of TRAIT_DEFS) TRAIT_DESC_BY_ID[tr.id] = tr.desc;
+const REALISTIC_TRAIT_GUIDE = REALISTIC_TRAIT_IDS.map(id => `${id} (${TRAIT_DESC_BY_ID[id] || id})`).join("; ");
+const FANTASY_TRAIT_GUIDE = FANTASY_TRAIT_IDS.map(id => `${id} (${TRAIT_DESC_BY_ID[id] || id})`).join("; ");
+
 const PULSE_PROFILE_SUGGEST_MORE_DEFAULT = [
-  "Read the character lorebook entry and first-pass Pulse profile, then suggest the remaining non-link profile fields.",
+  "Read the target character's lorebook entry and first-pass Pulse profile, then suggest the remaining non-link profile fields for that target character only.",
   "Use null for body unless clearly stated in the lorebook. Pick 0-6 traits supported by the lorebook; avoid conflicting traits.",
-  "Realistic traits (may fit grounded human characters): touch_starved, voice_trigger, pain_to_pleasure, no_pain_brake, fabric_sensitive, remote_sensitive, mind_fog, edge_addict, quick_peak, hard_to_peak, post_peak_collapse, visible_tell.",
-  "Fantasy traits (only use when supernatural/fantasy lore supports them): pheromone_aura, heat_cycle, energy_drain, orgasm_lock, hypersensitive, numbed, no_pleasure.",
+  `Realistic traits (may fit grounded human characters): ${REALISTIC_TRAIT_GUIDE}.`,
+  `Fantasy traits (only use when supernatural/fantasy lore supports them): ${FANTASY_TRAIT_GUIDE}.`,
   "Return ONLY compact JSON: {\"body\":\"penis|vulva|both|null\",\"vocab\":\"inherit|sensual|natural|crude\",\"toyResponse\":\"weak|normal|strong|overwhelming\",\"refractory\":\"none|short|normal|long|sensitive|cascade\",\"stamina\":\"low|normal|high|endless\",\"anatomy\":\"short factual note up to 120 chars or empty\",\"traits\":[],\"fantasyNote\":\"short physiology note up to 160 chars or empty\"}"
 ].join("\n");
 
@@ -7888,8 +7893,29 @@ async function suggestProfileFromLorebook(contactId: string): Promise<void> {
   await renderActiveScreen();
   await pulseToast("Reading lorebook profile...", "info");
   try {
+    const targetName = getContactName(contactId);
+    let directEntryText = "";
+    try {
+      const lRes = await extClient.rpc<any>("getLorebookEntries", { useCharacterSheets: true }, 10000);
+      const list = Array.isArray(lRes?.entries) ? lRes.entries : (Array.isArray(lRes) ? lRes : _loreEntries);
+      const found = list.find((e: any) => e && e.id === contactId);
+      directEntryText = String(found?.text || "").trim();
+    } catch {
+      const found = _loreEntries.find((e: any) => e && e.id === contactId);
+      directEntryText = String(found?.text || "").trim();
+    }
     const bundle = await extClient.rpc<any>("getRoleplayContextBundle", { participantIds: [contactId], speakerId: contactId, appId: APP_ID, includeLocations: false, includeEnvironment: false, includeRelationships: false, includeBloomr: false, includePersonaPrompt: false }, 10000);
-    const loreText = String(bundle?.loreContext || getContactName(contactId)).slice(0, 2000);
+    const secondaryContext = String(bundle?.loreContext || "").trim();
+    const header = `Target character: ${targetName}\nOnly generate the profile for ${targetName} (ignore other characters mentioned in context).`;
+    let loreText = header;
+    if (directEntryText) {
+      loreText += `\n\n--- Character Lorebook: ${targetName} ---\n${directEntryText.slice(0, 3000)}`;
+      if (secondaryContext && secondaryContext !== directEntryText) {
+        loreText += `\n\n--- Background Context (secondary) ---\n${secondaryContext.slice(0, 1000)}`;
+      }
+    } else {
+      loreText += `\n\n${(secondaryContext || targetName).slice(0, 2500)}`;
+    }
     const prompt = await extClient.rpc<any>("getLlmInstruction", { key: "pulse_profile_suggest" }, 6000);
     const res = await extClient.rpc<any>("budgetGenerate", {
       messages: [
