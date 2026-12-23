@@ -63,7 +63,7 @@ function timeSkipMinutes(span: { hour?: number; minutes?: number }, clock: { hou
 // opener (9.1.10): who speaks first after the skip. "you" leaves the chat for you to type.
 // 9.1.11: the phone counts as busy for the whole skip, so a second tap or a message cannot get in between.
 async function performChatTimeSkip(contactId: string, spanIdx: number, mode: "passes" | "head" | "custom", customText: string, opener: "them" | "you" = "them"): Promise<void> {
-    if (_isSkippingTime) return;
+    if (_isSkippingTime || timeHoldBlocksSkip()) return;
     let openingLine: string | null = null;
     _isSkippingTime = true;
     try { await endOpenCall(contactId, "skip"); } catch (e) { api.v1.error("[Calls] could not end a call", e); }

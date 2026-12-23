@@ -9,7 +9,7 @@
 📖 **Oldest-first prose & summaries**: **Write as prose** and **Summarize Chat** can start from the oldest messages.
 🔄 **Updates & 18+ filter**: update notices, **Check now**, and adult filtering on **⬇ Latest release**, main zips, and GitHub Pages (**Show 18+ apps** toggle).
 🔍 **Leaner prompts**: Context Preview shows trailing AI notes, and chat/add-on prompts are shorter and cleaner.
-**Add-ons**: **Dressr 1.18.0** (Undo, unlimited accessories, slots, place-matched outfits), **Mapr 1.0.63** (Planr "later" meet-ups, roomless co-location, visitor home fix), **Planr 1.9.0** (Proposed plans with Yes/No replies), **Streamr 1.45.1** (TTS, POV/Body Cam, Role Play, Spiciness theme).
+**Add-ons**: new **ZWRD 1.0.0** (stop time on the phone and choose who can move), **Dressr 1.18.0** (Undo, unlimited accessories, slots, place-matched outfits), **Mapr 1.0.63** (Planr "later" meet-ups, roomless co-location, visitor home fix), **Planr 1.9.0** (Proposed plans with Yes/No replies), **Streamr 1.45.1** (TTS, POV/Body Cam, Role Play, Spiciness theme).
 
 **Key fixes**
 💬 **Speech & texting**: dedicated in-person speech rules, your style for AI replies written as you, and whole-word matching for 3–4 letter lorebook keys.

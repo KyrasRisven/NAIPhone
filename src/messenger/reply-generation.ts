@@ -72,6 +72,12 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             isGeneratingChat = false;
             return false;
         }
+        // 9.1.12: time is stopped (clock/time-hold.ts). Redo and Swipe only write an old message again.
+        if (_timeHold && !isRetry && !skipAI && contextOptions?.replyAsPersona !== true) {
+            const _th = await timeHoldGate(contactId, userMessage, contextOptions?.backgroundActivity === true || idleToken !== undefined);
+            if (_th === "stop") { isGeneratingChat = false; _forcedGenSenderId = null; return false; }
+            if (_th === "quiet") skipAI = true;
+        }
     } catch (e) { isGeneratingChat = false; throw e; }
     _chatGenStage = "prepare";
     const _isBackgroundActivity = contextOptions?.backgroundActivity === true;

@@ -86,7 +86,8 @@ async function buildPhoneStatusBar(cfg: PhoneStatusBarConfig): Promise<UIPart[]>
         takeNewMessageNoticeForRender(),
         getOutputTokenBudgetSnapshot()
     ]);
-    const timeLabel  = state.virtualClock.enabled ? formatClockTime(state.virtualClock) : "⏰";
+    // 9.1.12: "⏸" while an app holds time.
+    const timeLabel  = (_timeHold ? "⏸" : "") + (state.virtualClock.enabled ? formatClockTime(state.virtualClock) : "⏰");
     const _afterClockParts: UIPart[] = [
         ...(cfg.afterClock || []),
         ...(_autoNotice ? [buildNewMessageNoticeButton(_autoNotice.contactId, _autoNotice.label)] : [])

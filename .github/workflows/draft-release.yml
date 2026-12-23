@@ -43,6 +43,7 @@ on:
           - ourspace
           - discard
           - planr
+          - zwrd
           - pulse
           - vibes
           - tether

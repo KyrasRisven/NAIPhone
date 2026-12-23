@@ -12,7 +12,8 @@ async function groupMembersWhoCanReply(state: ChatStorage, group: ChatContact): 
     const online = await getEffectiveOnlineState(group);
     if (online.contactOffline) return [];
     return (group.memberIds || []).filter(id => id !== state.currentPersonaId && online.memberOffline[id] !== true
-        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id));
+        && state.contacts.some(c => c.lorebookId === id) && !isDeletedContact(state, id)
+        && canActInTimeHold(id));   // 9.1.12: and not frozen in time
 }
 
 async function pickGroupSpeakerId(contactId: string, userMessage: string | null): Promise<string | null> {
@@ -21,7 +22,8 @@ async function pickGroupSpeakerId(contactId: string, userMessage: string | null)
     if (!contact || !contact.isGroup) return null;
     const me = state.currentPersonaId;
     const members = await groupMembersWhoCanReply(state, contact);
-    if (members.length < 2) return null;
+    // 9.1.12: while time is held the model must not choose, or it could pick somebody frozen.
+    if (members.length < 2) return _timeHold ? members[0] || null : null;
 
     const log = (state.threads[getThreadId(me, contactId, true)] || [])
         .filter(m => m.senderId !== SYSTEM_ID && m.senderId !== "system");
@@ -42,6 +44,7 @@ async function pickGroupSpeakerId(contactId: string, userMessage: string | null)
         if (at !== -1 && at < namedAt) { named = id; namedAt = at; }
     }
     if (named) return named;
+    if (!lastIsMember && _timeHold) return candidates[api.v1.random.int(0, candidates.length - 1)];
     if (!lastIsMember) return null;             // player spoke: let the model read the room
     if (candidates.length === 1) return candidates[0];
 

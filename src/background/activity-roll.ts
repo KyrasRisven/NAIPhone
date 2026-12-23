@@ -140,6 +140,7 @@ let _lastBackgroundRollAt = 0;
 const BACKGROUND_ROLL_MIN_GAP_MS = 15000;
 
 async function triggerBackgroundScrollrActivity(probabilityFactor: number): Promise<void> {
+    if (_timeHold) return;   // 9.1.12: time is stopped (clock/time-hold.ts)
     const _rollNow = Date.now();
     if (_rollNow - _lastBackgroundRollAt < BACKGROUND_ROLL_MIN_GAP_MS) return;
     _lastBackgroundRollAt = _rollNow;

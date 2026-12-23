@@ -103,6 +103,8 @@ async function advanceClock(
     minutes = Number.isFinite(minutes) ? Math.max(-CLOCK_ADVANCE_MAX_MINUTES, Math.min(CLOCK_ADVANCE_MAX_MINUTES, Math.trunc(minutes))) : 0;
     const state = await getChatState();
     if (!state.virtualClock.enabled) return "";
+    // 9.1.12: an app stopped time (time-hold.ts). No tick goes out.
+    if (_timeHold) return formatClockTime(state.virtualClock);
 
     const prefsBefore = await getPrefs();
     const prevTimestamp = computeWorldTimestampMinutes(state.virtualClock, prefsBefore);
@@ -438,6 +440,18 @@ async function openClockModal(refreshCallback: () => void, contactId?: string) {
     const renderContent = (): UIPart[] => {
         const dim = (s: any) => ({ ...s, opacity: tempEnabled ? 1 : 0.4 });
         return [
+            // 9.1.12: the way out when an app holds time and does not let go.
+            ...(_timeHold ? [
+                api.v1.ui.part.text({ text: `⏸ ${_timeHold.label} stopped time.`, style: { fontSize: "0.85em", margin: "4px 0 0" } }),
+                api.v1.ui.part.button({
+                    id: "clock-modal-btn-release", text: "Let time move again", iconId: "play",
+                    style: { margin: "4px 0", width: "100%" },
+                    callback: async () => {
+                        await releaseTimeHold("", "player");
+                        if (modalHandle) modalHandle.update({ content: renderContent() });
+                    }
+                })
+            ] : []),
             // "Time Progress" label + 6 speed preset buttons in one row
             api.v1.ui.part.row({
                 style: { alignItems: "center", gap: "6px", margin: "10px 0" },
@@ -591,6 +605,7 @@ async function openClockModal(refreshCallback: () => void, contactId?: string) {
                                 text: label,
                                 style: { flexGrow: 1, borderRadius: "16px", padding: "3px 0", fontSize: "0.78em", textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", margin: "4px 0" },
                                 callback: async () => {
+                                    if (timeHoldBlocksSkip()) return;
                                     const hrs = minutes >= 60 ? Math.floor(minutes / 60) : 0;
                                     const mins = minutes % 60;
                                     const msg = hrs > 0 && mins === 0 ? `[${hrs} hour${hrs > 1 ? 's' : ''} later...]` : hrs > 0 ? `[${hrs}h ${mins}m later...]` : `[${minutes} minutes later...]`;

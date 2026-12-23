@@ -224,7 +224,7 @@ async function startCall(contactId: string): Promise<void> {
     const thread = state.threads[threadId] || [];
     const start = makeCallLine(state, { id: api.v1.uuid(), phase: "start", by: "you" }, `${CALL_MARK} You called ${contact.displayName}.`);
     thread.push(start);
-    const noAnswer = left?.by === "them" || (await getEffectiveOnlineState(contact)).contactOffline === true;
+    const noAnswer = left?.by === "them" || (await getEffectiveOnlineState(contact)).contactOffline === true || !canActInTimeHold(contactId);
     if (noAnswer) thread.push(makeCallEndLine(state, contactId, readCall(thread, contactId)!, "no_answer", "them"));
     state.threads[threadId] = thread;
     await saveChatState(state, { fastPath: true });

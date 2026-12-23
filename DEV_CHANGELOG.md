@@ -4,6 +4,11 @@ Newest first. Backend, API, storage, repo and tooling changes that players don't
 
 ## 9.1.12
 
+### Time hold (external apps API 1.19) and ZWRD
+- `src/clock/time-hold.ts` (new, after `clock/time-management.ts` in `src/order.txt`): RPC methods `holdTime` and `releaseTime`, one hold at a time, only in memory. `advanceClock` returns early, `triggerBackgroundScrollrActivity` does not roll, and `timeHoldGate` in `generateChatReply` saves a message to a frozen character without a reply. `groupMembersWhoCanReply` leaves frozen members out. New broadcasts `naiphone:time:holdChanged` and `naiphone:time:messageHeld`, capability `time_hold`, and `timeHold` in the host snapshot.
+- The hooks version stays `1.9`. Apps compare it with `parseFloat`, and `1.10` would read as lower than `1.9`.
+- New app `apps/zwrd/`. It is not in a mobile pack (`apps/packs.json`).
+
 ### GitHub Pages 18+ toggle and release zips
 - `tools/pages-site.mjs` and `tools/nightly-site.mjs`: `adultOnly: true` apps get `class="adult"` and a `18+` badge on `index.html`, hidden by default behind a `Show 18+ apps` toggle (`:has()` CSS and a `DOMContentLoaded` JS fallback covering both stable and appended nightly lists, with the toggle hidden when no `.adult` items exist). `latest.json` and download files stay unchanged.
 - `.github/workflows/build.yml` and `.github/workflows/draft-release.yml`: exclude `adultOnly: true` apps from main build artifacts and full release zips (single-app releases stay unchanged).

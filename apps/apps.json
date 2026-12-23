@@ -63,6 +63,15 @@
       "about": "Calendar: plans, birthdays and deadlines on the phone's clock, with reminders. The story knows the plans that come soon."
     },
     {
+      "id": "zwrd",
+      "name": "ZWRD",
+      "emoji": "⏱️",
+      "version": "1.0.0",
+      "file": "apps/zwrd/NAIPhone-ExtApp-ZWRD.naiscript",
+      "needsNaiphone": "9.1.12",
+      "about": "Stop time: the clock stands still, and only you and the characters you choose can move. Everyone else finds out when time moves again."
+    },
+    {
       "id": "pulse",
       "name": "Pulse",
       "emoji": "💓",

@@ -42,7 +42,7 @@ function getCombinedLlmInstructionCatalog(): Record<string, LlmInstructionEntry>
 
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 
-const NAIPHONE_EXT_API_VERSION = "1.18";  // 9.1.12: 1.18 adds the bus switch (naiphone:bus:routes, naiphone:bus:packet, naiphone:bus:noRoute), includeAvatars on getContacts, and includePictures on getLorebookEntries. 1.17 adds locationChat to appendThreadMessages. 1.16 adds triggerReply and replyNote to appendThreadMessages. 1.15 adds playerActivity, app:player-activity-tick, host:player-activity-changed, and app:set-player-activity for direct player-directed outreach. 1.14 adds voice calls: naiphone:thread:channelChanged, handlesChannelChange, getChatChannel, and channel/callId in chat passages. 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
+const NAIPHONE_EXT_API_VERSION = "1.19";  // 9.1.12: 1.19 adds holdTime, releaseTime, naiphone:time:holdChanged, naiphone:time:messageHeld and timeHold in the host snapshot. 1.18 adds the bus switch (naiphone:bus:routes, naiphone:bus:packet, naiphone:bus:noRoute), includeAvatars on getContacts, and includePictures on getLorebookEntries. 1.17 adds locationChat to appendThreadMessages. 1.16 adds triggerReply and replyNote to appendThreadMessages. 1.15 adds playerActivity, app:player-activity-tick, host:player-activity-changed, and app:set-player-activity for direct player-directed outreach. 1.14 adds voice calls: naiphone:thread:channelChanged, handlesChannelChange, getChatChannel, and channel/callId in chat passages. 1.13 adds slot/target/chatPlacement/threadSections to app:set-context, app:set-chat-button, app:set-character-visual-tags, host:adult-changed, dials on getHexState, getTtsVoices, enriched naiphone:narrative:passage, and naiphone:thread:messagesRemoved. 9.1.11: 1.9 adds sections to app:set-context, 1.10 adds rpc:progress for budgetGenerate, 1.11 adds lorebookDataInMemory to the host snapshot, and 1.12 adds keepTyped to text inputs. 9.1.7: 1.5 adds syncStreamToLocationChat, removeSyncedThreadMessages, getStreamPresence, and 1.6 adds blurbs and the hosted-stream presence. 9.1.9: 1.7 adds socialEditMode to the host snapshot, and 1.8 adds locationProvider to getHostInfo, the category fields to getLorebookEntries and the manifest version
 
 type ExternalPlayerActivityConfig = {
     enabled: boolean;
@@ -954,7 +954,7 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
         coreScriptId: getNaiphoneHostScriptId(),
         hostVersion: SCRIPT_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
-        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch"]
+        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch", "time_hold"]
     };
     if (target) {
         await sendToExternalScript(target, readyPayload);
@@ -1014,6 +1014,7 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
             ...(callerAppId ? { enabledForApp: !(await isHookDLocationDisabledForApp(callerAppId)) } : {})
         },
         currentScreen: _currentScreen,
+        timeHold: timeHoldInfo(),   // 9.1.12 (API 1.19): null while time moves
         adultContentEnabled: adult,
         storyInjectionAuto: prefs.autoStoryInjection !== false,
         // 9.1.11 (API 1.11): Settings › Data › "Keep lorebook data out of the story file". True: the story

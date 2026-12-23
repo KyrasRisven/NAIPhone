@@ -645,7 +645,8 @@ async function renderScrollrWindow(): Promise<void> {
                     }
                 }
                 void (async () => {
-                    for (const job of [_forcedReply, _inboxDm]) {
+                    // 9.1.12: an author who is frozen in time does not answer.
+                    for (const job of canActInTimeHold(freshPost.authorId) ? [_forcedReply, _inboxDm] : []) {
                         if (!job) continue;
                         for (let i = 0; i < 60 && anyGenerationInProgress(); i++) await new Promise<void>(r => api.v1.timers.setTimeout(() => r(), 1000));
                         if (anyGenerationInProgress()) return;

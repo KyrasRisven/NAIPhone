@@ -3,6 +3,8 @@
 Newest first. The same notes show in the phone after an update. These are for players: new features, changes and fixes. Backend, API and repo changes are in [DEV_CHANGELOG.md](DEV_CHANGELOG.md).
 
 ## 9.1.12
+- New: ZWRD › a new add-on app that stops time. The clock stands still, and nobody texts, posts or calls. Only you and the characters that you choose can move. You can still text the others: they see everything at once when time moves again, and one tap gets their reaction. The story and the chats know that time is stopped. Get it from the App Store (ZWRD 1.0.0).
+- New: Clock Settings › while an app stops time, the clock shows ⏸, and a button lets time move again.
 - Change: Phone & add-on apps › opening the phone and switching between add-on apps is much faster. Messages now route directly between apps instead of going out to every app at once, and lorebook reads are cached across apps.
 - New: Settings › Debug info › the debug log now lists the active add-on app routing table (subscriptions, service routes and message counts).
 - New: Settings › Debug info › 📊 Traffic monitor. It shows the most common requests of the last 1, 5 or 10 minutes and the last 10 requests: between NAIPhone and your apps, and to the AI. It helps you to find an app that is slow or asks too much. The list is only in memory, so it is empty after a restart.

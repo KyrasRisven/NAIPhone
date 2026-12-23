@@ -1,0 +1,592 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-zwrd
+name: NAIPhone ExtApp — ZWRD
+createdAt: 1797984000000
+updatedAt: 1797984000000
+version: 1.0.0
+author: Kyras
+description: Stops time on the phone. The clock stands still, nobody texts, posts or calls, and only the characters that you choose can move. The story and the chats know it. Needs NAIPhone 9.1.12 or newer.
+memoryLimit: 8
+---*/
+
+// ============================================================================
+// NAIPhone External App: ZWRD (stops time)
+// Protocol: naiphone-ext/1.0, host API 1.19 (holdTime, releaseTime)
+// ============================================================================
+//
+// NAIPhone does the freezing (src/clock/time-hold.ts). ZWRD asks for it, tells the
+// story and the chats about it, counts the stopped seconds, and lists the chats that
+// got messages while time stood still.
+// The hold in NAIPhone is only in memory. ZWRD keeps its state in storyStorage and
+// asks for the hold again each time it registers.
+// A stopped "second" is one action: a story generation, a chat reply, or a message to
+// somebody frozen. Real seconds would run out before the player finished typing.
+
+const APP_ID = "zwrd";
+const APP_VERSION = "1.0.0";
+const APP_PROTOCOL = "naiphone-ext/1.0";
+const APP_API_VERSION = "1.19";
+const HOOKS_API_VERSION = "1.9";
+const STORAGE_KEY_STATE = "zwrd_state_v1";
+const CONTEXT_PRIORITY = 95;
+const LIMITS = [0, 5, 9, 11];
+const MAX_WAITING = 20;
+// The story knows for this long that time stood still a moment ago.
+const AFTER_PASSAGES = 4;
+const AFTER_MINUTES = 15;
+const TOO_OLD = "ZWRD needs NAIPhone 9.1.12 or newer.";
+
+let _hostScriptId = "";
+let _hostConnected = false;
+let _hostTooOld = false;
+let _isOpen = false;
+let _state = null;
+let _contacts = [];
+let _persona = { personaId: "__PROTAGONIST__", displayName: "Player" };
+let _clock = { enabled: false, formatted: "", currTs: 0 };
+let _rpcSeq = 0;
+const _pendingRpcs = new Map();
+// All changes run one after the other, so two events never save over each other.
+let _queue = Promise.resolve();
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+function getSelfScriptId() {
+    try {
+        if (typeof api.v1.script.id === "string" && api.v1.script.id.trim()) return api.v1.script.id.trim();
+    } catch (e) {}
+    return "naiphone-ext-zwrd";
+}
+
+function toast(msg, type) {
+    try { api.v1.ui.toast(String(msg || ""), { type: type || "info" }); } catch (e) {}
+}
+
+function logError(msg, err) {
+    try { api.v1.error("[ZWRD] " + msg + (err ? ": " + String(err.message || err) : "")); } catch (e) {}
+}
+
+function enqueue(fn) {
+    _queue = _queue.then(fn).catch(function (e) { logError("update failed", e); });
+    return _queue;
+}
+
+function count(v) {
+    const n = Math.floor(Number(v));
+    return isFinite(n) && n > 0 ? n : 0;
+}
+
+function secondsText(n) { return n + (n === 1 ? " second" : " seconds"); }
+
+function joinNames(names) {
+    if (names.length < 2) return names.join("");
+    return names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+}
+
+// ============================================================================
+// State (zwrd_state_v1 in storyStorage)
+// ============================================================================
+// active: { wielderId, wielderName, seconds } while time is stopped, else null.
+// after:  { wielderName, moverNames, seconds, ts, passages } just after a stop, else null.
+// waiting: the chats that got messages during the last stop.
+
+function normalizeState(raw) {
+    const r = raw && typeof raw === "object" ? raw : {};
+    const s = r.settings && typeof r.settings === "object" ? r.settings : {};
+    const a = r.active && typeof r.active === "object" ? r.active : null;
+    const f = r.after && typeof r.after === "object" ? r.after : null;
+    return {
+        version: 1,
+        settings: { limit: LIMITS.indexOf(s.limit) !== -1 ? s.limit : 0, chatButton: s.chatButton !== false },
+        movers: (Array.isArray(r.movers) ? r.movers : []).map(String),
+        active: a ? { wielderId: String(a.wielderId || ""), wielderName: String(a.wielderName || "Player"), seconds: count(a.seconds) } : null,
+        after: f ? {
+            wielderName: String(f.wielderName || "Player"),
+            moverNames: (Array.isArray(f.moverNames) ? f.moverNames : []).map(String),
+            seconds: count(f.seconds),
+            ts: Number(f.ts) || 0,
+            passages: count(f.passages)
+        } : null,
+        waiting: (Array.isArray(r.waiting) ? r.waiting : [])
+            .filter(function (w) { return w && w.contactId; })
+            .map(function (w) { return { contactId: String(w.contactId), name: String(w.name || "Someone"), isGroup: w.isGroup === true, personaId: String(w.personaId || "") }; })
+            .slice(-MAX_WAITING),
+        best: count(r.best)
+    };
+}
+
+async function loadState() {
+    if (_state) return _state;
+    let raw = null;
+    try { raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE); } catch (e) { logError("load failed", e); }
+    if (!_state) _state = normalizeState(raw);
+    return _state;
+}
+
+async function saveState() {
+    try { await api.v1.storyStorage.set(STORAGE_KEY_STATE, _state); } catch (e) { logError("save failed", e); }
+}
+
+// ============================================================================
+// Host messaging
+// ============================================================================
+
+function unwrapEnvelope(arg0, arg1) {
+    if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") return { fromScriptId: arg0, data: arg1 };
+    if (arg0 && typeof arg0 === "object") {
+        const payload = (arg0.data && typeof arg0.data === "object") ? arg0.data
+            : ((arg0.payload && typeof arg0.payload === "object") ? arg0.payload : arg0);
+        return { fromScriptId: String(arg0.fromScriptId || arg0.senderScriptId || arg0.senderId || payload.senderScriptId || ""), data: payload };
+    }
+    return null;
+}
+
+async function sendToHost(payload) {
+    const msgApi = api.v1.messaging;
+    const target = payload.type === "host:discover" ? "" : _hostScriptId;
+    const envelope = Object.assign({}, payload, {
+        protocol: APP_PROTOCOL,
+        apiVersion: APP_API_VERSION,
+        extHooksVersion: HOOKS_API_VERSION,
+        senderScriptId: getSelfScriptId(),
+        targetScriptId: target || undefined
+    });
+    try {
+        if (target) await msgApi.send(target, envelope);
+        else await msgApi.broadcast(envelope);
+    } catch (e) {
+        logError("send failed (" + String(payload.type) + ")", e);
+    }
+}
+
+function rpcCall(method, params) {
+    const reqId = "zwrd_rpc_" + Date.now() + "_" + (++_rpcSeq);
+    return new Promise(function (resolve, reject) {
+        _pendingRpcs.set(reqId, { resolve: resolve, reject: reject });
+        api.v1.timers.setTimeout(function () {
+            if (_pendingRpcs.delete(reqId)) reject(new Error("NAIPhone did not answer (" + method + ")"));
+        }, 15000);
+        sendToHost({ type: "rpc:request", requestId: reqId, method: method, params: Object.assign({ appId: APP_ID }, params || {}) });
+    });
+}
+
+async function registerAppWithHost() {
+    await sendToHost({
+        type: "app:register",
+        manifest: {
+            appId: APP_ID,
+            version: APP_VERSION,
+            label: "ZWRD",
+            emoji: "⏱️",
+            iconBg: "linear-gradient(135deg, #facc15, #ca8a04 55%, #4c1d95)",
+            iconShadow: "0 4px 12px rgba(250,204,21,0.45)",
+            homePartId: "chat-sim-home-app-icon-zwrd",
+            skipCachedLaunchRender: true
+        },
+        bus: { subscribe: ["naiphone:time:*", "naiphone:clock:tick", "naiphone:narrative:passage"] }
+    });
+}
+
+async function discoverHost() {
+    await sendToHost({ type: "host:discover" });
+    await registerAppWithHost();
+}
+
+async function refreshHostData() {
+    try {
+        const res = await rpcCall("getContacts", { includeAvatars: false });
+        _contacts = (res && Array.isArray(res.contacts)) ? res.contacts : [];
+        _persona = { personaId: res.currentPersonaId || "__PROTAGONIST__", displayName: res.currentPersonaDisplayName || "Player" };
+    } catch (e) { logError("getContacts failed", e); }
+    try {
+        const res = await rpcCall("getClockState");
+        _clock = { enabled: res.clock.enabled === true, formatted: String(res.clock.formatted || ""), currTs: Number(res.currTimestamp) || 0 };
+    } catch (e) { logError("getClockState failed", e); }
+}
+
+function people() {
+    return _contacts.filter(function (c) {
+        return c && !c.isGroup && c.inContacts !== false && c.lorebookId && c.lorebookId !== "__SYSTEM__";
+    });
+}
+
+function nameOf(id) {
+    if (id === _persona.personaId) return _persona.displayName;
+    const c = _contacts.find(function (x) { return x.lorebookId === id; });
+    return c ? String(c.displayName || "Someone") : "";
+}
+
+// The names of everybody who can move, the wielder first.
+function moverNames(state) {
+    const w = state.active;
+    return [w.wielderName].concat(state.movers.filter(function (id) { return id !== w.wielderId; }).map(nameOf).filter(Boolean));
+}
+
+// ============================================================================
+// Stop and resume
+// ============================================================================
+
+function errorText(e) { return String((e && e.message) || e); }
+
+// Asks NAIPhone to hold time. Returns false (with a message) when it does not.
+async function requestHold(state) {
+    try {
+        await rpcCall("holdTime", { movableIds: [state.active.wielderId].concat(state.movers) });
+        _hostTooOld = false;
+        return true;
+    } catch (e) {
+        _hostTooOld = errorText(e).indexOf("Unknown RPC method") !== -1;
+        toast(_hostTooOld ? TOO_OLD : errorText(e), "warning");
+        return false;
+    }
+}
+
+async function stopTime() {
+    const state = await loadState();
+    if (state.active) return;
+    await refreshHostData();
+    state.active = { wielderId: _persona.personaId, wielderName: _persona.displayName, seconds: 0 };
+    if (!(await requestHold(state))) {
+        state.active = null;
+        await renderApp();
+        return;
+    }
+    state.after = null;
+    state.waiting = [];
+    toast("⏱️ ZWRD! Time has stopped.");
+    await afterChange();
+}
+
+// released: true when NAIPhone already let go of time.
+async function resumeTime(message, released) {
+    const state = await loadState();
+    if (!state.active) return;
+    if (!released) {
+        try { await rpcCall("releaseTime"); }
+        catch (e) { toast(errorText(e), "warning"); return; }
+    }
+    await refreshHostData();
+    state.after = { wielderName: state.active.wielderName, moverNames: moverNames(state), seconds: state.active.seconds, ts: _clock.currTs, passages: 0 };
+    state.best = Math.max(state.best, state.active.seconds);
+    state.active = null;
+    toast(message || "▶️ Time moves again.");
+    await afterChange();
+}
+
+async function countSecond() {
+    const state = await loadState();
+    if (!state.active) return;
+    state.active.seconds++;
+    const limit = state.settings.limit;
+    if (limit && state.active.seconds >= limit) {
+        await resumeTime("▶️ " + secondsText(limit) + " passed. Time moves again.");
+        // A failed release keeps time stopped, so the count must not be lost.
+        if (state.active) await afterChange();
+        return;
+    }
+    await afterChange();
+}
+
+async function onPassage() {
+    const state = await loadState();
+    if (state.active) { await countSecond(); return; }
+    if (!state.after) return;
+    state.after.passages++;
+    if (state.after.passages >= AFTER_PASSAGES) state.after = null;
+    await afterChange();
+}
+
+async function onMessageHeld(data) {
+    const state = await loadState();
+    if (!state.active) return;
+    const contactId = String(data.contactId || ""), personaId = String(data.personaId || "");
+    if (contactId && !state.waiting.some(function (w) { return w.contactId === contactId && w.personaId === personaId; })) {
+        state.waiting.push({ contactId: contactId, name: String(data.displayName || "Someone"), isGroup: data.isGroup === true, personaId: personaId });
+        state.waiting = state.waiting.slice(-MAX_WAITING);
+    }
+    await countSecond();
+}
+
+async function onClockTick(data) {
+    const state = await loadState();
+    const c = data.clock || {};
+    _clock = { enabled: c.enabled === true, formatted: String(c.formatted || ""), currTs: Number(data.currTimestamp) || 0 };
+    const passed = state.after ? _clock.currTs - state.after.ts : 0;
+    if (state.after && (passed < 0 || passed > AFTER_MINUTES)) {
+        state.after = null;
+        await afterChange();
+    } else await renderApp();
+}
+
+// The chat answers to what the player did while time stood still.
+async function letReact(contactId, personaId) {
+    const state = await loadState();
+    const w = state.waiting.find(function (x) { return x.contactId === contactId && x.personaId === personaId; });
+    if (!w || state.active) return;
+    await refreshHostData();
+    // NAIPhone writes into the chat of the current persona.
+    if (personaId && personaId !== _persona.personaId) {
+        toast("Another persona wrote in this chat. Switch back to them first.", "warning");
+        return;
+    }
+    const who = state.after ? state.after.wielderName : _persona.displayName;
+    try {
+        await rpcCall("sendThreadRoleplay", {
+            contactId: contactId,
+            source: "ZWRD",
+            text: "Time moves again. Everything that " + who + " did in the stopped time reaches " + (w.isGroup ? "everyone here" : w.name) + " in one instant.",
+            triggerReply: true
+        });
+    } catch (e) {
+        toast(errorText(e), "warning");
+        return;
+    }
+    state.waiting = state.waiting.filter(function (x) { return x !== w; });
+    await saveState();
+    await sendToHost({ type: "app:navigate", appId: APP_ID, target: contactId });
+}
+
+// ============================================================================
+// Story and chat context
+// ============================================================================
+
+function buildContext(state) {
+    if (state.active) {
+        const w = state.active.wielderName;
+        const names = joinNames(moverNames(state));
+        return {
+            header: "[ TIME IS STOPPED ]",
+            body: w + " stopped time" + (_clock.enabled && _clock.formatted ? " at " + _clock.formatted : "") + ", and it is still stopped. "
+                + "Only " + names + " can move, speak and notice anything. "
+                + "Everyone else and everything else is frozen in the middle of a movement: people, animals, machines, water, flames, falling things. "
+                + "Frozen people do not see, hear, think, feel, react or remember. "
+                + "What " + w + " moves or throws hangs in the air when it leaves the hand, and goes on only when time moves again. "
+                + (state.active.seconds ? "About " + secondsText(state.active.seconds) + " of stopped time passed so far. " : "")
+                + "Do not let time move again until " + w + " does it."
+        };
+    }
+    if (state.after) {
+        const w = state.after.wielderName;
+        const names = joinNames(state.after.moverNames);
+        return {
+            header: "[ TIME MOVES AGAIN ]",
+            body: "A moment ago " + w + " stopped time" + (state.after.seconds ? " for about " + secondsText(state.after.seconds) : "") + ". Now time moves as normal. "
+                + "Only " + names + " lived through the stop. For everyone else no time passed: they see only the sudden results, all at once, and do not know the cause unless they know of this power."
+        };
+    }
+    return null;
+}
+
+async function pushContext() {
+    const c = buildContext(_state);
+    await sendToHost(Object.assign({ type: "app:set-context", appId: APP_ID, enabled: !!c, target: "both", priority: CONTEXT_PRIORITY }, c || {}));
+}
+
+async function pushChatButton() {
+    await sendToHost({
+        type: "app:set-chat-button",
+        appId: APP_ID,
+        enabled: _state.settings.chatButton && !_hostTooOld,
+        emoji: "⏱️",
+        active: !!_state.active,
+        openMode: "modal"
+    });
+}
+
+async function afterChange() {
+    await saveState();
+    await pushContext();
+    await pushChatButton();
+    await renderApp();
+}
+
+// ============================================================================
+// UI
+// ============================================================================
+
+function uiButton(text, actionId, style, payload) { return { kind: "button", text: text, actionId: actionId, payload: payload, style: style }; }
+function uiText(text, style) { return { kind: "text", text: String(text || ""), style: Object.assign({ margin: "0" }, style || {}) }; }
+function uiRow(content, style) { return { kind: "row", style: style || {}, content: content }; }
+function uiCol(content, style) { return { kind: "column", style: style || {}, content: content }; }
+
+function chip(text, on, actionId, payload) {
+    return uiButton(text, actionId, {
+        margin: "0", padding: "5px 12px", borderRadius: "999px", fontSize: "0.82em",
+        border: "1px solid " + (on ? "#facc15" : "rgba(255,255,255,0.25)"),
+        background: on ? "#facc15" : "transparent",
+        color: on ? "#1c1303" : "#f5f3ff"
+    }, payload);
+}
+
+function section(title, note, content) {
+    return uiCol([
+        uiText(title, { fontWeight: "bold", fontSize: "0.95em" }),
+        note ? uiText(note, { fontSize: "0.78em", opacity: "0.75" }) : null
+    ].filter(Boolean).concat(content), { gap: "6px", margin: "0", padding: "0", width: "100%" });
+}
+
+function dial(state) {
+    const on = !!state.active;
+    const ring = on ? "#94a3b8" : "#facc15";
+    return uiCol([
+        uiText(on ? "⏸" : "⏱️", { fontSize: "1.6em", lineHeight: "1.2" }),
+        uiText(_clock.enabled && _clock.formatted ? _clock.formatted : "--:--", { fontSize: "2.4em", fontWeight: "bold", lineHeight: "1.1", color: ring }),
+        uiText(on ? secondsText(state.active.seconds) : "Time moves", { fontSize: "0.85em", opacity: "0.85" })
+    ], {
+        width: "190px", height: "190px", borderRadius: "50%", border: "6px double " + ring, margin: "0 auto", padding: "0",
+        alignItems: "center", justifyContent: "center", gap: "2px", flexShrink: "0",
+        background: on ? "radial-gradient(circle, #334155, #0f172a)" : "radial-gradient(circle, #6d28d9, #2e1065)"
+    });
+}
+
+async function renderApp() {
+    if (!_isOpen) return;
+    const state = await loadState();
+    const on = !!state.active;
+    const parts = [dial(state)];
+
+    parts.push(uiButton(on ? "▶️ Let time move again" : "⏱️ ZWRD! Stop time", on ? "time:resume" : "time:stop", {
+        width: "100%", margin: "0", padding: "12px", borderRadius: "12px", border: "none", fontSize: "1.05em", fontWeight: "bold",
+        justifyContent: "center", background: on ? "#e2e8f0" : "#facc15", color: "#1c1303"
+    }));
+    if (_hostTooOld) parts.push(uiText(TOO_OLD, { fontSize: "0.85em", color: "#fca5a5" }));
+    else if (on) parts.push(uiText("The clock stands still, and nobody frozen writes, posts or calls. You can still text them. They see it when time moves again.", { fontSize: "0.82em", opacity: "0.85" }));
+
+    if (!on && state.waiting.length) {
+        parts.push(section("Did not see it coming", "You wrote here while time stood still. Tap a chat to get the reaction (one AI reply).",
+            [uiRow(state.waiting.map(function (w) {
+                return chip("💥 " + w.name, false, "wait:react", { contactId: w.contactId, personaId: w.personaId });
+            }).concat([chip("✕ Clear", false, "wait:clear")]), { flexWrap: "wrap", gap: "6px", margin: "0" })]));
+    }
+
+    const wielderId = on ? state.active.wielderId : _persona.personaId;
+    const others = people().filter(function (c) { return c.lorebookId !== wielderId && c.lorebookId !== _persona.personaId; });
+    parts.push(section("Who can move in stopped time", "You always can. Tap others who can too.",
+        others.length
+            ? [uiRow(others.map(function (c) {
+                const sel = state.movers.indexOf(c.lorebookId) !== -1;
+                return chip((sel ? "✓ " : "") + c.displayName, sel, "mover:toggle", { id: c.lorebookId });
+            }), { flexWrap: "wrap", gap: "6px", margin: "0" })]
+            : [uiText("No contacts yet.", { fontSize: "0.82em", opacity: "0.75" })]));
+
+    parts.push(section("How long time stays stopped", "Each message, reply or story generation counts as one second.",
+        [uiRow(LIMITS.map(function (n) {
+            return chip(n ? secondsText(n) : "No limit", state.settings.limit === n, "limit:set", { limit: n });
+        }), { flexWrap: "wrap", gap: "6px", margin: "0" })]));
+
+    parts.push(uiRow([chip((state.settings.chatButton ? "✓ " : "") + "⏱️ button in chats", state.settings.chatButton, "chatbutton:toggle")], { margin: "0" }));
+    if (state.best) parts.push(uiText("Longest stop: " + secondsText(state.best), { fontSize: "0.78em", opacity: "0.7" }));
+
+    await sendToHost({
+        type: "app:render",
+        appId: APP_ID,
+        windowTitle: "⏱️ ZWRD",
+        statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true, showLastChat: true },
+        bodyStyle: { flexGrow: "1", minHeight: "0", overflow: "hidden", display: "flex", flexDirection: "column", width: "100%", margin: "0", padding: "0" },
+        root: uiCol(parts, {
+            height: "100%", width: "100%", boxSizing: "border-box", margin: "0", padding: "18px 16px", gap: "18px",
+            overflowY: "auto", overflowX: "hidden", justifyContent: "flex-start", color: "#f5f3ff",
+            background: on ? "linear-gradient(170deg, #1e293b, #020617)" : "linear-gradient(170deg, #3b0764, #1e1b4b 60%, #1c1303)"
+        })
+    });
+}
+
+async function handleUiEvent(data) {
+    const p = data.payload && typeof data.payload === "object" ? data.payload : {};
+    const state = await loadState();
+    if (data.actionId === "time:stop") return stopTime();
+    if (data.actionId === "time:resume") return resumeTime();
+    if (data.actionId === "wait:react") return letReact(String(p.contactId || ""), String(p.personaId || ""));
+    if (data.actionId === "wait:clear") { state.waiting = []; return afterChange(); }
+    if (data.actionId === "limit:set") {
+        if (LIMITS.indexOf(p.limit) === -1) return;
+        state.settings.limit = p.limit;
+        if (state.active && p.limit && state.active.seconds >= p.limit) {
+            await saveState();
+            return resumeTime();
+        }
+        return afterChange();
+    }
+    if (data.actionId === "chatbutton:toggle") { state.settings.chatButton = !state.settings.chatButton; return afterChange(); }
+    if (data.actionId === "mover:toggle") {
+        const id = String(p.id || "");
+        if (!id) return;
+        const at = state.movers.indexOf(id);
+        if (at === -1) state.movers.push(id); else state.movers.splice(at, 1);
+        if (state.active) await requestHold(state);
+        return afterChange();
+    }
+}
+
+// ============================================================================
+// Incoming messages and start
+// ============================================================================
+
+async function handleIncomingMessage(arg0, arg1) {
+    const env = unwrapEnvelope(arg0, arg1);
+    if (!env || !env.data) return;
+    const data = env.data;
+    const t = String(data.type || "");
+    const selfId = getSelfScriptId();
+    if (env.fromScriptId === selfId) return;
+    if (typeof data.targetScriptId === "string" && data.targetScriptId && data.targetScriptId !== selfId) return;
+    if (data.protocol !== APP_PROTOCOL && t.indexOf("naiphone:") !== 0) return;
+
+    // Not in the queue: a queued action waits for this answer.
+    if (t === "rpc:response") {
+        const id = String(data.requestId || "");
+        const pending = _pendingRpcs.get(id);
+        if (!pending) return;
+        _pendingRpcs.delete(id);
+        if (data.ok) pending.resolve(data.result || {});
+        else pending.reject(new Error(String(data.error || "NAIPhone refused")));
+        return;
+    }
+    if (t === "host:ready" || t === "naiphone:core:ready") {
+        _hostScriptId = String(data.hostScriptId || data.coreScriptId || env.fromScriptId || _hostScriptId);
+        await registerAppWithHost();
+        return;
+    }
+    if (t === "app:registered" && data.appId === APP_ID) {
+        _hostScriptId = String(data.hostScriptId || env.fromScriptId || _hostScriptId);
+        _hostConnected = true;
+        return enqueue(async function () {
+            const state = await loadState();
+            await refreshHostData();
+            // After a reload NAIPhone does not know that time is stopped.
+            if (state.active && !(await requestHold(state))) state.active = null;
+            await afterChange();
+        });
+    }
+    if (t === "naiphone:time:messageHeld") return enqueue(function () { return onMessageHeld(data); });
+    if (t === "naiphone:time:holdChanged") {
+        // The player let time go in Clock Settings. Changes that ZWRD asked for need no answer.
+        if (data.held === false && data.appId === APP_ID && data.reason === "player") return enqueue(function () { return resumeTime("", true); });
+        return;
+    }
+    if (t === "naiphone:clock:tick") return enqueue(function () { return onClockTick(data); });
+    if (t === "naiphone:narrative:passage") return enqueue(onPassage);
+
+    if (data.appId !== APP_ID) return;
+    if (t === "app:open") {
+        _isOpen = true;
+        return enqueue(async function () { await loadState(); await refreshHostData(); await renderApp(); });
+    }
+    if (t === "app:leave") { _isOpen = false; return; }
+    if (t === "app:event") return enqueue(function () { return handleUiEvent(data); });
+    if (t === "app:command" && data.command === "chat_status_bar") {
+        return enqueue(async function () { return (await loadState()).active ? resumeTime() : stopTime(); });
+    }
+}
+
+(function initZwrd() {
+    api.v1.messaging.onMessage(function (a, b) {
+        handleIncomingMessage(a, b).catch(function (e) { logError("message failed", e); });
+    });
+    try { api.v1.hooks.register("onScriptsLoaded", async function () { await discoverHost(); }); } catch (e) {}
+    discoverHost().catch(function (e) { logError("start failed", e); });
+    api.v1.timers.setTimeout(function () { if (!_hostConnected) discoverHost().catch(function () {}); }, 1500);
+})();

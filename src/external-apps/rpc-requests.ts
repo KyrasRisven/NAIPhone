@@ -410,6 +410,15 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             await reply(true, { formatted, clock: snap.clock });
             return;
         }
+        // 9.1.12 (API 1.19): clock/time-hold.ts.
+        if (method === "holdTime" || method === "releaseTime") {
+            const appId = sanitizeExtAppId(params.appId || data.appId) || extAppIdForScript(fromScriptId) || "";
+            if (_externalApps.get(appId)?.ownerScriptId !== fromScriptId) { await reply(false, undefined, "Unknown app"); return; }
+            const problem = method === "holdTime" ? await holdTime(appId, params.movableIds) : "";
+            if (method === "releaseTime") await releaseTimeHold(appId);
+            await reply(!problem, { hold: timeHoldInfo() }, problem || undefined);
+            return;
+        }
         if (method === "getClickrBalance") {
             const cd = await getClickrData();
             await reply(true, {

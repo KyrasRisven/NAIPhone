@@ -1,12 +1,12 @@
 # External apps (naiphone-ext/1.0)
 
-An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.18`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.9`.
+An external app is its own `.naiscript` in the same story as NAIPhone. It puts an icon on the phone's home screen, draws its screens and pop-ups inside the phone window, can add settings, background activity and story context, and can call back into NAIPhone. Everything goes over NovelAI's script messaging (`api.v1.messaging`). The API was designed and built by Kyras. Host API version `1.19`, wire protocol `naiphone-ext/1.0`, Cross-App Hooks version `1.9`.
 
 The easiest start is to copy Part 1 (the client SDK, `NAIPhoneExternalAppClient`) and Part 2 (the small UI helpers) from `apps/discard/NAIPhone-ExtApp-Discard.naiscript`. They handle the handshake, actions and calls back to the host.
 
 ## Lifecycle
 
-1. NAIPhone broadcasts `host:ready` (including `extHooksVersion: "1.9"`) and `naiphone:core:ready` (advertising `capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch"]`) at start-up. An app that starts later broadcasts `host:discover` and gets both answers back. Since 9.1.11, NAIPhone also broadcasts both after the player deletes a contact, so an app must read `getContacts` again when they arrive.
+1. NAIPhone broadcasts `host:ready` (including `extHooksVersion: "1.9"`) and `naiphone:core:ready` (advertising `capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch", "time_hold"]`) at start-up. An app that starts later broadcasts `host:discover` and gets both answers back. Since 9.1.11, NAIPhone also broadcasts both after the player deletes a contact, so an app must read `getContacts` again when they arrive.
 2. The app sends `app:register` with its `manifest` (and optional `bus: { subscribe, provides }`, since 1.18). The host answers `app:registered`. The icon now shows on the home screen.
 3. Tapping the icon sends `app:open` (reason `launch`, `rerender`, `back`, or `deep_link` with `params`). The app answers with `app:render`.
 4. Taps and typing in the app's UI come back as `app:event`.
@@ -123,6 +123,24 @@ Broadcasts a canonical clock and weather snapshot whenever NAIPhone's virtual cl
 
 `currTimestamp` counts minutes and moves forward one day (1440) each phone day, also when date tracking is off (since 9.1.5). Use `Math.floor(currTimestamp / 1440)` as a day number. It can go back when the player sets the clock or the date back, or undoes the story (since 9.1.6, as a `sync` tick), so treat a time far in the future as expired. Since 9.1.11 it also moves forward over New Year (a year counts 365 days), and a switch of the date tracking is a `sync` tick.
 
+### Time hold (since API 1.19)
+
+An app can stop time on the phone with the `holdTime` RPC, and let it move again with `releaseTime`. ZWRD does this. Core advertises it as the capability `"time_hold"`. While time is held:
+
+- The clock does not move, and Core sends no forward `naiphone:clock:tick`. `advanceClock` answers with the time that did not change. The player can still set the clock by hand in Clock Settings.
+- Core rolls no background activity, so no `app:background-tick` and no `app:player-activity-tick` comes.
+- A character who is not in `movableIds` writes no reply, does not answer a call, and does not answer a Scrollr comment. A message from the player to them stays in the chat with no reply. In a group chat, only members in `movableIds` speak. The player's persona can always act.
+- Redo and Swipe still work.
+
+Only one app can hold time, and only that app can release it. The player can also end a hold in Clock Settings. The hold is only in memory, so save your own state, and call `holdTime` again after `app:registered`. `app:unregister` ends the hold. Core does not tell the AI that time is stopped. Do that with `app:set-context`.
+
+An app with its own timers in real time can subscribe to `naiphone:time:holdChanged` and wait too.
+
+| Message | Direction | Payload |
+| --- | --- | --- |
+| `naiphone:time:holdChanged` | Core → Broadcast | `{ held, appId, hold: { appId, label, movableIds, startedAt } \| null, reason ("app" \| "player" \| "app_left"), updatedAt }` |
+| `naiphone:time:messageHeld` | Core → Broadcast | `{ contactId, threadId, displayName, isGroup, personaId, updatedAt }` when the player writes to somebody frozen |
+
 ---
 
 ### Hook C: External Gallery Bus & Scoped Purge (`gallery_bus`)
@@ -238,6 +256,7 @@ Use `playerActivity` only for proactive outreach aimed at the player (for exampl
 | `upsertImageRequest` | `msgId`, `prompt`, `aspect`, `forceNewSeed`, `senderContactId`, `sourceApp`, `preciseReferenceContactIds`, `skipLocation` (since 1.4: no location from the location provider), the Hook A/D switches of the calling app apply (since 9.1.6), `purgeIds`, `deleteFromBridge`, `includeSources`, `excludeSources`, … | the stored photo request and `metaExtras` |
 | `deleteImageRequests` / `getImageRequestsMeta` | `ids`, `sourceApp`, `deleteFromBridge`, `includeSources`, `excludeSources` / `ids` or `category` | `deleted` / `requests`, `defaultModel` |
 | `getClock` / `advanceClock` / `getClockState` | — / `minutes` / — | the phone's clock / full Hook B clock+weather snapshot. `advanceClock` moves 366 days at most per call, and refuses a number that is not finite |
+| `holdTime` / `releaseTime` | `movableIds` (up to 200) / — | `{ hold }` (since 1.19). Stops time on the phone, or lets it move again. Call `holdTime` again to change `movableIds`. It fails while another app holds time. See [Time hold](#time-hold-since-api-119) |
 | `getClickrBalance` / `adjustClickrBalance` | — / `delta`, `allowNegative` | Clickr credits. A change by an app stays after an undo in the story, so an app that undoes a purchase gives the credits back itself |
 | `notifyBanner`, `playCue`, `logTokens` | | notifications, sounds, token log |
 | `getRecentThreadMessages` | `contactId`, `limit` | recent chat messages. Since 1.14, a message spoken on a voice call has `callId`, and the line for the start or the end of a call has `call` |

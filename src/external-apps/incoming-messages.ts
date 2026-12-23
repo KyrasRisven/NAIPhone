@@ -200,6 +200,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         if (_known && _known.ownerScriptId !== fromId)
             return;
         _externalApps.delete(appId);
+        await releaseTimeHold(appId, "app_left");
         _externalRenderCache.delete(appId);
         for (const [k, blk] of Array.from(_externalContextBlocks.entries())) {
             if (blk.appId === appId) _externalContextBlocks.delete(k);
