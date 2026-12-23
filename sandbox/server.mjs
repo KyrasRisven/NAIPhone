@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const SANDBOX_DIR = __dirname;
+const TEST_IMAGES_DIR = path.join(SANDBOX_DIR, "test-images");
 const PORT = Number(process.argv[2] || process.env.PORT || 47322);
 
 const WASM_PATH = path.join(ROOT, "node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm");
@@ -73,6 +74,48 @@ function sendJson(res, status, obj) {
         "Cache-Control": "no-store"
     });
     res.end(body);
+}
+
+function mimeTypeForExt(file) {
+    const ext = path.extname(file).toLowerCase();
+    if (ext === ".jpg" || ext === ".jpeg") return "image/jpeg";
+    if (ext === ".png") return "image/png";
+    if (ext === ".webp") return "image/webp";
+    if (ext === ".gif") return "image/gif";
+    if (ext === ".json") return "application/json; charset=utf-8";
+    return "application/octet-stream";
+}
+
+function normalizeTestImageAspect(raw) {
+    const s = String(raw || "").trim().toLowerCase();
+    if (/^(h|wide|widescreen|landscape|16[:/]9|3[:/]2)$/.test(s)) return "widescreen";
+    if (/^(v|tall|portrait|vertical|2[:/]3|9[:/]16)$/.test(s)) return "portrait";
+    if (/^(s|sq|square|1[:/]1)$/.test(s)) return "square";
+    return null;
+}
+
+function loadTestImagesManifest() {
+    const manifestPath = path.join(TEST_IMAGES_DIR, "manifest.json");
+    if (fs.existsSync(manifestPath)) {
+        try {
+            return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+        } catch {}
+    }
+    const preferred = {};
+    if (fs.existsSync(TEST_IMAGES_DIR)) {
+        const files = fs.readdirSync(TEST_IMAGES_DIR);
+        for (const key of ["widescreen", "square", "portrait"]) {
+            const match = files.find((f) => new RegExp(`^${key}\\.(jpe?g|png|webp|gif)$`, "i").test(f));
+            if (match) {
+                preferred[key] = {
+                    file: match,
+                    url: `/test-images/${match}`,
+                    aspect: key
+                };
+            }
+        }
+    }
+    return { preferred };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -187,6 +230,42 @@ const server = http.createServer(async (req, res) => {
             const js = fs.readFileSync(full);
             res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "no-store" });
             return res.end(js);
+        }
+        if (p === "/api/test-images") {
+            return sendJson(res, 200, loadTestImagesManifest());
+        }
+        if (p.startsWith("/test-images/")) {
+            const rel = p.slice("/test-images/".length);
+            const base = path.basename(rel);
+            if (!base || base !== rel || base.includes("..")) {
+                return sendJson(res, 400, { error: "Invalid filename" });
+            }
+            const full = path.join(TEST_IMAGES_DIR, base);
+            if (!full.startsWith(TEST_IMAGES_DIR + path.sep) || !fs.existsSync(full)) {
+                return sendJson(res, 404, { error: "Test image not found" });
+            }
+            const data = fs.readFileSync(full);
+            res.writeHead(200, { "Content-Type": mimeTypeForExt(base), "Cache-Control": "public, max-age=3600" });
+            return res.end(data);
+        }
+        if (p === "/api/test-image" || p.startsWith("/api/test-image/")) {
+            const rawAspect = p === "/api/test-image"
+                ? (url.searchParams.get("aspect") || "")
+                : decodeURIComponent(p.slice("/api/test-image/".length));
+            const aspect = normalizeTestImageAspect(rawAspect);
+            if (!aspect) {
+                return sendJson(res, 400, { error: "Invalid aspect (expected widescreen, square, or portrait)" });
+            }
+            const manifest = loadTestImagesManifest();
+            const entry = manifest?.preferred?.[aspect];
+            const file = entry?.file ? path.basename(String(entry.file)) : "";
+            const full = file ? path.join(TEST_IMAGES_DIR, file) : "";
+            if (!file || !full.startsWith(TEST_IMAGES_DIR + path.sep) || !fs.existsSync(full)) {
+                return sendJson(res, 404, { error: `No preferred test image for ${aspect}` });
+            }
+            const data = fs.readFileSync(full);
+            res.writeHead(200, { "Content-Type": mimeTypeForExt(file), "Cache-Control": "public, max-age=3600" });
+            return res.end(data);
         }
 
         res.writeHead(404, { "Content-Type": "text/plain" });

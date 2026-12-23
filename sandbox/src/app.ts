@@ -179,6 +179,14 @@ function renderInspector() {
         });
         opts.appendChild(permLbl);
 
+        const testImgLbl = document.createElement("label");
+        testImgLbl.className = "toggle-row";
+        testImgLbl.innerHTML = `<input type="checkbox" ${ui.getUseTestImages() ? "checked" : ""}/> Auto-fill image cards with test images`;
+        testImgLbl.querySelector("input")!.addEventListener("change", (e) => {
+            ui.setUseTestImages((e.target as HTMLInputElement).checked);
+        });
+        opts.appendChild(testImgLbl);
+
         const row = document.createElement("div");
         row.className = "btn-row";
         const bridgeBtn = document.createElement("button");
@@ -514,6 +522,16 @@ async function init() {
     } catch (e: any) {
         host.addLog("error", "host", `Catalog fetch failed: ${e.message || e}`);
     }
+    try {
+        const ti = await fetchJson("/api/test-images");
+        if (ti?.preferred) {
+            ui.setTestImages({
+                widescreen: ti.preferred.widescreen?.url,
+                square: ti.preferred.square?.url,
+                portrait: ti.preferred.portrait?.url
+            });
+        }
+    } catch {}
 
     renderStoryArea();
     renderInspector();

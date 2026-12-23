@@ -1,0 +1,27 @@
+{
+  "preferred": {
+    "widescreen": {
+      "file": "widescreen.jpg",
+      "url": "/test-images/widescreen.jpg",
+      "aspect": "16:9",
+      "width": 1344,
+      "height": 756
+    },
+    "square": {
+      "file": "square.jpg",
+      "url": "/test-images/square.jpg",
+      "aspect": "1:1",
+      "width": 1024,
+      "height": 1024
+    },
+    "portrait": {
+      "file": "portrait.jpg",
+      "url": "/test-images/portrait.jpg",
+      "aspect": "2:3",
+      "width": 832,
+      "height": 1248
+    }
+  },
+  "prompt": "Clean, simple 2D anime-style illustration of a cheerful anime girl livestreamer sitting at a cozy desk, perfectly centered in the frame. She wears large sleek pastel headphones over her hair, looking toward the viewer with a bright, friendly smile and expressive anime eyes, wearing a comfortable pastel hoodie. Simple clean cel shading and smooth linework. In front of her on the desk is a sleek condenser microphone on a boom arm, slightly out of focus, and behind her in a softly blurred cozy room background are a glowing computer monitor and soft pastel pink, lavender, and cyan neon ambient room lighting with gentle bokeh. Clean composition with generous breathing room around the centered character. Strictly no text, no letters, no logos, no watermarks, no UI overlays, no stream chat bubbles, no borders.",
+  "seedNote": "Nano Banana (image-generator) does not expose a numeric seed parameter. Square (1:1) and portrait (2:3) variants were generated using the same prompt tags and widescreen.jpg as a reference image for visual consistency."
+}

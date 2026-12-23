@@ -4,6 +4,7 @@ import { MOBILE_PROFILES, MobileProfile } from "./mobile-env";
 export type InvokeCallbackFn = (scriptId: string, cbId: string, args: any[]) => void;
 export type ReleaseScopeFn = (scriptId: string, scope: string) => void;
 export type HandleClosedFn = (scriptId: string, handleId: string) => void;
+export type TestImageSet = { widescreen: string; square: string; portrait: string };
 
 type LiveWindow = {
     scriptId: string;
@@ -69,6 +70,12 @@ export class UiRenderer {
 
     private extensions = new Map<string, any[]>();
     private mobileProfile: MobileProfile = MOBILE_PROFILES.desktop;
+    private useTestImages = true;
+    private testImages: TestImageSet = {
+        widescreen: "/test-images/widescreen.jpg",
+        square: "/test-images/square.jpg",
+        portrait: "/test-images/portrait.jpg"
+    };
     private invokeCb: InvokeCallbackFn;
     private releaseScope: ReleaseScopeFn;
     private handleClosed: HandleClosedFn;
@@ -113,6 +120,123 @@ export class UiRenderer {
             w.frame.style.height = `${ch}px`;
             w.frame.style.left = `${Math.max(0, Math.round((window.innerWidth - cw) / 2))}px`;
             w.frame.style.top = `${Math.max(0, Math.round((window.innerHeight - ch) / 2))}px`;
+        }
+    }
+
+    getUseTestImages(): boolean {
+        return this.useTestImages;
+    }
+
+    setTestImages(set: Partial<TestImageSet>) {
+        if (set.widescreen) this.testImages.widescreen = set.widescreen;
+        if (set.square) this.testImages.square = set.square;
+        if (set.portrait) this.testImages.portrait = set.portrait;
+        this.refreshTestImagesInDom();
+    }
+
+    setUseTestImages(enabled: boolean) {
+        this.useTestImages = !!enabled;
+        this.refreshTestImagesInDom();
+    }
+
+    private classifyCardAspect(cardEl: HTMLElement, part?: any): keyof TestImageSet {
+        const metaEl = cardEl.querySelector<HTMLElement>('[data-partid^="nai-meta-"]');
+        if (metaEl) {
+            const raw = (metaEl.textContent || "").trim();
+            if (raw.startsWith("{")) {
+                try {
+                    const meta = JSON.parse(raw);
+                    const w = Number(meta.width);
+                    const h = Number(meta.height);
+                    if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+                        const ratio = w / h;
+                        if (ratio > 1.15) return "widescreen";
+                        if (ratio < 0.87) return "portrait";
+                        return "square";
+                    }
+                    if (typeof meta.aspect === "string") {
+                        const asp = meta.aspect.trim();
+                        if (/^(h|wide|widescreen|landscape|16[:/]9|3[:/]2)/i.test(asp)) return "widescreen";
+                        if (/^(v|tall|portrait|vertical|2[:/]3|9[:/]16)/i.test(asp)) return "portrait";
+                        if (/^(s|sq|square|1[:/]1)/i.test(asp)) return "square";
+                    }
+                } catch {}
+            }
+        }
+        const arStr = String(part?.style?.aspectRatio || cardEl.style.aspectRatio || "").trim();
+        const arMatch = arStr.match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+        if (arMatch) {
+            const aw = Number(arMatch[1]);
+            const ah = Number(arMatch[2]);
+            if (Number.isFinite(aw) && Number.isFinite(ah) && aw > 0 && ah > 0) {
+                const ratio = aw / ah;
+                if (ratio > 1.15) return "widescreen";
+                if (ratio < 0.87) return "portrait";
+                return "square";
+            }
+        }
+        const wPx = parseFloat(String(part?.style?.width || cardEl.style.width || ""));
+        const hPx = parseFloat(String(part?.style?.height || cardEl.style.height || ""));
+        if (Number.isFinite(wPx) && Number.isFinite(hPx) && wPx > 0 && hPx > 0 &&
+            /px$/i.test(String(part?.style?.width || cardEl.style.width || "")) &&
+            /px$/i.test(String(part?.style?.height || cardEl.style.height || ""))) {
+            const ratio = wPx / hPx;
+            if (ratio > 1.15) return "widescreen";
+            if (ratio < 0.87) return "portrait";
+            return "square";
+        }
+        return "square";
+    }
+
+    private applyTestImageToCard(cardEl: HTMLElement, part?: any) {
+        if (cardEl.querySelector("img.nai-image") || cardEl.querySelector(".nai-preview")) {
+            return;
+        }
+        const existing = cardEl.querySelector<HTMLImageElement>("img.nai-sandbox-test-img");
+        const overlay = cardEl.querySelector<HTMLElement>('[data-partid^="nai-phase1-overlay-"]');
+
+        if (!this.useTestImages) {
+            if (existing) existing.remove();
+            if (overlay && overlay.hasAttribute("data-sandbox-orig-display")) {
+                const orig = overlay.getAttribute("data-sandbox-orig-display") || "";
+                overlay.style.display = orig;
+                overlay.removeAttribute("data-sandbox-orig-display");
+            }
+            return;
+        }
+
+        const aspect = this.classifyCardAspect(cardEl, part);
+        const url = this.testImages[aspect];
+        const img = existing || document.createElement("img");
+        if (!existing) {
+            img.className = "nai-sandbox-test-img";
+            img.style.position = "absolute";
+            img.style.inset = "0";
+            img.style.width = "100%";
+            img.style.height = "100%";
+            img.style.objectFit = "cover";
+            img.style.pointerEvents = "none";
+            img.style.zIndex = "0";
+            img.style.display = "block";
+            cardEl.insertBefore(img, cardEl.firstChild);
+        }
+        if (img.getAttribute("data-aspect") !== aspect) img.setAttribute("data-aspect", aspect);
+        if (img.getAttribute("src") !== url) img.src = url;
+        img.alt = `Sandbox ${aspect} test image`;
+
+        if (overlay) {
+            if (!overlay.hasAttribute("data-sandbox-orig-display")) {
+                overlay.setAttribute("data-sandbox-orig-display", overlay.style.display || "");
+            }
+            overlay.style.display = "none";
+        }
+    }
+
+    private refreshTestImagesInDom() {
+        for (const root of [this.windowsLayer, this.modalsLayer]) {
+            root.querySelectorAll<HTMLElement>('[data-partid^="nai-card-"]').forEach((card) => {
+                this.applyTestImageToCard(card);
+            });
         }
     }
 
@@ -415,6 +539,9 @@ export class UiRenderer {
             el.setAttribute("data-partid", part.id);
         }
         applyStyles(el, part.style);
+        if (typeof part.id === "string" && part.id.startsWith("nai-card-")) {
+            this.applyTestImageToCard(el, part);
+        }
         return el;
     }
 
@@ -753,6 +880,12 @@ export class UiRenderer {
                     for (const child of patch.content) {
                         el.appendChild(this.renderPart(child, scriptId, partCbs));
                     }
+                }
+                if (patch.id.startsWith("nai-card-")) {
+                    this.applyTestImageToCard(el, patch);
+                } else if (patch.id.startsWith("nai-meta-")) {
+                    const card = el.closest<HTMLElement>('[data-partid^="nai-card-"]');
+                    if (card) this.applyTestImageToCard(card);
                 }
             }
         }
