@@ -109,5 +109,26 @@ try {
     fail("combined lorebook docs are out of date (run: node tools/join-lorebook-docs.mjs)");
 }
 
+// 9. Mobile multi-app packs build cleanly, stay QuickJS-safe, and fit under 2 MB.
+try {
+    console.log("\n== Mobile Multi-App Packs");
+    process.stdout.write(run("node", ["tools/pack-apps.mjs"], { quiet: true }));
+    const packsCat = JSON.parse(fs.readFileSync(path.join(root, "apps/packs.json"), "utf8"));
+    const LIMIT = 2 * 1024 * 1024;
+    for (const p of packsCat.packs || []) {
+        const pf = path.join(root, p.file);
+        const body = fs.readFileSync(pf, "utf8");
+        const tmpBody = path.join(root, `dist/pack-${p.id}-body.ts`);
+        fs.writeFileSync(tmpBody, body.slice(body.indexOf("---*/") + 5));
+        const rl = run("node", ["tools/regex-lint.mjs", `dist/pack-${p.id}-body.ts`], { quiet: true });
+        if (!/, 0 risky/.test(rl)) fail(`pack ${p.id}: risky regexes (${rl.trim()})`);
+        try { run("node", ["tools/check-transpile.js", pf], { quiet: true }); }
+        catch (e) { fail(`pack ${p.id}: transpile check failed (${String(e.stdout || e.stderr || e.message).trim()})`); }
+        const size = fs.statSync(pf).size;
+        if (size > LIMIT) fail(`pack ${p.id}: over 2 MB limit (${size} bytes)`);
+        console.log(`  ${p.id}: ${(size / 1024).toFixed(1)} KB (${((size / LIMIT) * 100).toFixed(1)}% of 2 MB) OK`);
+    }
+} catch (e) { fail("mobile packs: " + e.message); }
+
 console.log(failed ? "\nCHECKS FAILED" : "\nall checks passed");
 process.exit(failed ? 1 : 0);

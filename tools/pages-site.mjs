@@ -24,6 +24,8 @@
 //   latest/NAIPhone.zip             the zip of the full release (bridge 8.4.30 and
 //                                   older read it, and it is a plain download)
 //   latest/NAIPhone-Adult.zip       the zip of adult-only apps (hidden behind 18+ toggle)
+//   latest/NAIPhone-Mobile-Packs.zip       the zip of safe mobile multi-app packs
+//   latest/NAIPhone-Mobile-Pack-Adult.zip  the zip of adult mobile packs (hidden behind 18+ toggle)
 import fs from "fs"; import path from "path"; import { execFileSync } from "child_process"; import { createHash } from "crypto";
 
 const OUT = path.resolve(process.argv[2] || "site");
@@ -75,9 +77,15 @@ function parseTag(tag) {
     return m ? { app: m[1] || "", version: m[2] } : null;
 }
 const ADULT_ZIP = "NAIPhone-Adult.zip";
-const isAdultZip = (name) => /-adult(?:-[^/]+)?\.zip$/i.test(name);
-const mainZipOf = (r) => r.assets.find(a => a.state !== "starter" && a.name.toLowerCase().endsWith(".zip") && !isAdultZip(a.name));
+const PACKS_ZIP = "NAIPhone-Mobile-Packs.zip";
+const ADULT_PACKS_ZIP = "NAIPhone-Mobile-Pack-Adult.zip";
+const isAdultPacksZip = (name) => /-mobile-packs?-adult(?:-[^/]+)?\.zip$/i.test(name);
+const isPacksZip = (name) => /-mobile-packs?(?:-[^/]+)?\.zip$/i.test(name) && !isAdultPacksZip(name);
+const isAdultZip = (name) => /-adult(?:-[^/]+)?\.zip$/i.test(name) && !isAdultPacksZip(name);
+const mainZipOf = (r) => r.assets.find(a => a.state !== "starter" && a.name.toLowerCase().endsWith(".zip") && !isAdultZip(a.name) && !isPacksZip(a.name) && !isAdultPacksZip(a.name));
 const adultZipOf = (r) => r.assets.find(a => a.state !== "starter" && isAdultZip(a.name));
+const packsZipOf = (r) => r.assets.find(a => a.state !== "starter" && isPacksZip(a.name));
+const adultPacksZipOf = (r) => r.assets.find(a => a.state !== "starter" && isAdultPacksZip(a.name));
 const assetOf = (r, ext) => ext === ".zip" ? mainZipOf(r) : r.assets.find(a => a.state !== "starter" && a.name.toLowerCase().endsWith(ext));
 const neededExt = (t) => t.app ? ".naiscript" : ".zip";
 
@@ -88,6 +96,11 @@ async function catalogAt(tag) {
     const res = await get(`${API}/repos/${REPO}/contents/apps/apps.json?ref=${encodeURIComponent(tag)}`, "application/vnd.github.raw+json", true);
     if (!res) return new Map();
     return new Map(((await res.json()).apps || []).map(a => [path.posix.basename(a.file || ""), a]));
+}
+async function packsCatalogAt(tag) {
+    const res = await get(`${API}/repos/${REPO}/contents/apps/packs.json?ref=${encodeURIComponent(tag)}`, "application/vnd.github.raw+json", true);
+    if (!res) return new Map();
+    return new Map(((await res.json()).packs || []).map(p => [path.posix.basename(p.file || ""), p]));
 }
 function entryOf(text, file, cat, release) {
     const h = headerOf(text);
@@ -153,6 +166,33 @@ if (adultAsset) {
     fs.rmSync(unpackedAdult, { recursive: true, force: true });
 }
 
+// 2c. Optional mobile multi-app packs zips attached to the same full release.
+const packsAsset = packsZipOf(full.r);
+const adultPacksAsset = adultPacksZipOf(full.r);
+if (packsAsset || adultPacksAsset) {
+    const packsCat = await packsCatalogAt(full.r.tag_name);
+    for (const [asset, isAdult] of [[packsAsset, false], [adultPacksAsset, true]]) {
+        if (!asset) continue;
+        console.log(`${isAdult ? "Adult packs" : "Mobile packs"} zip: ${asset.name} (${full.r.tag_name})`);
+        const tmpZip = path.join(OUT, isAdult ? ".adult-packs-release.zip" : ".packs-release.zip");
+        const tmpDir = path.join(OUT, isAdult ? ".unpacked-adult-packs" : ".unpacked-packs");
+        fs.writeFileSync(tmpZip, await download(asset));
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        execFileSync("unzip", ["-o", "-q", "-j", tmpZip, "-d", tmpDir], { stdio: "inherit" });
+        for (const file of fs.readdirSync(tmpDir).filter(f => f.toLowerCase().endsWith(".naiscript"))) {
+            const e = entryOf(fs.readFileSync(path.join(tmpDir, file), "utf8"), file, new Map(), full.r.tag_name);
+            if (!e) { warn(`${file} in ${asset.name} has no script header`); continue; }
+            if (e.id === MAIN_ID) { warn(`${file} in ${asset.name} is NAIPhone itself; skipping`); continue; }
+            const packMeta = packsCat.get(file);
+            e.pack = true;
+            if (isAdult || packMeta?.adultOnly === true) e.adultOnly = true;
+            apps.set(e.id, e);
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+        fs.rmSync(tmpZip, { force: true });
+    }
+}
+
 // 3. The newest app release of each app. A release with a wrong file does not count,
 //    and the next older one is tried. The release that started this run must be right.
 const bad = (tag, m) => { if (tag === TAG) die(m); warn(m); };
@@ -183,8 +223,9 @@ const bridgeVersion = (/^\/\/ @version[ \t]+([0-9.]+)/m.exec(bridge) || [])[1] |
 fs.rmSync(unpacked, { recursive: true, force: true });
 
 // 5. The files and the list.
-const scripts = [...mains.sort((a, b) => a.name.localeCompare(b.name)), ...[...apps.values()].sort((a, b) => a.name.localeCompare(b.name))];
-const files = new Set([BRIDGE_FILE, "NAIPhone.zip", ADULT_ZIP, "latest.json"]);
+const rank = (s) => s.id === MAIN_ID ? 0 : s.pack ? 2 : 1;
+const scripts = [...mains, ...apps.values()].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+const files = new Set([BRIDGE_FILE, "NAIPhone.zip", ADULT_ZIP, PACKS_ZIP, ADULT_PACKS_ZIP, "latest.json"]);
 for (const e of scripts) {
     if (!/^[\w.-]+$/.test(e.file) || files.has(e.file)) die(`The file name "${e.file}" (${e.release}) is not usable or is there two times`);
     files.add(e.file);
@@ -192,21 +233,41 @@ for (const e of scripts) {
     e.bytes = Buffer.byteLength(e.text);
     delete e.text;
 }
-const adultScripts = scripts.filter(s => s.adultOnly === true);
+const adultScripts = scripts.filter(s => s.adultOnly === true && !s.pack);
 let adultZipBytes = 0;
 if (adultScripts.length) {
     const adultZipPath = path.join(LATEST, ADULT_ZIP);
     execFileSync("zip", ["-q", "-j", adultZipPath, ...adultScripts.map(s => path.join(LATEST, s.file))], { stdio: "inherit" });
     adultZipBytes = fs.statSync(adultZipPath).size;
 }
+const safePacks = scripts.filter(s => s.pack === true && !s.adultOnly);
+let packsZipBytes = 0;
+if (safePacks.length) {
+    const packsZipPath = path.join(LATEST, PACKS_ZIP);
+    execFileSync("zip", ["-q", "-j", packsZipPath, ...safePacks.map(s => path.join(LATEST, s.file))], { stdio: "inherit" });
+    packsZipBytes = fs.statSync(packsZipPath).size;
+}
+const adultPacks = scripts.filter(s => s.pack === true && s.adultOnly === true);
+let adultPacksZipBytes = 0;
+if (adultPacks.length) {
+    const adultPacksZipPath = path.join(LATEST, ADULT_PACKS_ZIP);
+    execFileSync("zip", ["-q", "-j", adultPacksZipPath, ...adultPacks.map(s => path.join(LATEST, s.file))], { stdio: "inherit" });
+    adultPacksZipBytes = fs.statSync(adultPacksZipPath).size;
+}
 fs.rmSync(adultReleaseZip, { force: true });
 // digest: one value for all files. backup-site.yml compares it with the live site.
 const hash = createHash("sha256");
 for (const f of fs.readdirSync(LATEST).sort()) hash.update(f + "\0").update(fs.readFileSync(path.join(LATEST, f)));
 hash.update(JSON.stringify([full.r.tag_name, full.r.name, full.r.published_at, scripts]));
-const list = { digest: hash.digest("hex"), source: REPO, tag: full.r.tag_name, name: full.r.name || full.r.tag_name, publishedAt: full.r.published_at, zip: "NAIPhone.zip", zipBytes: fs.statSync(zipPath).size, ...(adultZipBytes ? { adultZip: ADULT_ZIP, adultZipBytes } : {}), bridgeVersion, scripts };
+const list = { digest: hash.digest("hex"), source: REPO, tag: full.r.tag_name, name: full.r.name || full.r.tag_name, publishedAt: full.r.published_at, zip: "NAIPhone.zip", zipBytes: fs.statSync(zipPath).size, ...(adultZipBytes ? { adultZip: ADULT_ZIP, adultZipBytes } : {}), ...(packsZipBytes ? { packsZip: PACKS_ZIP, packsZipBytes } : {}), ...(adultPacksZipBytes ? { adultPacksZip: ADULT_PACKS_ZIP, adultPacksZipBytes } : {}), bridgeVersion, scripts };
 fs.writeFileSync(path.join(LATEST, "latest.json"), JSON.stringify(list, null, 1) + "\n");
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const standaloneScripts = scripts.filter(s => !s.pack);
+const packScripts = scripts.filter(s => s.pack === true);
+const packSection = packScripts.length ? `<h3>Mobile packs</h3>
+<p>Bundled scripts for mobile devices (fewer workers, lower memory).${packsZipBytes ? ` <a href="latest/${PACKS_ZIP}" download>${PACKS_ZIP}</a>` : ""}${adultPacksZipBytes ? `<span class="adult">${packsZipBytes ? " · " : " "}<a href="latest/${ADULT_PACKS_ZIP}" download>${ADULT_PACKS_ZIP}</a> <span class="adult-badge">18+</span></span>` : ""}</p>
+<ul>${packScripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
+` : "";
 fs.writeFileSync(path.join(OUT, "index.html"), `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NAIPhone</title>
 <style>
 :root{color-scheme:light dark}
@@ -220,8 +281,8 @@ body:has(.adult) .adult-toggle,body.has-adult .adult-toggle{display:inline-flex}
 <h1>${esc(list.name)}</h1>
 <p><a href="latest/NAIPhone.zip">NAIPhone.zip</a> · <a href="latest/${BRIDGE_FILE}">bridge ${esc(bridgeVersion)}</a>${adultZipBytes ? `<span class="adult"> · <a href="latest/${ADULT_ZIP}" download>${ADULT_ZIP}</a> <span class="adult-badge">18+</span></span>` : ""}</p>
 <label class="adult-toggle"><input type="checkbox" id="show-adult"> Show 18+ apps</label>
-<ul>${scripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
-<script>document.addEventListener("DOMContentLoaded",function(){var c=document.getElementById("show-adult");if(document.querySelector(".adult"))document.body.classList.add("has-adult");if(!c)return;var s=function(){document.body.classList.toggle("show-adult",c.checked)};s();c.addEventListener("change",s)});</script>
+<ul>${standaloneScripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
+${packSection}<script>document.addEventListener("DOMContentLoaded",function(){var c=document.getElementById("show-adult");if(document.querySelector(".adult"))document.body.classList.add("has-adult");if(!c)return;var s=function(){document.body.classList.toggle("show-adult",c.checked)};s();c.addEventListener("change",s)});</script>
 `);
 console.log(`Bridge ${bridgeVersion}`);
 for (const s of scripts) console.log(`${s.name} ${s.version} (${s.release})${s.needsNaiphone ? `, needs NAIPhone ${s.needsNaiphone}` : ""}`);

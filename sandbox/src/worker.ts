@@ -14,6 +14,12 @@ type InitMessage = {
     code: string;
     memoryLimitMB?: number;
     maxStackKB?: number;
+    timerClampMs?: number;
+};
+
+type SetMobileEnvMessage = {
+    type: "setMobileEnv";
+    timerClampMs: number;
 };
 
 type ApiResultMessage = {
@@ -51,6 +57,7 @@ type DisposeMessage = {
 
 type IncomingMessage =
     | InitMessage
+    | SetMobileEnvMessage
     | ApiResultMessage
     | InvokeCbMessage
     | ReleaseScopeMessage
@@ -63,6 +70,7 @@ let runtime: QuickJSRuntime | null = null;
 let vm: QuickJSContext | null = null;
 let scriptId = "";
 let disposed = false;
+let timerClampMs = 0;
 const hostTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
 function getModule(): Promise<QuickJSWASMModule> {
@@ -167,6 +175,7 @@ async function handleInit(msg: InitMessage) {
     disposeRuntime();
     disposed = false;
     scriptId = msg.scriptId;
+    timerClampMs = Math.max(0, Number(msg.timerClampMs) || 0);
 
     const QuickJS = await getModule();
     runtime = QuickJS.newRuntime();
@@ -210,7 +219,8 @@ async function handleInit(msg: InitMessage) {
     // Native timer bridge: __hostSetTimer(timerId, ms) / __hostClearTimer(timerId)
     const setTimerFn = vm.newFunction("__hostSetTimer", (timerIdH, msH) => {
         const timerId = vm!.getNumber(timerIdH);
-        const ms = Math.max(0, vm!.getNumber(msH));
+        const rawMs = Math.max(0, vm!.getNumber(msH));
+        const ms = timerClampMs > 0 ? Math.max(timerClampMs, rawMs) : rawMs;
         const t = setTimeout(() => {
             hostTimers.delete(timerId);
             if (!disposed) callGuestGlobal("__guestFireTimer", [timerId]);
@@ -266,6 +276,8 @@ async function handleInit(msg: InitMessage) {
     try {
         if (msg.type === "init") {
             await handleInit(msg);
+        } else if (msg.type === "setMobileEnv") {
+            timerClampMs = Math.max(0, Number(msg.timerClampMs) || 0);
         } else if (msg.type === "apiResult") {
             callGuestGlobal("__guestResolveCall", [
                 msg.callId,

@@ -135,6 +135,19 @@ const server = http.createServer(async (req, res) => {
                     exists: !!a.file && fs.existsSync(path.join(ROOT, a.file))
                 }));
             }
+            const packsJson = path.join(ROOT, "apps/packs.json");
+            if (fs.existsSync(packsJson)) {
+                const pcat = JSON.parse(fs.readFileSync(packsJson, "utf8"));
+                for (const p of pcat.packs || []) {
+                    externalApps.push({
+                        id: p.id,
+                        name: `[Pack] ${p.name || p.id}`,
+                        version: (p.apps || []).join("+"),
+                        file: p.file || "",
+                        exists: !!p.file && fs.existsSync(path.join(ROOT, p.file))
+                    });
+                }
+            }
             return sendJson(res, 200, { mainScripts, externalApps });
         }
         if (p === "/api/script") {

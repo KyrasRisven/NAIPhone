@@ -209,20 +209,21 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         _externalVisualTags.delete(appId);
         // 9.1.7: its live stream ends too.
         await clearActiveStreamState(fromId, { appId });
+        let stillOwnsApp = false;
+        for (const m of _externalApps.values()) {
+            if (m.ownerScriptId === fromId) { stillOwnsApp = true; break; }
+        }
         // 9.1.6: an app that leaves stops being a location provider, and its places go with it.
+        // 9.1.12: when multiple apps share one pack scriptId, only remove this appId's providers.
         for (const p of Array.from(locationProviders.values())) {
-            if (p.providerId === appId || (fromId && p.scriptId === fromId)) {
+            if (p.providerId === appId || (!stillOwnsApp && fromId && p.scriptId === fromId)) {
                 locationProviders.delete(p.providerId);
                 await clearLocationSnapshot(fromId, { characterId: "__all__", providerId: p.providerId });
             }
         }
         // 9.1.11: the same for its clothes.
-        await removeOutfitProvidersOfApp(appId, fromId);
+        await removeOutfitProvidersOfApp(appId, stillOwnsApp ? "" : fromId);
         // 9.1.12: drop bus routes when no other registered app shares this script id.
-        let stillOwnsApp = false;
-        for (const m of _externalApps.values()) {
-            if (m.ownerScriptId === fromId) { stillOwnsApp = true; break; }
-        }
         if (!stillOwnsApp) unregisterBusScript(fromId);
         if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || _currentScreen === `ext:${appId}`)) {
             await renderPhoneHome();

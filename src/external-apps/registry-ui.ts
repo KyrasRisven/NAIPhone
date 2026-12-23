@@ -457,7 +457,7 @@ async function canAppUseLocationChat(fromScriptId: string, params: any, characte
         const st = await getChatState();
         const members = st.contacts.find(c => c.lorebookId === LOCATION_CHAT_ID)?.memberIds || [];
         if (members.indexOf(characterId) < 0) return false;
-        const appId = extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId);
+        const appId = sanitizeExtAppId(params.appId) || extAppIdForScript(fromScriptId);
         if ((appId ? _externalApps.get(appId) : null)?.adultOnly !== true) return true;
         const threadId = getThreadId(st.currentPersonaId, LOCATION_CHAT_ID, true);
         return (await readAdultContentEnabled()) && (await isExternalChatAllAdult(LOCATION_CHAT_ID, threadId, members, st.currentPersonaId));

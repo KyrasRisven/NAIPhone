@@ -1,5 +1,6 @@
 import { UiRenderer } from "./ui-renderer";
 import { validateUiTree } from "./ui-validator";
+import { getMobileProfile, MOBILE_PROFILES, MobileProfile, MobileProfileId } from "./mobile-env";
 
 export type ScriptHeader = {
     compatibilityVersion?: string;
@@ -90,6 +91,9 @@ export class SandboxHost {
     strictUiValidation = true;
     enforceMemoryLimit = false;
     autoGrantPermissions = true;
+    mobileProfile: MobileProfile = MOBILE_PROFILES.desktop;
+    backgroundTab = false;
+    lastUserGestureTs = 0;
 
     private onChange: () => void;
     private selection: { from: { sectionId: number; position: number }; to: { sectionId: number; position: number } } | null = null;
@@ -103,6 +107,45 @@ export class SandboxHost {
     attachStoryElement(el: HTMLElement) {
         this.storyEl = el;
         this.renderStoryDecorations();
+    }
+
+    setMobileProfile(id: MobileProfileId | string) {
+        this.mobileProfile = getMobileProfile(id);
+        this.ui.setMobileProfile(this.mobileProfile);
+        if (this.mobileProfile.mobile) {
+            this.enforceMemoryLimit = true;
+        }
+        const clamp = this.currentTimerClampMs();
+        for (const inst of this.scripts.values()) {
+            inst.worker.postMessage({ type: "setMobileEnv", timerClampMs: clamp });
+        }
+        this.addLog("log", "host", `Switched environment to ${this.mobileProfile.label}.`);
+        this.onChange();
+    }
+
+    setBackgroundTab(on: boolean) {
+        this.backgroundTab = !!on;
+        const clamp = this.currentTimerClampMs();
+        for (const inst of this.scripts.values()) {
+            inst.worker.postMessage({ type: "setMobileEnv", timerClampMs: clamp });
+        }
+        this.addLog("log", "host", `Background tab throttling: ${on ? `ON (${clamp} ms)` : "OFF"}.`);
+        this.onChange();
+    }
+
+    private currentTimerClampMs(): number {
+        if (!this.mobileProfile.mobile) return 0;
+        return this.backgroundTab ? this.mobileProfile.backgroundTimerClampMs : this.mobileProfile.timerClampMs;
+    }
+
+    private storageBytesUsed(): number {
+        let total = 0;
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (!k || !k.startsWith("nai_sandbox::")) continue;
+            total += k.length + (localStorage.getItem(k)?.length || 0);
+        }
+        return total;
     }
 
     setSelectionFromTextarea(ta: HTMLTextAreaElement) {
@@ -168,8 +211,19 @@ export class SandboxHost {
             return;
         }
         const sk = this.storageKey(bucket, scriptId, key);
-        if (value === null || value === undefined) localStorage.removeItem(sk);
-        else localStorage.setItem(sk, JSON.stringify(value));
+        if (value === null || value === undefined) {
+            localStorage.removeItem(sk);
+        } else {
+            const encoded = JSON.stringify(value);
+            if (this.mobileProfile.mobile && this.mobileProfile.storageQuotaBytes > 0) {
+                const prevLen = localStorage.getItem(sk)?.length || 0;
+                const nextTotal = this.storageBytesUsed() - prevLen + sk.length + encoded.length;
+                if (nextTotal > this.mobileProfile.storageQuotaBytes) {
+                    throw new Error(`QuotaExceededError: Storage quota exceeded (${Math.round(nextTotal / 1024)} KB > ${Math.round(this.mobileProfile.storageQuotaBytes / 1024)} KB limit on ${this.mobileProfile.label})`);
+                }
+            }
+            localStorage.setItem(sk, encoded);
+        }
     }
 
     private listBucketKeys(bucket: string, scriptId: string): string[] {
@@ -303,13 +357,15 @@ export class SandboxHost {
             this.onChange();
         };
 
-        const memLimit = this.enforceMemoryLimit ? (Number(payload.header?.memoryLimit) || 16) : 0;
+        const useMemLimit = this.enforceMemoryLimit || this.mobileProfile.enforceHeaderMemoryLimit;
+        const memLimit = useMemLimit ? (Number(payload.header?.memoryLimit) || this.mobileProfile.memoryLimitMB || 16) : 0;
         worker.postMessage({
             type: "init",
             scriptId,
             code: payload.code,
             memoryLimitMB: memLimit,
-            maxStackKB: 2048
+            maxStackKB: this.mobileProfile.maxStackKB || 2048,
+            timerClampMs: this.currentTimerClampMs()
         });
     }
 
@@ -452,13 +508,17 @@ export class SandboxHost {
         try { args = JSON.parse(argsJson || "[]"); } catch {}
 
         const reply = (ok: boolean, value?: any, errorMsg?: string) => {
-            inst.worker.postMessage({
+            const send = () => inst.worker.postMessage({
                 type: "apiResult",
                 callId,
                 ok,
                 valueJson: ok && value !== undefined ? JSON.stringify(value) : "",
                 errorMsg
             });
+            const lat = this.mobileProfile.mobile ? this.mobileProfile.asyncLatencyMs : 0;
+            const slowMethod = /^(storage|storyStorage|historyStorage|lorebook|messaging|ui)\./.test(method);
+            if (lat > 0 && slowMethod) setTimeout(send, lat);
+            else send();
         };
 
         try {
@@ -679,6 +739,12 @@ export class SandboxHost {
                 }
                 case "clipboard.writeText": {
                     const text = String(args[0] || "");
+                    if (this.mobileProfile.mobile && !this.mobileProfile.clipboardAsyncAllowed && (Date.now() - this.lastUserGestureTs > 15)) {
+                        const msg = "NotAllowedError: The request is not allowed by the user agent or the platform in the current context (iOS Safari transient activation expired)";
+                        this.addLog("error", inst.scriptId, `[clipboard.writeText] ${msg}`);
+                        reply(false, undefined, msg);
+                        return;
+                    }
                     try { await navigator.clipboard.writeText(text); } catch {}
                     reply(true, true);
                     return;
@@ -706,8 +772,9 @@ export class SandboxHost {
                 case "ui.register":
                 case "ui.update": {
                     const exts = args[0];
-                    const res = validateUiTree("register", exts, { strict: this.strictUiValidation });
+                    const res = validateUiTree("register", exts, { strict: this.strictUiValidation, mobile: this.mobileProfile, mobileAuditOnly: true });
                     this.addLog("ui", inst.scriptId, `${method}: OK (${res.stats.nodes} nodes, ${res.stats.callbacks} cbs)`);
+                    for (const mi of res.mobileIssues) this.addLog("error", inst.scriptId, `[Mobile Audit] ${mi}`);
                     this.ui.registerExtensions(inst.scriptId, exts);
                     reply(true, true);
                     return;
@@ -715,8 +782,9 @@ export class SandboxHost {
                 case "ui.window.open": {
                     const opts = args[0];
                     const scope = String(args[1] || "");
-                    const res = validateUiTree("window", opts, { strict: this.strictUiValidation });
+                    const res = validateUiTree("window", opts, { strict: this.strictUiValidation, mobile: this.mobileProfile, mobileAuditOnly: true });
                     this.addLog("ui", inst.scriptId, `window.open("${opts?.id || ""}"): ${res.stats.nodes} nodes, ${res.stats.callbacks} cbs, ${Math.round(res.stats.bytes / 1024)} KB`);
+                    for (const mi of res.mobileIssues) this.addLog("error", inst.scriptId, `[Mobile Audit] ${mi}`);
                     const out = this.ui.openWindow(inst.scriptId, opts, scope);
                     reply(true, out);
                     return;
@@ -725,7 +793,8 @@ export class SandboxHost {
                     const handleId = String(args[0] || "");
                     const nextOpts = args[1];
                     const scope = String(args[2] || "");
-                    validateUiTree("window", nextOpts, { strict: this.strictUiValidation });
+                    const res = validateUiTree("window", nextOpts, { strict: this.strictUiValidation, mobile: this.mobileProfile, mobileAuditOnly: true });
+                    for (const mi of res.mobileIssues) this.addLog("error", inst.scriptId, `[Mobile Audit] ${mi}`);
                     this.ui.updateWindow(inst.scriptId, handleId, nextOpts, scope);
                     reply(true, true);
                     return;
@@ -738,8 +807,9 @@ export class SandboxHost {
                 case "ui.modal.open": {
                     const opts = args[0];
                     const scope = String(args[1] || "");
-                    const res = validateUiTree("modal", opts, { strict: this.strictUiValidation });
+                    const res = validateUiTree("modal", opts, { strict: this.strictUiValidation, mobile: this.mobileProfile, mobileAuditOnly: true });
                     this.addLog("ui", inst.scriptId, `modal.open("${opts?.title || ""}"): ${res.stats.nodes} nodes, ${res.stats.callbacks} cbs`);
+                    for (const mi of res.mobileIssues) this.addLog("error", inst.scriptId, `[Mobile Audit] ${mi}`);
                     const out = this.ui.openModal(inst.scriptId, opts, scope);
                     reply(true, out);
                     return;
@@ -748,7 +818,8 @@ export class SandboxHost {
                     const handleId = String(args[0] || "");
                     const nextOpts = args[1];
                     const scope = String(args[2] || "");
-                    validateUiTree("modal", nextOpts, { strict: this.strictUiValidation });
+                    const res = validateUiTree("modal", nextOpts, { strict: this.strictUiValidation, mobile: this.mobileProfile, mobileAuditOnly: true });
+                    for (const mi of res.mobileIssues) this.addLog("error", inst.scriptId, `[Mobile Audit] ${mi}`);
                     this.ui.updateModal(inst.scriptId, handleId, nextOpts, scope);
                     reply(true, true);
                     return;
@@ -760,7 +831,8 @@ export class SandboxHost {
                 }
                 case "ui.updateParts": {
                     const parts = args[0];
-                    validateUiTree("updateParts", parts, { strict: this.strictUiValidation });
+                    const res = validateUiTree("updateParts", parts, { strict: this.strictUiValidation, mobile: this.mobileProfile, mobileAuditOnly: true });
+                    for (const mi of res.mobileIssues) this.addLog("error", inst.scriptId, `[Mobile Audit] ${mi}`);
                     this.ui.updateParts(inst.scriptId, parts);
                     reply(true, true);
                     return;

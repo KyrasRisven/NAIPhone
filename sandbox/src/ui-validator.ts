@@ -1,3 +1,5 @@
+import { getActiveNodeMobileProfile, MobileProfile } from "./mobile-env";
+
 export const VALID_PART_TYPES = new Set([
     "box",
     "button",
@@ -41,6 +43,7 @@ export type ValidationResult = {
     valid: boolean;
     errors: string[];
     warnings: string[];
+    mobileIssues: string[];
     stats: ValidationStats;
 };
 
@@ -61,13 +64,55 @@ function formatNumericKeysError(path: string, numericKeys: string[]): string {
 export function validateUiTree(
     kind: "window" | "modal" | "register" | "updateParts",
     payload: any,
-    opts: { strict?: boolean } = {}
+    opts: { strict?: boolean; mobile?: MobileProfile | null; mobileAuditOnly?: boolean } = {}
 ): ValidationResult {
     const strict = opts.strict !== false;
+    const mobile = opts.mobile !== undefined ? opts.mobile : getActiveNodeMobileProfile();
+    const env = (globalThis as any)?.process?.env;
+    const auditOnly = opts.mobileAuditOnly ?? (env?.NAI_SANDBOX_MOBILE_AUDIT === "1");
     const errors: string[] = [];
     const warnings: string[] = [];
+    const mobileIssues: string[] = [];
     const stats: ValidationStats = { nodes: 0, callbacks: 0, bytes: 0 };
     const seenIds = new Set<string>();
+
+    const parsePx = (v: any): number | null => {
+        if (typeof v !== "string" && typeof v !== "number") return null;
+        const m = /^(\d+(?:\.\d+)?)px$/.exec(String(v).trim());
+        return m ? Number(m[1]) : null;
+    };
+
+    const parseFontPx = (v: any): number | null => {
+        if (v === undefined || v === null || v === "") return null;
+        const s = String(v).trim();
+        const px = /^(\d+(?:\.\d+)?)px$/i.exec(s);
+        if (px) return Number(px[1]);
+        const em = /^(\d+(?:\.\d+)?)(?:em|rem)$/i.exec(s);
+        if (em) return Number(em[1]) * 16;
+        return null;
+    };
+
+    const parseHorizontalPad = (style: Record<string, any> | undefined): number => {
+        if (!style) return 0;
+        let total = 0;
+        const pl = parsePx(style.paddingLeft);
+        const pr = parsePx(style.paddingRight);
+        if (pl !== null) total += pl;
+        if (pr !== null) total += pr;
+        if (pl === null && pr === null && style.padding !== undefined) {
+            const parts = String(style.padding).trim().split(/\s+/).map(parsePx);
+            if (parts.length === 1 && parts[0] !== null) total = parts[0] * 2;
+            else if ((parts.length === 2 || parts.length === 3) && parts[1] !== null) total = parts[1] * 2;
+            else if (parts.length >= 4 && parts[1] !== null && parts[3] !== null) total = parts[1] + parts[3];
+        }
+        return total;
+    };
+
+    const recordMobile = (msg: string, hard = true) => {
+        if (mobileIssues.length < 100) mobileIssues.push(msg);
+        warnings.push(msg);
+        if (hard && !auditOnly) pushError(msg);
+    };
 
     try {
         stats.bytes = JSON.stringify(payload).length;
@@ -128,6 +173,38 @@ export function validateUiTree(
             }
         }
 
+        if (mobile?.mobile) {
+            const st = node.style && typeof node.style === "object" && !Array.isArray(node.style) ? node.style : null;
+            if (st) {
+                for (const k of ["width", "minWidth"]) {
+                    const px = parsePx(st[k]);
+                    if (px !== null && px > mobile.viewportWidth) {
+                        recordMobile(`mobile: ${path}.style.${k} (${px}px) exceeds viewport (${mobile.viewportWidth}px)`);
+                    }
+                }
+            }
+            if (node.type === "row" && st && String(st.flexWrap || "").toLowerCase() === "nowrap" && Array.isArray(node.content) && node.content.length > 0) {
+                let sum = parseHorizontalPad(st);
+                const gapPx = parsePx(st.gap) || 0;
+                sum += gapPx * Math.max(0, node.content.length - 1);
+                for (const child of node.content) {
+                    const cst = child && typeof child === "object" && child.style && typeof child.style === "object" ? child.style : null;
+                    const cw = cst ? (parsePx(cst.minWidth) ?? parsePx(cst.width) ?? 0) : 0;
+                    sum += cw;
+                }
+                if (sum > mobile.viewportWidth) {
+                    recordMobile(`mobile: ${path} nowrap row (${sum}px) overflows viewport (${mobile.viewportWidth}px)`);
+                }
+            }
+            if (mobile.minInputFontPx >= 16 && (node.type === "textInput" || node.type === "multilineTextInput" || node.type === "numberInput")) {
+                const effPx = st ? parseFontPx(st.fontSize) : null;
+                const resolvedPx = effPx !== null ? effPx : 14.08;
+                if (resolvedPx < mobile.minInputFontPx) {
+                    recordMobile(`mobile: ${path} (${node.type}) effective font-size (${resolvedPx}px) < ${mobile.minInputFontPx}px triggers iOS Safari auto-zoom`);
+                }
+            }
+        }
+
         for (const k of keys) {
             const v = node[k];
             if (isCbMarker(v)) {
@@ -168,6 +245,14 @@ export function validateUiTree(
             }
             if (payload.title !== undefined && typeof payload.title !== "string") {
                 pushError(`options.title: expected string, got ${typeof payload.title}`);
+            }
+            if (mobile?.mobile) {
+                if (kind === "window" && Number(payload.defaultWidth) > mobile.viewportWidth) {
+                    recordMobile(`mobile: window defaultWidth (${payload.defaultWidth}px) exceeds ${mobile.label} viewport (${mobile.viewportWidth}px)`);
+                }
+                if (kind === "modal" && payload.size === "large" && mobile.viewportWidth <= 420) {
+                    recordMobile(`mobile: modal size "large" on narrow ${mobile.label} viewport (${mobile.viewportWidth}px)`, false);
+                }
             }
             if (payload.content !== undefined) {
                 if (!Array.isArray(payload.content)) {
@@ -221,6 +306,7 @@ export function validateUiTree(
         valid: errors.length === 0,
         errors,
         warnings,
+        mobileIssues,
         stats
     };
 

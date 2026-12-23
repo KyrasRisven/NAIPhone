@@ -122,7 +122,19 @@ function buildBranch(dir) {
     };
     add("dist/NAIPhone.naiscript", "NAIPhone-nightly.naiscript", mainAt);
     add("dist/NAIPhone-Lite.naiscript", "NAIPhone-Lite-nightly.naiscript", mainAt);
-    for (const a of JSON.parse(read(path.join(dir, "apps/apps.json"))).apps || []) add(a.file, path.posix.basename(a.file), changed(a.file), a);
+    const appsList = JSON.parse(read(path.join(dir, "apps/apps.json"))).apps || [];
+    const appFileById = new Map(appsList.map(a => [a.id, a.file]));
+    for (const a of appsList) add(a.file, path.posix.basename(a.file), changed(a.file), a);
+    const packsJsonPath = path.join(dir, "apps/packs.json");
+    if (fs.existsSync(packsJsonPath)) {
+        for (const p of JSON.parse(read(packsJsonPath)).packs || []) {
+            const memberFiles = (p.apps || []).map(id => appFileById.get(id)).filter(Boolean);
+            const packAt = changed("tools/pack-apps.mjs", "apps/packs.json", "src/core/header.ts", ...memberFiles);
+            const text = read(path.join(dir, p.file)), h = headerOf(text);
+            if (!h.id || !h.name || !/^\d+(\.\d+)*$/.test(h.version)) throw new Error(`${p.file} has no id, name or version`);
+            out.push({ pack: true, id: h.id, name: h.name, version: h.version, file: path.posix.basename(p.file), at: packAt, text, ...(p.adultOnly === true ? { adultOnly: true } : {}) });
+        }
+    }
     const bridge = read(path.join(dir, "bridge", BRIDGE_FILE));
     const bridgeVersion = (/^\/\/ @version[ \t]+([0-9.]+)/m.exec(bridge) || [])[1];
     if (!bridgeVersion) throw new Error("the bridge has no version");
@@ -138,7 +150,8 @@ const NIGHTLY_REPO_LINE = /^([ \t]*const NIGHTLY_REPO = )['"][^'"]*['"];$/m;
 const BRIDGE_DEFAULTS_LINE = /^([ \t]*const RELEASE_REPO_DEFAULTS = )\[[^\]]*\];$/m;
 const MAIN_DEFAULTS = /\bUPDATE_REPO_DEFAULTS\s*=\s*\[[^\]]*\]/;
 const STORE_VERSIONS = /\bversion:"[\d.]+",file:"(apps\/[^"]+)"/g;
-const codeOf = (s, text) => s.id === BRIDGE.id ? text.replace(URL_LINES, "$1") : s.id === MAIN_ID ? text.replace(STORE_VERSIONS, 'version:"",file:"$1"') : text;
+const PACK_UPDATED_AT = /^updatedAt:[ \t]*\d+[ \t]*$/m;
+const codeOf = (s, text) => s.id === BRIDGE.id ? text.replace(URL_LINES, "$1") : s.id === MAIN_ID ? text.replace(STORE_VERSIONS, 'version:"",file:"$1"') : s.pack ? text.replace(PACK_UPDATED_AT, "updatedAt: 0") : text;
 
 const cap = (need, max) => cmpVer(need, max) > 0 ? max : need;
 
@@ -160,6 +173,7 @@ function stamp(s, v, bridgeReleased) {
         body = once(body, /\bREQUIRED_BRIDGE_VERSION\s*=\s*"[\d.]+"/g, (m) => m.replace(/[\d.]+(?="$)/, n => cap(n, bridgeReleased)), "REQUIRED_BRIDGE_VERSION");
         return head + once(body, new RegExp(`\\bSCRIPT_VERSION\\s*=\\s*"${from}"`, "g"), `SCRIPT_VERSION="${v}"`, "SCRIPT_VERSION");
     }
+    if (s.pack) return head + body;
     // An app reports its version to the phone (the same two patterns as in check.mjs).
     // The Helper reports none.
     const own = new RegExp(`\\b((?:APP|DRESSR)_VERSION\\s*=\\s*)"${from}"`, "g"), manifest = new RegExp(`^(\\s*version:\\s*)"${from}",[ \\t]*$`, "gm");
@@ -261,7 +275,8 @@ async function main() {
     }
     fs.writeFileSync(path.join(dir, BRIDGE_FILE), b.text);
     const names = new Set([BRIDGE_FILE, "latest.json"]);
-    const scripts = [...chosen.values()].sort((x, y) => (x.id === MAIN_ID ? 0 : 1) - (y.id === MAIN_ID ? 0 : 1) || x.name.localeCompare(y.name)).map(({ text, at, bytes, sha: _, ...s }) => {
+    const rank = (x) => x.id === MAIN_ID ? 0 : x.pack ? 2 : 1;
+    const scripts = [...chosen.values()].sort((x, y) => rank(x) - rank(y) || x.name.localeCompare(y.name)).map(({ text, at, bytes, sha: _, ...s }) => {
         if (!/^[\w.-]+\.naiscript$/.test(s.file) || names.has(s.file)) throw new Error(`the file name ${s.file} is not usable or is there two times`);
         names.add(s.file);
         fs.writeFileSync(path.join(dir, s.file), text);
@@ -277,10 +292,15 @@ async function main() {
     if (fs.existsSync(index)) {
         const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
         const from = (s) => s.release === "nightly" && s.from ? ` (from ${esc(s.from)})` : "";
+        const standaloneScripts = scripts.filter(s => !s.pack);
+        const packScripts = scripts.filter(s => s.pack === true);
+        const packHtml = packScripts.length ? `<h3>Nightly mobile packs</h3>
+<ul>${packScripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="nightly/latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${from(s)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
+` : "";
         fs.appendFileSync(index, `<h2>Nightly builds</h2>
 <p>For testers. These builds are not released and can have bugs. <a href="nightly/latest/${BRIDGE_FILE}">bridge ${esc(b.version)}</a>${from(b)}</p>
-<ul>${scripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="nightly/latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${from(s)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
-`);
+<ul>${standaloneScripts.map(s => `<li${s.adultOnly ? ' class="adult"' : ""}><a href="nightly/latest/${s.file}" download>${esc(s.name)}</a> ${esc(s.version)}${from(s)}${s.adultOnly ? ' <span class="adult-badge">18+</span>' : ""}</li>`).join("")}</ul>
+${packHtml}`);
     }
     console.log(`\nNightly builds of ${BRANCH} at ${commit.slice(0, 7) || "no commit"}`);
     for (const s of [{ ...b, name: "Bridge" }, ...scripts]) console.log(`${s.release === "nightly" ? "*" : " "} ${s.name} ${s.version}`);

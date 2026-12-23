@@ -1,4 +1,5 @@
 import { createIconSvg } from "./icons";
+import { MOBILE_PROFILES, MobileProfile } from "./mobile-env";
 
 export type InvokeCallbackFn = (scriptId: string, cbId: string, args: any[]) => void;
 export type ReleaseScopeFn = (scriptId: string, scope: string) => void;
@@ -67,6 +68,7 @@ export class UiRenderer {
     private toastLayer: HTMLElement;
 
     private extensions = new Map<string, any[]>();
+    private mobileProfile: MobileProfile = MOBILE_PROFILES.desktop;
     private invokeCb: InvokeCallbackFn;
     private releaseScope: ReleaseScopeFn;
     private handleClosed: HandleClosedFn;
@@ -99,6 +101,64 @@ export class UiRenderer {
     private bringToFront(frame: HTMLElement) {
         this.zTop += 1;
         frame.style.zIndex = String(this.zTop);
+    }
+
+    setMobileProfile(profile: MobileProfile) {
+        this.mobileProfile = profile;
+        if (!profile.mobile) return;
+        for (const w of this.windows.values()) {
+            const cw = Math.min(w.frame.offsetWidth || 380, profile.viewportWidth);
+            const ch = Math.min(w.frame.offsetHeight || 600, profile.viewportHeight);
+            w.frame.style.width = `${cw}px`;
+            w.frame.style.height = `${ch}px`;
+            w.frame.style.left = `${Math.max(0, Math.round((window.innerWidth - cw) / 2))}px`;
+            w.frame.style.top = `${Math.max(0, Math.round((window.innerHeight - ch) / 2))}px`;
+        }
+    }
+
+    applyKeyboardViewport(open: boolean) {
+        if (!this.mobileProfile.mobile) return;
+        if (this.mobileProfile.keyboardMode === "android-resizes-content" && open) {
+            const availH = Math.max(220, this.mobileProfile.viewportHeight - this.mobileProfile.keyboardHeightPx);
+            for (const w of this.windows.values()) {
+                const curH = w.frame.offsetHeight || availH;
+                if (curH > availH) w.frame.style.height = `${availH}px`;
+                w.frame.style.top = `${Math.max(0, Math.round((availH - Math.min(curH, availH)) / 2))}px`;
+            }
+        }
+    }
+
+    auditMobileDom(): string[] {
+        const issues: string[] = [];
+        const vw = this.mobileProfile.mobile ? this.mobileProfile.viewportWidth : window.innerWidth;
+        const roots = [this.windowsLayer, this.modalsLayer];
+        for (const root of roots) {
+            root.querySelectorAll<HTMLElement>(".nai-window-frame, .nai-modal-dialog").forEach((box) => {
+                const rect = box.getBoundingClientRect();
+                if (rect.width > vw + 2) {
+                    issues.push(`Overflow: container width ${Math.round(rect.width)}px > viewport ${vw}px`);
+                }
+                if (box.scrollWidth > box.clientWidth + 2) {
+                    issues.push(`Horizontal scroll: scrollWidth ${box.scrollWidth}px > clientWidth ${box.clientWidth}px`);
+                }
+            });
+            root.querySelectorAll<HTMLElement>(".nai-button").forEach((btn) => {
+                const r = btn.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0 && (r.width < 36 || r.height < 36)) {
+                    const label = (btn.textContent || btn.getAttribute("data-partid") || "button").trim().slice(0, 24);
+                    issues.push(`Small tap target (${Math.round(r.width)}×${Math.round(r.height)}px): "${label}"`);
+                }
+            });
+            if (this.mobileProfile.minInputFontPx >= 16) {
+                root.querySelectorAll<HTMLElement>("input[type='text'], input[type='number'], textarea").forEach((inp) => {
+                    const fs = parseFloat(getComputedStyle(inp).fontSize || "0");
+                    if (fs > 0 && fs < 16) {
+                        issues.push(`iOS auto-zoom risk: input font-size ${fs.toFixed(1)}px < 16px`);
+                    }
+                });
+            }
+        }
+        return issues.slice(0, 80);
     }
 
     registerExtensions(scriptId: string, exts: any[]) {
@@ -458,12 +518,12 @@ export class UiRenderer {
         const handleId = `win_${this.windowSeq++}`;
         const frame = document.createElement("div");
         frame.className = "nai-window-frame";
-        const w = Number(opts?.defaultWidth) || 380;
-        const h = Number(opts?.defaultHeight) || 600;
+        const w = this.mobileProfile.mobile ? Math.min(Number(opts?.defaultWidth) || 380, this.mobileProfile.viewportWidth) : (Number(opts?.defaultWidth) || 380);
+        const h = this.mobileProfile.mobile ? Math.min(Number(opts?.defaultHeight) || 600, this.mobileProfile.viewportHeight) : (Number(opts?.defaultHeight) || 600);
         frame.style.width = `${w}px`;
         frame.style.height = `${h}px`;
-        frame.style.left = `${Math.max(20, Math.round((window.innerWidth - w) / 2 + 120))}px`;
-        frame.style.top = `${Math.max(20, Math.round((window.innerHeight - h) / 2))}px`;
+        frame.style.left = `${Math.max(0, Math.round((window.innerWidth - w) / 2 + (this.mobileProfile.mobile ? 0 : 120)))}px`;
+        frame.style.top = `${Math.max(0, Math.round((window.innerHeight - h) / 2))}px`;
 
         const innerWrap = document.createElement("div");
         innerWrap.className = "nai-window-inner";

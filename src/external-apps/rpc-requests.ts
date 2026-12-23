@@ -25,7 +25,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
     };
     try {
         if (method === "getHostInfo") {
-            await reply(true, await buildExternalHostSnapshot(extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId) || ""));
+            await reply(true, await buildExternalHostSnapshot(sanitizeExtAppId(params.appId || data.appId) || extAppIdForScript(fromScriptId) || ""));
             return;
         }
         if (method === "getPersona") {
@@ -503,7 +503,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             return;
         }
         if (method === "getStreamPresence") {
-            await reply(true, await streamPresenceFor(String(params.streamerId || "").trim(), extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId) || "streamr"));
+            await reply(true, await streamPresenceFor(String(params.streamerId || "").trim(), sanitizeExtAppId(params.appId || data.appId) || extAppIdForScript(fromScriptId) || "streamr"));
             return;
         }
         if (method === "appendThreadMessages") {
@@ -530,7 +530,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
             // adult gate as sendThreadRoleplay.
             let triggered = false;
             if (params.triggerReply === true && added > 0 && !isGeneratingChat) {
-                const appId = extAppIdForScript(fromScriptId) || sanitizeExtAppId(params.appId);
+                const appId = sanitizeExtAppId(params.appId || data.appId) || extAppIdForScript(fromScriptId);
                 const manifest = appId ? _externalApps.get(appId) : null;
                 let allowed = true;
                 if (manifest?.adultOnly === true && target !== LOCATION_CHAT_ID) {

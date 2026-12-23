@@ -1,5 +1,6 @@
 import { SandboxHost } from "./host-api";
 import { UiRenderer } from "./ui-renderer";
+import { getMobileProfile, MobileProfileId } from "./mobile-env";
 
 type ScriptCatalog = {
     mainScripts: Array<{ label: string; path: string; size: number }>;
@@ -11,6 +12,45 @@ let lorebookFiles: string[] = [];
 let activeTab: "scripts" | "story" | "console" | "storage" = "scripts";
 let logFilter: "all" | "log" | "error" | "ui" | "bus" | "gen" = "all";
 let bridgeLoaded = false;
+let keyboardOpen = false;
+const origMatchMedia = window.matchMedia ? window.matchMedia.bind(window) : null;
+const origMaxTouchPointsDesc = Object.getOwnPropertyDescriptor(Navigator.prototype, "maxTouchPoints");
+const origToBlob = HTMLCanvasElement.prototype.toBlob;
+
+function applyBrowserShims(profileId: MobileProfileId | string) {
+    const p = getMobileProfile(profileId);
+    document.body.classList.toggle("mobile-mode", p.mobile);
+    document.documentElement.style.setProperty("--mobile-vw", `${p.viewportWidth}px`);
+    document.documentElement.style.setProperty("--mobile-vh", `${p.viewportHeight}px`);
+    document.documentElement.style.setProperty("--mobile-kb-h", `${p.keyboardHeightPx}px`);
+    if (!p.mobile) {
+        keyboardOpen = false;
+        document.body.classList.remove("mobile-keyboard-android", "inspector-open");
+        el("mobile-keyboard-overlay").hidden = true;
+    }
+    try {
+        if (p.mobile) {
+            Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, get: () => p.maxTouchPoints });
+        } else if (origMaxTouchPointsDesc) {
+            Object.defineProperty(navigator, "maxTouchPoints", origMaxTouchPointsDesc);
+        }
+    } catch {}
+    if (origMatchMedia) {
+        window.matchMedia = (q: string) => {
+            if (p.mobile && /hover:\s*hover|pointer:\s*fine/i.test(q)) {
+                return { matches: false, media: q, onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent: () => false } as MediaQueryList;
+            }
+            return origMatchMedia(q);
+        };
+    }
+    HTMLCanvasElement.prototype.toBlob = function (cb: BlobCallback, type?: string, quality?: any) {
+        if (!p.webpEncode && type === "image/webp") {
+            return origToBlob.call(this, cb, "image/png", quality);
+        }
+        return origToBlob.call(this, cb, type, quality);
+    };
+    host.setMobileProfile(p.id);
+}
 
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -153,6 +193,18 @@ function renderInspector() {
         statsBtn.textContent = "Refresh Heap";
         statsBtn.addEventListener("click", () => host.refreshStats());
         row.appendChild(statsBtn);
+
+        const auditBtn = document.createElement("button");
+        auditBtn.className = "btn";
+        auditBtn.textContent = "Mobile Audit";
+        auditBtn.addEventListener("click", () => {
+            const issues = ui.auditMobileDom();
+            if (!issues.length) host.addLog("log", "host", "Mobile DOM audit: 0 issues found.");
+            else issues.forEach((m) => host.addLog("error", "host", `[Mobile DOM] ${m}`));
+            activeTab = "console";
+            renderInspector();
+        });
+        row.appendChild(auditBtn);
         opts.appendChild(row);
         body.appendChild(opts);
 
@@ -425,6 +477,36 @@ async function init() {
     el("btn-theme").addEventListener("click", () => {
         document.body.classList.toggle("theme-light");
     });
+
+    document.addEventListener("pointerdown", () => { host.lastUserGestureTs = Date.now(); }, true);
+    const mobileSel = el<HTMLSelectElement>("mobile-profile");
+    const kbBtn = el<HTMLButtonElement>("btn-keyboard");
+    const bgBtn = el<HTMLButtonElement>("btn-bg-tab");
+    const inspBtn = el<HTMLButtonElement>("btn-inspector");
+    mobileSel.addEventListener("change", () => applyBrowserShims(mobileSel.value));
+    kbBtn.addEventListener("click", () => {
+        keyboardOpen = !keyboardOpen;
+        kbBtn.classList.toggle("btn-primary", keyboardOpen);
+        const kbOverlay = el("mobile-keyboard-overlay");
+        kbOverlay.hidden = !keyboardOpen;
+        kbOverlay.textContent = `${host.mobileProfile.label} Virtual Keyboard (${host.mobileProfile.keyboardHeightPx}px)`;
+        document.body.classList.toggle("mobile-keyboard-android", keyboardOpen && host.mobileProfile.keyboardMode === "android-resizes-content");
+        ui.applyKeyboardViewport(keyboardOpen);
+    });
+    bgBtn.addEventListener("click", () => {
+        const next = !host.backgroundTab;
+        bgBtn.classList.toggle("btn-primary", next);
+        host.setBackgroundTab(next);
+    });
+    inspBtn.addEventListener("click", () => {
+        document.body.classList.toggle("inspector-open");
+    });
+
+    const urlMobile = new URLSearchParams(window.location.search).get("mobile");
+    if (urlMobile) {
+        mobileSel.value = getMobileProfile(urlMobile).id;
+        applyBrowserShims(mobileSel.value);
+    }
 
     try {
         catalog = await fetchJson("/api/scripts");

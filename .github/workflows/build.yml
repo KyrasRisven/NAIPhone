@@ -29,7 +29,7 @@ jobs:
       - run: npm ci
 
       - name: Build
-        run: npm run build
+        run: npm run build && npm run build:packs
 
       - name: Read version
         id: ver
@@ -50,6 +50,14 @@ jobs:
           while IFS= read -r f; do
             cp "$f" out-adult/
           done < <(jq -r '.apps[] | select(.adultOnly == true) | .file' apps/apps.json)
+          # Collect mobile multi-app packs (safe vs adult).
+          mkdir -p out-packs out-packs-adult
+          while IFS= read -r f; do
+            [ -f "$f" ] && cp "$f" out-packs/
+          done < <(jq -r '.packs[] | select(.adultOnly != true) | .file' apps/packs.json)
+          while IFS= read -r f; do
+            [ -f "$f" ] && cp "$f" out-packs-adult/
+          done < <(jq -r '.packs[] | select(.adultOnly == true) | .file' apps/packs.json)
 
       # Uploaded before the checks run, so the files are there even if a check fails.
       - uses: actions/upload-artifact@v4
@@ -62,6 +70,20 @@ jobs:
         with:
           name: NAIPhone-Adult-${{ steps.ver.outputs.version }}
           path: out-adult/
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NAIPhone-Mobile-Packs-${{ steps.ver.outputs.version }}
+          path: out-packs/
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NAIPhone-Mobile-Pack-Adult-${{ steps.ver.outputs.version }}
+          path: out-packs-adult/
           if-no-files-found: ignore
           retention-days: 90
 

@@ -25,7 +25,18 @@
         <main id="story-shell">
             <header class="story-topbar">
                 <span class="story-title">Sampleton (Sandbox Story)</span>
-                <span id="story-node-badge" class="badge">Node #1</span>
+                <div class="topbar-controls">
+                    <select id="mobile-profile" class="topbar-select" title="Emulated browser environment">
+                        <option value="desktop">Desktop (1280×800)</option>
+                        <option value="ios-safari">iOS Safari (390×844)</option>
+                        <option value="android-chrome">Android Chrome (360×800)</option>
+                        <option value="android-firefox">Android Firefox (360×800)</option>
+                    </select>
+                    <button id="btn-keyboard" class="btn mobile-only-ctrl" type="button" title="Toggle virtual keyboard">Keyboard</button>
+                    <button id="btn-bg-tab" class="btn mobile-only-ctrl" type="button" title="Toggle background tab throttling">BG Tab</button>
+                    <button id="btn-inspector" class="btn mobile-only-ctrl" type="button" title="Toggle inspector drawer">Inspector</button>
+                    <span id="story-node-badge" class="badge">Node #1</span>
+                </div>
             </header>
 
             <div class="story-canvas-wrap">
@@ -46,6 +57,7 @@
     <div id="nai-windows-layer"></div>
     <div id="nai-modals-layer"></div>
     <div id="nai-toast-layer"></div>
+    <div id="mobile-keyboard-overlay" class="mobile-keyboard-overlay" hidden>Virtual Keyboard</div>
 
     <script src="/client/app.js"></script>
 </body>
