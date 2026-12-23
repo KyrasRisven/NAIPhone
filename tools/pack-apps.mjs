@@ -69,6 +69,26 @@ function __packRealScriptId() {
     return "";
 }
 
+function __packHostSend(targetId, payload) {
+    if (!__PACK_MSG || typeof __PACK_MSG.send !== "function") return Promise.resolve();
+    try {
+        const r = __PACK_MSG.send(targetId, payload);
+        return r && typeof r.then === "function" ? r.catch(function () {}) : Promise.resolve(r);
+    } catch (e) {
+        return Promise.resolve();
+    }
+}
+
+function __packHostBroadcast(payload) {
+    if (!__PACK_MSG || typeof __PACK_MSG.broadcast !== "function") return Promise.resolve();
+    try {
+        const r = __PACK_MSG.broadcast(payload);
+        return r && typeof r.then === "function" ? r.catch(function () {}) : Promise.resolve(r);
+    } catch (e) {
+        return Promise.resolve();
+    }
+}
+
 function __packTopicMatches(pattern, topic) {
     if (!pattern || !topic) return false;
     if (pattern === "*" || pattern === topic) return true;
@@ -104,13 +124,25 @@ function __packRegisterRealHook(hookName) {
     api.v1.hooks.register(hookName, function () {
         const args = Array.prototype.slice.call(arguments);
         const list = __PACK_HOOKS.get(hookName) || [];
+        const promises = [];
         let last;
         for (let i = 0; i < list.length; i++) {
+            const item = list[i];
             try {
-                last = list[i].fn.apply(null, args);
+                const res = item.fn.apply(null, args);
+                if (res && typeof res.then === "function") {
+                    promises.push(res.catch(function (e) {
+                        try { api.v1.error("[Pack:" + item.appId + "] async hook " + hookName + " failed: " + (e && e.message || e)); } catch (_e) {}
+                    }));
+                } else {
+                    last = res;
+                }
             } catch (e) {
-                try { api.v1.error("[Pack:" + list[i].appId + "] hook " + hookName + " failed: " + (e && e.message || e)); } catch (_e) {}
+                try { api.v1.error("[Pack:" + item.appId + "] hook " + hookName + " failed: " + (e && e.message || e)); } catch (_e) {}
             }
+        }
+        if (promises.length) {
+            return Promise.all(promises).then(function () { return last; });
         }
         return last;
     });
@@ -148,12 +180,9 @@ function __packMergeAndSendRoutes(targetId) {
     };
     const dest = targetId || __PACK_HOST_ID;
     if (dest && __PACK_MSG && typeof __PACK_MSG.send === "function") {
-        return __PACK_MSG.send(dest, payload).catch(function () {});
+        return __packHostSend(dest, payload);
     }
-    if (__PACK_MSG && typeof __PACK_MSG.broadcast === "function") {
-        return __PACK_MSG.broadcast(payload).catch(function () {});
-    }
-    return Promise.resolve();
+    return __packHostBroadcast(payload);
 }
 
 function __packUpdateMemberRoutes(member, busData) {
@@ -251,9 +280,9 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
         if (!data.params.appId) data.params.appId = member.appId;
         data.appId = member.appId;
         data.senderScriptId = selfReal || member.scriptId;
-        return (!isBroadcast && targetId && __PACK_MSG.send)
-            ? __PACK_MSG.send(targetId, data)
-            : __PACK_MSG.broadcast(data);
+        return (!isBroadcast && targetId && __PACK_MSG && typeof __PACK_MSG.send === "function")
+            ? __packHostSend(targetId, data)
+            : __packHostBroadcast(data);
     }
     if (t === "app:register") {
         const m = data.manifest || data;
@@ -264,9 +293,9 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
             delete data.bus;
         }
         data.senderScriptId = selfReal || member.scriptId;
-        const p = (!isBroadcast && targetId && __PACK_MSG.send)
-            ? __PACK_MSG.send(targetId, data)
-            : __PACK_MSG.broadcast(data);
+        const p = (!isBroadcast && targetId && __PACK_MSG && typeof __PACK_MSG.send === "function")
+            ? __packHostSend(targetId, data)
+            : __packHostBroadcast(data);
         return Promise.resolve(p).then(function () { return __packMergeAndSendRoutes(targetId); });
     }
     if (t === "naiphone:bus:routes") {
@@ -276,9 +305,9 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
     if (t === "naiphone:provider:register") {
         data.scriptId = selfReal || member.scriptId;
         data.senderScriptId = selfReal || member.scriptId;
-        return (!isBroadcast && targetId && __PACK_MSG.send)
-            ? __PACK_MSG.send(targetId, data)
-            : __PACK_MSG.broadcast(data);
+        return (!isBroadcast && targetId && __PACK_MSG && typeof __PACK_MSG.send === "function")
+            ? __packHostSend(targetId, data)
+            : __packHostBroadcast(data);
     }
     if (t === "naiphone:thread:replyRewriteReady" || t === "naiphone:thread:channelChangedReady") {
         const reqId = String(data.requestId || "");
@@ -316,9 +345,9 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
             }
         }
         data.senderScriptId = selfReal || member.scriptId;
-        return (!isBroadcast && targetId && __PACK_MSG.send)
-            ? __PACK_MSG.send(targetId, data)
-            : __PACK_MSG.broadcast(data);
+        return (!isBroadcast && targetId && __PACK_MSG && typeof __PACK_MSG.send === "function")
+            ? __packHostSend(targetId, data)
+            : __packHostBroadcast(data);
     }
     if (isBroadcast) {
         for (let i = 0; i < __PACK_MEMBERS.length; i++) {
@@ -327,12 +356,12 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
             __packDeliverTo(other, member.scriptId, Object.assign({}, data, { senderScriptId: member.scriptId }));
         }
         data.senderScriptId = selfReal || member.scriptId;
-        return __PACK_MSG.broadcast(data);
+        return __packHostBroadcast(data);
     }
     const reqId = data.requestId ? String(data.requestId) : "";
     if (reqId && !__packIsBusReplyType(t)) __PACK_PENDING_BUS.set(reqId, member.appId);
     data.senderScriptId = selfReal || member.scriptId;
-    return __PACK_MSG.send(targetId, data);
+    return __packHostSend(targetId, data);
 }
 
 function __packHandleIncoming(arg0, arg1) {
@@ -388,7 +417,7 @@ function __packHandleIncoming(arg0, arg1) {
                 try { api.v1.timers.clearTimeout(entry.timerId); } catch (e) {}
                 const dest = fromId || __PACK_HOST_ID;
                 const ack = { protocol: "naiphone-ext/1.0", type: "naiphone:thread:replyRewriteReady", requestId: reqId, senderScriptId: selfReal };
-                if (dest && __PACK_MSG.send) __PACK_MSG.send(dest, ack).catch(function () {});
+                if (dest) __packHostSend(dest, ack);
             };
             const timerId = api.v1.timers.setTimeout(finish, 800);
             __PACK_PENDING_READY.set(reqId, { waiting: new Set(handlers.map(function (h) { return h.appId; })), finish: finish, timerId: timerId });
@@ -407,7 +436,7 @@ function __packHandleIncoming(arg0, arg1) {
                 try { api.v1.timers.clearTimeout(entry.timerId); } catch (e) {}
                 const dest = fromId || __PACK_HOST_ID;
                 const ack = { protocol: "naiphone-ext/1.0", type: "naiphone:thread:channelChangedReady", requestId: reqId, senderScriptId: selfReal };
-                if (dest && __PACK_MSG.send) __PACK_MSG.send(dest, ack).catch(function () {});
+                if (dest) __packHostSend(dest, ack);
             };
             const timerId = api.v1.timers.setTimeout(finish, 800);
             __PACK_PENDING_READY.set(reqId, { waiting: new Set(handlers.map(function (h) { return h.appId; })), finish: finish, timerId: timerId });
@@ -450,11 +479,13 @@ function __packCreateVirtualApi(member) {
         historyStorage: __packWrapStorage(base.historyStorage, member.appId),
         storage: __packWrapStorage(base.storage, member.appId),
         tempStorage: __packWrapStorage(base.tempStorage, member.appId),
-        config: {
+        config: base.config ? Object.assign({}, base.config, {
             get: function (key) {
                 const mapped = (member.configMap && member.configMap[key]) || key;
                 return base.config.get(mapped);
             }
+        }) : {
+            get: function () { return undefined; }
         },
         hooks: Object.assign({}, base.hooks, {
             register: function (name, fn) {
