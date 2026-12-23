@@ -31,7 +31,7 @@ function recordThawReport(fromScriptId: string, data: any): void {
     }
 }
 
-function getPendingThawContextBlock(characterIds?: string[]): string {
+async function getPendingThawContextBlock(characterIds?: string[]): Promise<string> {
     const now = Date.now();
     for (const [k, v] of _pendingThawByChar.entries()) {
         if (now - v.atMs > 15 * 60 * 1000 || v.remainingTurns <= 0) _pendingThawByChar.delete(k);
@@ -42,7 +42,8 @@ function getPendingThawContextBlock(characterIds?: string[]): string {
     for (const [cid, v] of _pendingThawByChar.entries()) {
         if (filter && !filter.has(cid)) continue;
         if (!v.summaries.length) continue;
-        sections.push(`- ${cid}: ${v.summaries.join(" ")}`);
+        const displayName = (await resolveDisplayName(cid)) || cid;
+        sections.push(`- ${displayName}: ${v.summaries.join(" ")}`);
     }
     if (!sections.length) return "";
     return `[ SUDDEN CHANGES ON TIME RESUME ]\n${sections.join("\n")}\nAll of these changes hit each affected character simultaneously in a single instant as time resumes.`;

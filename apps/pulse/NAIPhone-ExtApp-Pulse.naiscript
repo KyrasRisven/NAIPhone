@@ -38,6 +38,41 @@ const MAX_LINKS_PER_ENTRY = 4;
 const BATHING_RE = /\b(bath|bathroom|shower|tub|spa|hot\s+spring|onsen)\b/i;
 const EXPOSURE_TRIGGER_ZONES = ["chest", "nipples", "groin", "butt"];
 const INTIMATE_EXPOSURE_FLAGS = ["isTopless", "isBottomless", "isNude", "isBraless", "isCommando", "hasSheerOuter", "lifted", "open"];
+const SKIRT_OR_DRESS_RE = /\b(?:mini[\s-]?skirt|micro[\s-]?skirt|skirt|short\s+(?:one[\s-]?piece\s+)?dress|mini[\s-]?dress|micro[\s-]?dress|one[\s-]?piece\s+dress|sundress|sun\s+dress|skater\s+dress|pleated\s+dress|dress)\b/i;
+const SHORT_SKIRT_OR_DRESS_RE = /\b(?:mini[\s-]?skirt|micro[\s-]?skirt|short\s+(?:one[\s-]?piece\s+)?(?:skirt|dress)|mini[\s-]?dress|micro[\s-]?dress|skater|pleated|high[\s-]?slit)\b/i;
+const THIN_OR_SHEER_RE = /\b(?:sheer|see[\s-]?through|transparent|translucent|semi[\s-]?transparent|thin(?:\s+(?:fabric|cotton|top|shirt|blouse|dress|tee|t-shirt|knit))?|mesh|gauze|chiffon|silk|satin|lace|wet|clingy|tight|skintight|form[\s-]?fitting|camisole|cami|slip\s+dress|white\s+(?:shirt|tee|t-shirt|blouse|dress))\b/i;
+const _underlayerVulnById: Record<string, { commandoSkirt: boolean; commandoShortSkirt: boolean; bralessThinSheer: boolean; labels: string[] }> = {};
+
+function analyzeUnderlayerVulnerability(snap: any): { commandoSkirt: boolean; commandoShortSkirt: boolean; bralessThinSheer: boolean; labels: string[] } {
+  const flags = snap?.flags || {};
+  const underlayers = snap?.underlayers || {};
+  const traits = Array.isArray(snap?.garmentTraits) ? snap.garmentTraits.map((t: any) => String(t).toLowerCase()) : [];
+  const slots = snap?.slots || {};
+  const zones = snap?.zones || {};
+  const lowerText = [slots.bottom?.name, slots.full_body?.name, zones.groin?.topItemName, zones.hips_pelvis?.topItemName, zones.thighs?.topItemName, snap?.v5Tags, snap?.proseSummary].filter(Boolean).join(" ");
+  const upperText = [slots.top?.name, slots.full_body?.name, slots.overwear?.name, zones.chest?.topItemName, zones.nipples?.topItemName, snap?.v5Tags, snap?.proseSummary].filter(Boolean).join(" ");
+  const isCommando = flags.isCommando === true || underlayers.bottom === "missing";
+  const isBraless = flags.isBraless === true || underlayers.top === "missing";
+  const hasShortSkirt = traits.indexOf("easy_lift") !== -1 || traits.indexOf("short_skirt") !== -1 || SHORT_SKIRT_OR_DRESS_RE.test(lowerText);
+  const hasSkirt = hasShortSkirt || SKIRT_OR_DRESS_RE.test(lowerText);
+  const chestFabricFlags = Array.isArray(zones.chest?.fabricFlags) ? zones.chest.fabricFlags : [];
+  const nipFabricFlags = Array.isArray(zones.nipples?.fabricFlags) ? zones.nipples.fabricFlags : [];
+  const hasThinSheer = flags.hasSheerOuter === true
+    || zones.chest?.visibility === "sheer"
+    || zones.nipples?.visibility === "sheer"
+    || chestFabricFlags.some((f: string) => f === "sheer" || f === "wet" || f === "tight")
+    || nipFabricFlags.some((f: string) => f === "sheer" || f === "wet" || f === "tight")
+    || traits.some((t: string) => t === "sheer" || t === "lace" || t === "mesh" || t === "wet" || t === "tight" || t === "thin")
+    || THIN_OR_SHEER_RE.test(upperText);
+  const commandoSkirt = isCommando && hasSkirt && !flags.isBottomless && !flags.isNude;
+  const commandoShortSkirt = commandoSkirt && hasShortSkirt;
+  const bralessThinSheer = isBraless && hasThinSheer && !flags.isTopless && !flags.isNude;
+  const labels: string[] = [];
+  if (commandoShortSkirt) labels.push("commando under short skirt/dress");
+  else if (commandoSkirt) labels.push("commando under skirt/dress");
+  if (bralessThinSheer) labels.push("braless under thin/sheer clothes");
+  return { commandoSkirt, commandoShortSkirt, bralessThinSheer, labels };
+}
 const PATTERN_MULTS: Record<string, number> = { steady: 1.0, wave: 1.05, pulse: 1.15, escalate: 1.2, random: 1.25, burst: 1.35 };
 const VALID_LINK_DIRECTION = ["one_way", "two_way"];
 const VALID_LINK_TRANSFER = ["mirror", "steal", "split"];
@@ -1278,8 +1313,14 @@ let _lastThawFlushAtMs = 0;
 
 function formatMultiClimaxText(name: string, count: number, mode: PulseScene["mode"], reason: string, quietNote: string): string {
   const n = Math.max(1, Math.trunc(Number(count) || 1));
+  if (n >= 10) {
+    return `${name} crumples completely, mind going blank and body convulsing uncontrollably as ${n} devastating, stacked climaxes detonate simultaneously in a single instant, obliterating all composure${quietNote}.`;
+  }
+  if (n >= 6) {
+    return `${name} collapses to the floor, utterly overwhelmed as ${n} massive climaxes crash into them all at once, shattering their composure and leaving them writhing${quietNote}.`;
+  }
   if (n >= 4) {
-    return `${name} collapses, utterly overwhelmed as ${n} massive cascading climaxes slam into them simultaneously, shattering their composure${quietNote}.`;
+    return `${name}'s legs give out completely as ${n} heavy cascading climaxes slam into them simultaneously, leaving them gasping and trembling${quietNote}.`;
   }
   if (n === 3) {
     return `${name}'s knees buckle as three rolling, heavy climaxes slam into them in a single instant${quietNote}.`;
@@ -1322,21 +1363,28 @@ async function flushFrozenBanks(state: PulseState, nowTs: number): Promise<boole
       else if (sc.stage === "banter") sc.stage = "tension";
 
       phy.sensitivity = clamp(phy.sensitivity + Math.round((bank.rawSens + Math.min(20, bank.turns * 3)) * sensScale), 0, 100);
-      let remExc = Math.min(240, bank.rawExc + (bank.climaxCount > 0 ? bank.climaxCount * 20 : 0));
+      let remExc = Math.min(1000, bank.rawExc + (bank.climaxCount > 0 ? bank.climaxCount * 20 : 0));
       const stimLevel: PulseStimLevel = (bank.directTurns > 0 || bank.climaxCount > 0) ? "direct" : "touch";
       let climaxes = 0;
       while (remExc > 0) {
         const chunk = Math.min(25, remExc);
         remExc -= chunk;
         const r = applyExcitationDelta(state, pid, cid, chunk, 0, 0, 0, sc, nowTs, undefined, false, undefined, undefined, stimLevel);
-        if (r.climaxed && climaxes < 6) climaxes += 1;
+        if (r.climaxed) climaxes += 1;
       }
-      const peakCap = Math.min(6, bank.climaxCount);
-      if (peakCap > climaxes && traits.indexOf("no_pleasure") === -1 && traits.indexOf("orgasm_lock") === -1 && traits.indexOf("numbed") === -1) {
-        while (climaxes < peakCap) {
+      const targetClimaxes = Math.max(climaxes, bank.climaxCount);
+      if (targetClimaxes > climaxes && traits.indexOf("no_pleasure") === -1 && traits.indexOf("orgasm_lock") === -1 && traits.indexOf("numbed") === -1) {
+        const extraTotal = targetClimaxes - climaxes;
+        const detailed = Math.min(3, extraTotal);
+        for (let i = 0; i < detailed; i++) {
           triggerClimax(state, pid, cid, sc, nowTs);
-          climaxes += 1;
         }
+        const remainder = extraTotal - detailed;
+        if (remainder > 0) {
+          phy.totalClimaxCount += remainder;
+          if (sc.byParticipant[cid]) sc.byParticipant[cid].sceneClimaxCount += remainder;
+        }
+        climaxes = targetClimaxes;
       }
       if (climaxes > 0 && state.settings.integrations.needr) {
         await sendNeedrApplyEvent(cid, "release", true, `pulse_thaw_${nowTs}_${cid}`);
@@ -4294,7 +4342,11 @@ function buildDynamicBlockForEntity(
   if (phy.thawRush && phy.thawRush.remainingPassages > 0) {
     const rush = phy.thawRush;
     const strippedNote = rush.strippedZones.length ? `; clothing suddenly missing or displaced (${rush.strippedZones.join(", ")} exposed)` : "";
-    if (rush.climaxes >= 2 || (rush.climaxes >= 1 && rush.overstimulated)) {
+    if (rush.climaxes >= 10) {
+      lines.push(`Sudden rush: ${rush.climaxes} devastating stacked climaxes just detonated in ${name} simultaneously, blanking their mind and leaving them convulsing and completely overstimulated${strippedNote}.`);
+    } else if (rush.climaxes >= 6) {
+      lines.push(`Sudden rush: ${rush.climaxes} massive climaxes just crashed into ${name} all at once, shattering their composure and leaving them collapsing and overstimulated${strippedNote}.`);
+    } else if (rush.climaxes >= 2 || (rush.climaxes === 1 && rush.overstimulated)) {
       lines.push(`Sudden rush: all accumulated sensation just hit ${name} in a single instant, triggering ${rush.climaxes} overwhelming climax${rush.climaxes === 1 ? "" : "es"} and sudden overstimulation${strippedNote}.`);
     } else if (rush.climaxes === 1) {
       lines.push(`Sudden rush: all accumulated sensation just hit ${name} at once, triggering a sudden climax${strippedNote}.`);
@@ -4303,6 +4355,9 @@ function buildDynamicBlockForEntity(
     } else if (rush.strippedZones.length) {
       lines.push(`Sudden shock: ${name} suddenly realizes clothing is missing or displaced (${rush.strippedZones.join(", ")} exposed)${rush.shyShock ? ", feeling sudden embarrassment" : ""}.`);
     }
+  }
+  if (!isPlayerInChat && !isApartMode(scene.mode) && _underlayerVulnById[entityId]?.labels?.length) {
+    lines.push(`Underwear: ${_underlayerVulnById[entityId].labels.join("; ")}.`);
   }
   if (scene.nudge && entityId !== personaId) lines.push(`Direction: ${scene.nudge}.`);
   if (!isPlayerInChat) {
@@ -7520,6 +7575,7 @@ async function handleCoverageUpdated(data: any): Promise<void> {
   const cid = String(data?.characterId || "");
   if (cid && isEntityAdult(cid)) {
     const snap = data?.snapshot;
+    if (snap) _underlayerVulnById[cid] = analyzeUnderlayerVulnerability(snap);
     if (snap && (snap.v5Tags !== undefined || snap.proseSummary !== undefined || snap.flags?.hasSheerOuter === true || snap.flags?.tight === true || snap.flags?.lace === true)) {
       _tightLacyOutfitById[cid] = isTightLacyOutfit(snap);
     } else {
@@ -7548,6 +7604,23 @@ async function handleCoverageUpdated(data: any): Promise<void> {
   for (const f of gain > 0 ? INTIMATE_EXPOSURE_FLAGS : []) {
     if (flags[f] === true) gain += 8;
   }
+  const vuln = _underlayerVulnById[cid] || analyzeUnderlayerVulnerability(data?.snapshot);
+  const underChanges = Array.isArray(diff.underlayerChanges) ? diff.underlayerChanges : [];
+  const slotChanges = Array.isArray(diff.slotChanges) ? diff.slotChanges : [];
+  const noDiffLists = underChanges.length === 0 && slotChanges.length === 0;
+  const bottomRemoved = underChanges.some((u: any) => u?.part === "bottom" && u?.to === "missing")
+    || slotChanges.some((s: any) => (s?.slot === "underwear_bottom" && s?.change === "removed") || ((s?.slot === "bottom" || s?.slot === "full_body") && (s?.change === "equipped" || s?.change === "replaced")));
+  const topRemoved = underChanges.some((u: any) => u?.part === "top" && u?.to === "missing")
+    || slotChanges.some((s: any) => (s?.slot === "underwear_top" && s?.change === "removed") || ((s?.slot === "top" || s?.slot === "full_body" || s?.slot === "overwear") && (s?.change === "equipped" || s?.change === "replaced")));
+  const vulnLabels: string[] = [];
+  if (vuln.commandoSkirt && (bottomRemoved || noDiffLists)) {
+    gain += vuln.commandoShortSkirt ? 12 : 8;
+    vulnLabels.push(vuln.commandoShortSkirt ? "commando under short skirt/dress" : "commando under skirt/dress");
+  }
+  if (vuln.bralessThinSheer && (topRemoved || noDiffLists)) {
+    gain += 10;
+    vulnLabels.push("braless under thin/sheer clothes");
+  }
   gain = Math.min(20, gain);
   if (gain <= 0) return;
   // Directional rule: contact exposure raises persona drive; persona exposure raises co-located contacts.
@@ -7574,8 +7647,9 @@ async function handleCoverageUpdated(data: any): Promise<void> {
         const z = String(item?.zone || "");
         if (EXPOSURE_TRIGGER_ZONES.indexOf(z) !== -1 && zones.indexOf(z) === -1) zones.push(z);
       }
-      if (flags.isCommando === true) zones.push("underwear removed");
-      if (flags.isBraless === true) zones.push("bra removed");
+      for (const vl of vulnLabels) zones.push(vl);
+      if (flags.isCommando === true && !vuln.commandoSkirt) zones.push("underwear removed");
+      if (flags.isBraless === true && !vuln.bralessThinSheer) zones.push("bra removed");
       if (flags.isNude === true) zones.push("completely naked");
       for (const z of zones) {
         if (bank.strippedZones.indexOf(z) === -1 && bank.strippedZones.length < 8) bank.strippedZones.push(z);

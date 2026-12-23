@@ -4856,6 +4856,74 @@ test("74. Frozen-time deferred banking and simultaneous thaw burst", async () =>
   } finally { h.dispose(); }
 });
 
+test("75. Uncapped 6-level multi-climax count and commando/braless underlayer detection", async () => {
+  const h = createPulseHarness();
+  try {
+    await h.boot();
+    // Freeze time via Hook B.
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 20,
+      currTimestamp: 2000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: true },
+      timeHold: { appId: "test", label: "Test", movableIds: ["__PROTAGONIST__"], startedAt: 1 }
+    });
+    // Bank 10 climaxes via intimacy bus.
+    for (let i = 0; i < 10; i++) {
+      await h.sendHook({
+        type: "naiphone:intimacy:applyEvent",
+        characterId: "char_mira",
+        event: "climax",
+        eventId: `t75_climax_${i}`
+      });
+    }
+    // Remove panties under a short one-piece dress + bra under a thin/sheer dress (no outer skin newlyExposed).
+    await h.sendHook({
+      type: "naiphone:outfit:coverageUpdated",
+      characterId: "char_mira",
+      diff: {
+        isBaseline: false,
+        newlyExposed: [],
+        underlayerChanges: [{ part: "bottom", from: "worn", to: "missing" }, { part: "top", from: "worn", to: "missing" }],
+        slotChanges: [{ slot: "underwear_bottom", change: "removed" }, { slot: "underwear_top", change: "removed" }]
+      },
+      snapshot: {
+        flags: { isCommando: true, isBraless: true, isNude: false, isTopless: false, isBottomless: false, hasSheerOuter: true },
+        underlayers: { top: "missing", bottom: "missing", topVisible: false, bottomVisible: false },
+        slots: { full_body: { id: "d1", name: "short one-piece dress" } },
+        zones: { groin: { topItemName: "short one-piece dress" }, chest: { topItemName: "short one-piece dress", visibility: "sheer" } },
+        garmentTraits: ["easy_lift", "sheer"]
+      }
+    });
+    // Thaw time via Hook B.
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 21,
+      currTimestamp: 2000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: false },
+      timeHold: null
+    });
+    await h.sendHook({ type: "naiphone:time:thawCollect", requestId: "req_thaw_75" });
+    const post = h.getState().personas?.__PROTAGONIST__?.physiology?.char_mira;
+    assert.ok(post.totalClimaxCount >= 10, `expected >= 10 uncapped climaxes, got ${post.totalClimaxCount}`);
+    assert.ok(post.thawRush.climaxes >= 10, `expected thawRush.climaxes >= 10, got ${post.thawRush.climaxes}`);
+    assert.ok(post.thawRush.strippedZones.includes("commando under short skirt/dress"), "must track commando under short skirt/dress");
+    assert.ok(post.thawRush.strippedZones.includes("braless under thin/sheer clothes"), "must track braless under thin/sheer clothes");
+    const report = (h.host.broadcasts || []).find(m => m && m.type === "naiphone:time:thawReport" && m.requestId === "req_thaw_75");
+    const miraEntry = report?.entries?.find(e => e.characterId === "char_mira");
+    assert.ok(miraEntry && miraEntry.climaxCount >= 10, `thawReport climaxCount must be uncapped >= 10, got ${miraEntry?.climaxCount}`);
+    assert.ok(miraEntry.summary.includes("crumples completely") && miraEntry.summary.includes(`${miraEntry.climaxCount} devastating, stacked climaxes`), `expected Level 6 wording with exact count, got: ${miraEntry.summary}`);
+    const allCtx = Object.values(h.host.contextSlots || {})
+      .map(v => [v.body, v.sharedBody, ...(v.sections || []).map(s => s.body), ...(v.threadSections || []).map(s => s.body)].join("\n"))
+      .join("\n");
+    assert.ok(allCtx.includes("Underwear: commando under short skirt/dress; braless under thin/sheer clothes."), "context must include Underwear vulnerability line");
+  } finally { h.dispose(); }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================

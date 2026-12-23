@@ -166,7 +166,7 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     try { timeEntry = await storyTimeLorebookEntry(); } catch (e) { timeEntry = null; }
     let thawEntry: any = null;
     try {
-        const thawBlock = getPendingThawContextBlock();
+        const thawBlock = await getPendingThawContextBlock();
         if (thawBlock) thawEntry = { name: "⚡ Sudden Changes", content: thawBlock, appearWithPermanent: true, active: true };
     } catch (e) { thawEntry = null; }
     let arcEntry: any = null;
