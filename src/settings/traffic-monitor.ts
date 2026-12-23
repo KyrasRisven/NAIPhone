@@ -1,9 +1,10 @@
 // ── Settings: traffic monitor ───────────────────────────────────────────────
 // 9.1.12: Settings › Debug info › Traffic monitor. It counts the requests that pass
 // through NAIPhone: messages from apps ("in"), messages to apps ("out") and AI
-// generations ("gen"). Everything here is a plain variable. Never write any of it to a
-// storage: the monitor must not cost a write per message, and a restart must clear it.
+// generations ("gen"). Everything here is a plain variable, and a restart clears it.
 // It keeps names, times and results, never the text of a message or a prompt.
+// Only the script setting traffic_to_story (off by default) saves a copy, in story
+// storage, at most once per TRAFFIC_SAVE_MS. Never add a write per message.
 // The values at the top level must exist before the first message, so this part comes
 // before generation/helper-scripts.ts in order.txt.
 type TrafficKind = "in" | "out" | "gen";
@@ -17,9 +18,17 @@ const TRAFFIC_STEPS_KEPT = 60;                                 // 10 minutes
 const TRAFFIC_NAMES_PER_STEP = 200;                            // app messages choose their own names, so there is a limit
 const TRAFFIC_LAST = 10;
 const TRAFFIC_REDRAW_MS = 2000;
+const STORAGE_KEY_TRAFFIC = "traffic_monitor";                 // story storage
+const TRAFFIC_SAVE_MS = 10000;
+const TRAFFIC_SAVE_PERIOD_MIN = 5;
+const TRAFFIC_SAVE_NAMES = 100;                                // keeps the saved copy small
+const TRAFFIC_SAVE_LAST = 50;
 
 let _trafficSteps: { step: number; counts: Map<string, TrafficCount> }[] = [];
 let _trafficLast: Record<TrafficKind, TrafficItem[]> = { in: [], out: [], gen: [] };   // 10 of each kind, newest first
+let _trafficRecent: TrafficItem[] = [];                        // the last 50 of all kinds together, oldest first, for the saved copy
+let _trafficSaveWaits = false;
+let _trafficMayBeSaved = true;                                 // a copy from an earlier run can be in the story
 let _trafficSeq = 0;
 let _trafficPausedAt = 0;
 let _trafficPeriodMin = 5;
@@ -53,6 +62,9 @@ function trackTraffic(kind: TrafficKind, app: string, rawName: any, timed: boole
         const last = _trafficLast[kind];
         last.unshift(item);
         if (last.length > TRAFFIC_LAST) last.length = TRAFFIC_LAST;
+        _trafficRecent.push(item);
+        if (_trafficRecent.length > TRAFFIC_SAVE_LAST) _trafficRecent.shift();
+        scheduleTrafficSave();
         return item;
     } catch { return null; }
 }
@@ -61,24 +73,27 @@ function endTraffic(item: TrafficItem | null, ok: boolean): void {
     if (!item || item.state !== "run") return;
     item.state = ok ? "ok" : "fail";
     item.ms = Date.now() - item.at;
+    scheduleTrafficSave();
 }
 
 function clearTraffic(): void {
     _trafficSteps = [];
     _trafficLast = { in: [], out: [], gen: [] };
+    _trafficRecent = [];
+    scheduleTrafficSave();
     if (_trafficPausedAt) _trafficPausedAt = Date.now();
 }
 
 // Pause also stops the clock of the page, so the lists stay as they are.
 function trafficNow(): number { return _trafficPausedAt || Date.now(); }
 
-function trafficTop(): TrafficCount[] {
-    const from = Math.floor(trafficNow() / TRAFFIC_STEP_MS) - _trafficPeriodMin * 60000 / TRAFFIC_STEP_MS;
+function trafficTop(periodMin: number = _trafficPeriodMin, filter: TrafficKind | "all" = _trafficFilter): TrafficCount[] {
+    const from = Math.floor(trafficNow() / TRAFFIC_STEP_MS) - periodMin * 60000 / TRAFFIC_STEP_MS;
     const sum = new Map<string, TrafficCount>();
     for (const s of _trafficSteps) {
         if (s.step <= from) continue;
         for (const [key, c] of s.counts) {
-            if (_trafficFilter !== "all" && c.kind !== _trafficFilter) continue;
+            if (filter !== "all" && c.kind !== filter) continue;
             const hit = sum.get(key);
             if (hit) hit.n += c.n;
             else sum.set(key, { ...c });
@@ -127,8 +142,49 @@ function trafficLastText(): string {
     }).join("\n");
 }
 
+// The first request after a save starts the wait for the next one, so a quiet phone writes nothing.
+function scheduleTrafficSave(): void {
+    if (_trafficSaveWaits) return;
+    _trafficSaveWaits = true;
+    try { api.v1.timers.setTimeout(() => { _trafficSaveWaits = false; void saveTraffic(); }, TRAFFIC_SAVE_MS); }
+    catch { _trafficSaveWaits = false; }
+}
+
+async function isTrafficSaved(): Promise<boolean> {
+    try { return (await getConfigValue("traffic_to_story")) === true; } catch { return false; }
+}
+
+async function saveTraffic(): Promise<void> {
+    try {
+        if (!(await isTrafficSaved())) {
+            // Off: remove the old copy once.
+            if (_trafficMayBeSaved) {
+                _trafficMayBeSaved = false;
+                await api.v1.storyStorage.remove(STORAGE_KEY_TRAFFIC);
+            }
+            return;
+        }
+        _trafficMayBeSaved = true;
+        const top = trafficTop(TRAFFIC_SAVE_PERIOD_MIN, "all");
+        await guardedStoryStorageSet(STORAGE_KEY_TRAFFIC, {
+            version: SCRIPT_VERSION,
+            savedAt: new Date().toISOString(),
+            minutes: TRAFFIC_SAVE_PERIOD_MIN,
+            total: top.reduce((n, c) => n + c.n, 0),
+            different: top.length,
+            requests: top.slice(0, TRAFFIC_SAVE_NAMES).map(c => ({ count: c.n, kind: c.kind, request: trafficRowName(c) })),
+            last: _trafficRecent.slice().reverse().map(i => ({
+                at: new Date(i.at).toISOString(), kind: i.kind, request: trafficRowName(i),
+                ...(i.state ? { result: i.state === "run" ? "running" : i.state === "ok" ? "ok" : "failed" } : {}),
+                ...(i.state === "ok" || i.state === "fail" ? { ms: i.ms } : {})
+            }))
+        });
+    } catch (err) { api.v1.log(`[Traffic] could not save the monitor: ${err}`); }
+}
+
 async function openTrafficMonitorPage(): Promise<void> {
     const run = ++_trafficPageRun;
+    const saved = await isTrafficSaved();
     let handle: any = null;
     const kinds: [TrafficKind | "all", string][] = [["all", "All"], ["in", "From apps"], ["out", "To apps"], ["gen", "Generations"]];
     const choice = (text: string, on: boolean, pick: () => void): UIPart => api.v1.ui.part.button({
@@ -140,7 +196,7 @@ async function openTrafficMonitorPage(): Promise<void> {
     const list = (id: string, text: string): UIPart => api.v1.ui.part.text({ id, text, style: { fontFamily: "monospace", fontSize: "11px", lineHeight: "1.5", whiteSpace: "pre-wrap", wordBreak: "break-word", margin: "0" } });
     const topHead = () => `Most common in the last ${_trafficPeriodMin} minute${_trafficPeriodMin === 1 ? "" : "s"}`;
     const content = (): UIPart[] => [
-        api.v1.ui.part.text({ text: "Requests between NAIPhone and your apps, and AI generations. The list is only in memory. It is empty again after a restart of the script.", style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 8px 0" } }),
+        api.v1.ui.part.text({ text: `Requests between NAIPhone and your apps, and AI generations. The list is empty again after a restart of the script. ${saved ? "A copy of the last 5 minutes and the last 50 requests is saved in this story." : "It is only in memory."}`, style: { fontSize: "0.8em", opacity: 0.7, margin: "0 0 8px 0" } }),
         row(TRAFFIC_PERIODS_MIN.map(m => choice(`${m} min`, _trafficPeriodMin === m, () => { _trafficPeriodMin = m; }))),
         row(kinds.map(([k, label]) => choice(label, _trafficFilter === k, () => { _trafficFilter = k; }))),
         head(topHead()),

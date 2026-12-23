@@ -119,7 +119,7 @@ async function getKeptConfigOverrides(): Promise<Record<string, any>> {
 // Reads every panel setting once at start-up, so the previous choices are back
 // in place before anything uses them, and says which ones were kept.
 async function restoreConfigAfterUpdate(): Promise<void> {
-    const keys = ["include_always_on", "opus_available", "use_gen_helpers", "enable_adult_content", "speed_over_safety", "extraction_token_limit", "injection_token_limit", "lustron_debug", "sound_effects", "v5_image_budget", "texting_style", "clickr_cheat_hint", "image_model", "camera_prompt_v1", "camera_revise_v1", "chat_photo_story_pass", "chat_photo_two_step"];
+    const keys = ["include_always_on", "opus_available", "use_gen_helpers", "enable_adult_content", "speed_over_safety", "extraction_token_limit", "injection_token_limit", "lustron_debug", "traffic_to_story", "sound_effects", "v5_image_budget", "texting_style", "clickr_cheat_hint", "image_model", "camera_prompt_v1", "camera_revise_v1", "chat_photo_story_pass", "chat_photo_two_step"];
     for (const k of keys) { try { await getConfigValue(k); } catch { } }
     const kept = Object.keys(_configRestoredThisRun);
     if (kept.length) {
@@ -132,7 +132,7 @@ async function restoreConfigAfterUpdate(): Promise<void> {
 const CONFIG_PRETTY_NAMES: Record<string, string> = {
     include_always_on: "Include Always On Lore", opus_available: "Opus Mode", enable_adult_content: "Display Adult Content",
     speed_over_safety: "Speed Over Safety", extraction_token_limit: "Extraction Limit", injection_token_limit: "Injection Limit",
-    lustron_debug: "Lustron Debug Panel", use_gen_helpers: "Use Generation Helpers", sound_effects: "Phone Sounds", v5_image_budget: "V5 Image Budget",
+    lustron_debug: "Lustron Debug Panel", traffic_to_story: "Save Traffic Monitor In Story", use_gen_helpers: "Use Generation Helpers", sound_effects: "Phone Sounds", v5_image_budget: "V5 Image Budget",
     texting_style: "How Characters Text", clickr_cheat_hint: "Clickr: Grant Points", image_model: "Image Model",
     camera_prompt_v1: "Camera Snapshot Instruction", camera_revise_v1: "Camera Revise Instruction", chat_photo_story_pass: "Chat Photo Story Pass", chat_photo_two_step: "Texted Photos In Two Steps"
 };

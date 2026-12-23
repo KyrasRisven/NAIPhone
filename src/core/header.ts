@@ -49,6 +49,11 @@ config:
     type: boolean
     default: false
     description: Show the Lustron debug button, which reveals the exact context sent to the model. For development; off for normal use.
+  - name: traffic_to_story
+    prettyName: ――― Save Traffic Monitor In Story ―――
+    type: boolean
+    default: false
+    description: Save a copy of the traffic monitor (Settings › Debug info) in the story storage. It has the request counts of the last 5 minutes and the last 50 requests, without any message text. For finding problems; off for normal use. Turning it off removes the copy.
   - name: sound_effects
     prettyName: ――― Phone Sounds ―――
     type: boolean
