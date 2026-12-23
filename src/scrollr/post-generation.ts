@@ -55,10 +55,14 @@ async function generateScrollrPost(forcedAuthorId?: string | null, forceImage: b
         api.v1.ui.toast("Generating post…", { type: "info" });
 
         const chatState  = await getChatState();
+        if (forcedAuthorId && !canActInTimeHold(forcedAuthorId)) {
+            api.v1.ui.toast(`${(await resolveDisplayName(forcedAuthorId)) || "They"} is frozen in time.`, { type: "info" });
+            return;
+        }
         const allEntries = await loreEntriesForContext();
-        const available  = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.inContacts !== false);
+        const available  = chatState.contacts.filter(c => !c.isGroup && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.inContacts !== false && canActInTimeHold(c.lorebookId));
         if (available.length === 0) {
-            api.v1.ui.toast("No contacts to post as.", { type: "warning" });
+            api.v1.ui.toast(_timeHold ? "Everyone is frozen in time." : "No contacts to post as.", { type: "warning" });
             return;
         }
 

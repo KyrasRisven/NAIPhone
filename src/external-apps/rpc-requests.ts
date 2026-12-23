@@ -407,7 +407,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                     await renderCachedExternalAppScreen(activeExtId);
                 }
             }
-            await reply(true, { formatted, clock: snap.clock });
+            await reply(true, { formatted, clock: snap.clock, held: !!_timeHold, appliedMinutes: _timeHold ? 0 : mins });
             return;
         }
         // 9.1.12 (API 1.19): clock/time-hold.ts.

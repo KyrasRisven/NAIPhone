@@ -285,6 +285,7 @@ async function openDirectorModal(contactId: string, peek: boolean = false): Prom
                 migrateLegacyContactRealism(st);
                 pruneAllEmptyThreadRealism(st);
                 await saveChatState(st);
+                if (prev !== contactId) void broadcastPersonaChanged(prev, st);
                 void noteAllChannels();
                 await close();
                 api.v1.ui.toast(`You are now ${contact.displayName}`, { type: "info" });

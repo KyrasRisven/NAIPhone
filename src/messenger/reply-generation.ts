@@ -74,9 +74,16 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         }
         // 9.1.12: time is stopped (clock/time-hold.ts). Redo and Swipe only write an old message again.
         if (_timeHold && !isRetry && !skipAI && contextOptions?.replyAsPersona !== true) {
-            const _th = await timeHoldGate(contactId, userMessage, contextOptions?.backgroundActivity === true || idleToken !== undefined);
-            if (_th === "stop") { isGeneratingChat = false; _forcedGenSenderId = null; return false; }
-            if (_th === "quiet") skipAI = true;
+            const _tPre = typeof userMessage === "string" ? userMessage.trim() : "";
+            const _isBracketNote = !!_tPre && (isWholeInBrackets(_tPre, "[", "]") || isWholeInBrackets(_tPre, "{", "}"));
+            if (!_isBracketNote) {
+                const _preMode = _composeMode.get(contactId) || "say";
+                const _isDirective = /^\s*(?:me|re)\s*:/i.test(_tPre);
+                const _holdKind: "text" | "do" | "narrate" = (_preMode === "do" && !_isDirective) ? "do" : (_preMode === "narrate" && !_isDirective) ? "narrate" : "text";
+                const _th = await timeHoldGate(contactId, userMessage, contextOptions?.backgroundActivity === true || idleToken !== undefined, _holdKind);
+                if (_th === "stop") { isGeneratingChat = false; _forcedGenSenderId = null; return false; }
+                if (_th === "quiet") skipAI = true;
+            }
         }
     } catch (e) { isGeneratingChat = false; throw e; }
     _chatGenStage = "prepare";
@@ -215,7 +222,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
 
                 // Auto-return current chat contact/group to online after user sends a message.
                 const activeContact = saveState.contacts.find(c => c.lorebookId === contactId);
-                if (activeContact) {
+                if (activeContact && !skipAI) {
                     const _beforeOnline = await getEffectiveOnlineState(activeContact);
                     _reactivatedFromOffline = _beforeOnline.contactOffline === true;
                     await setContactOfflineInCache(activeContact, false);

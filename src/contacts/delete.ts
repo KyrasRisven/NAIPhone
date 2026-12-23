@@ -69,6 +69,7 @@ async function confirmDeleteContact(contactId: string) {
                         const latestState = await getChatState();
                         const targetContact = latestState.contacts.find(c => c.lorebookId === contactId);
                         const threadId = getThreadId(latestState.currentPersonaId, contactId, !!contact.isGroup);
+                        const _prevPersona = latestState.currentPersonaId;
                         if (targetContact) {
                             if (targetContact.isGroup) {
                                 // Groups: fully remove (no lorebook entry to preserve)
@@ -95,6 +96,7 @@ async function confirmDeleteContact(contactId: string) {
                             delete latestState.threadThoughts[threadId];
                         }
                         await saveChatState(latestState);
+                        if (_prevPersona !== latestState.currentPersonaId) void broadcastPersonaChanged(_prevPersona, latestState);
                         void noteChannelChange(contactId, threadId);   // 9.1.12
                         await dropSceneArchive(threadId);
                         await pruneStaleMessengerImageRequests(latestState);
@@ -134,8 +136,10 @@ async function confirmDeleteContact(contactId: string) {
                             if (latestState.threadThoughts) delete latestState.threadThoughts[tid];
                             if (latestState.threadRealism) delete (latestState.threadRealism as any)[tid];
                         }
+                        const _prevPersona = latestState.currentPersonaId;
                         if (latestState.currentPersonaId === contactId) latestState.currentPersonaId = pickDefaultPersonaId(latestState.contacts);
                         await saveChatState(latestState);
+                        if (_prevPersona !== latestState.currentPersonaId) void broadcastPersonaChanged(_prevPersona, latestState);
                         for (const tid of _gone) await dropSceneArchive(tid);
                         await forgetContactData(contactId, _name);
                         await pruneStaleMessengerImageRequests(latestState);

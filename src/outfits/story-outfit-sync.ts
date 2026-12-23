@@ -96,6 +96,8 @@ async function broadcastNarrativePassage(text: string, priorText: string, source
         priorText: stripImagePromptsForNoImages(String(priorText || "")).trim().slice(-1500),
         characterIds: (focusIds || []).slice(0, 12),
         personaId,
+        timeHeld: !!_timeHold,
+        ...(_timeHold ? { movableIds: [..._timeHold.movableIds] } : {}),
         ...(meta && Array.isArray(meta.msgIds) ? { msgIds: meta.msgIds.slice(0, 40) } : {}),
         ...(meta && typeof meta.contactId === "string" && meta.contactId ? { contactId: meta.contactId } : {}),
         ...(meta && typeof meta.threadId === "string" && meta.threadId ? { threadId: meta.threadId } : {}),

@@ -154,6 +154,7 @@ type ExternalContextBlock = {
     target: ExternalContextTarget;
     chatPlacement: ExternalContextChatPlacement;
     adultOnly?: boolean;
+    alwaysInject?: boolean;
     sections?: { characterId: string; body: string }[];
     threadSections?: { threadId: string; body: string }[];
 };
@@ -466,10 +467,10 @@ async function canAppUseLocationChat(fromScriptId: string, params: any, characte
 
 // phoneText: the phone history that goes into the same story context. 9.1.12: the age check reads
 // its end too. Before, a character under 18 in a recent chat did not count when the story text had no mention.
-async function getActiveExternalContextBlocks(phoneText: string = ""): Promise<string[]> {
+async function getActiveExternalContextBlocks(phoneText: string = "", onlyAlwaysInject: boolean = false): Promise<string[]> {
     const adultOn = await readAdultContentEnabled();
     let list = Array.from(_externalContextBlocks.values())
-        .filter(entry => entry.enabled && (entry.target === "story" || entry.target === "both") && (!!entry.body.trim() || !!entry.sections?.length) && _externalApps.has(entry.appId))
+        .filter(entry => entry.enabled && (!onlyAlwaysInject || entry.alwaysInject === true) && (entry.target === "story" || entry.target === "both") && (!!entry.body.trim() || !!entry.sections?.length) && _externalApps.has(entry.appId))
         .sort((a, b) => a.priority - b.priority);
     if (!adultOn) {
         list = list.filter(entry => !(entry.adultOnly === true || _externalApps.get(entry.appId)?.adultOnly === true));
@@ -1003,7 +1004,7 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
         hostVersion: SCRIPT_VERSION,
         apiVersion: NAIPHONE_EXT_API_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
-        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider"],
+        capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch", "time_hold"],
         ...(callerPlayerActivity ? { playerActivity: callerPlayerActivity } : {}),
         // 9.1.9 (API 1.8): the Hook D status. "capabilities" says only that the host supports Hook D.
         // running: a location app (such as Mapr) is registered now. enabledForApp: the player did not
@@ -1041,6 +1042,20 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
         },
         theme: prefs.colorTheme || DEFAULT_THEME
     };
+}
+
+async function broadcastPersonaChanged(prevPersonaId: string, state: ChatStorage): Promise<void> {
+    if (!prevPersonaId || prevPersonaId === state.currentPersonaId) return;
+    try {
+        await _broadcastHookMessage({
+            type: "naiphone:persona:changed",
+            prevPersonaId,
+            personaId: state.currentPersonaId,
+            displayName: await resolveDisplayName(state.currentPersonaId),
+            isProtagonist: state.currentPersonaId === PROTAGONIST_ID,
+            updatedAt: Date.now()
+        });
+    } catch { }
 }
 
 // 9.1.11: the app on the screen now, or "". Set when the app's window opens. Before,

@@ -153,6 +153,15 @@ async function storyTimeLorebookEntry(): Promise<any> {
 // story arc steers the story text. The arc goes in even with phone history off.
 const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
     const base: any = await _phoneHistoryContextBuild(params);
+    let alwaysEntry: any = null;
+    try {
+        if ((await getPrefs()).autoStoryInjection === false) {
+            const alwaysBlocks = await getActiveExternalContextBlocks("", true);
+            if (alwaysBlocks.length > 0) {
+                alwaysEntry = { name: "📱 World State", content: alwaysBlocks.join("\n\n"), appearWithPermanent: true, active: true };
+            }
+        }
+    } catch (e) { alwaysEntry = null; }
     let timeEntry: any = null;
     try { timeEntry = await storyTimeLorebookEntry(); } catch (e) { timeEntry = null; }
     let arcEntry: any = null;
@@ -164,7 +173,7 @@ const onBeforeContextBuildHook: OnBeforeContextBuild = async (params) => {
             if (pn) arcEntry.content += `\n[ The author's note for what comes next: ${pn} Follow it. Never mention this note. ]`;
         }
     } catch (e) { arcEntry = null; }
-    if (!arcEntry && !timeEntry) return base;
-    const entries = [...((base && base.temporaryLorebookEntries) || []), ...(timeEntry ? [timeEntry] : []), ...(arcEntry ? [arcEntry] : [])];
+    if (!arcEntry && !timeEntry && !alwaysEntry) return base;
+    const entries = [...((base && base.temporaryLorebookEntries) || []), ...(alwaysEntry ? [alwaysEntry] : []), ...(timeEntry ? [timeEntry] : []), ...(arcEntry ? [arcEntry] : [])];
     return { ...(base || {}), temporaryLorebookEntries: entries };
 };

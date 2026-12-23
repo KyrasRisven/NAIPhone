@@ -967,6 +967,8 @@ let currentScreen: "remote" | "devices" | "device_form" | "programs" | "profile"
 let activePersonaId = PROTAGONIST_ID;
 let activePersonaName = "Player";
 let adultContentEnabled = false;
+let _timeHeld = false;
+let _movableIds: string[] = [];
 let adultCache: Record<string, boolean> = {};
 let contactsCache: HostContact[] = [];
 let editingDeviceId: string | null = null;
@@ -1258,6 +1260,13 @@ async function refreshHostContext(hostCtx?: any): Promise<void> {
       }
       if (info && typeof info.apiVersion === "string" && info.apiVersion) {
         extClient.hostApiVersion = info.apiVersion;
+      }
+      if (info && info.timeHold && typeof info.timeHold === "object") {
+        _timeHeld = true;
+        _movableIds = Array.isArray(info.timeHold.movableIds) ? info.timeHold.movableIds.map(String) : [];
+      } else if (info && info.timeHold === null) {
+        _timeHeld = false;
+        _movableIds = [];
       }
       if (info && info.clock && typeof info.clock === "object") {
         await handleClockModeCheck(info.clock.enabled !== false);
@@ -2911,11 +2920,29 @@ async function handleTimerExpiryNotices(events: VibesTimerExpiryEvent[]): Promis
 
 async function handleClockTick(data: any): Promise<void> {
   await loadState();
+  const wasHeld = _timeHeld;
+  if (data && data.timeHold && typeof data.timeHold === "object") {
+    _timeHeld = true;
+    _movableIds = Array.isArray(data.timeHold.movableIds) ? data.timeHold.movableIds.map(String) : [];
+  } else if (data && data.clock && typeof data.clock === "object" && typeof data.clock.held === "boolean") {
+    _timeHeld = data.clock.held === true;
+    if (!_timeHeld) _movableIds = [];
+  } else if (data && data.timeHold === null) {
+    _timeHeld = false;
+    _movableIds = [];
+  }
   let moved = false;
   let expiredEvents: VibesTimerExpiryEvent[] = [];
   const clockObj = data && data.clock && typeof data.clock === "object" ? data.clock : null;
   const clockEnabled = clockObj ? clockObj.enabled !== false : state.clockMode === "phone";
   await handleClockModeCheck(clockEnabled);
+
+  if (state.clockMode === "real" && (_timeHeld || (wasHeld && !_timeHeld))) {
+    state.lastClockTs = realNowMinutes();
+    await saveState();
+    await pushContext();
+    return;
+  }
 
   if (state.clockMode === "real") {
     const nowReal = realNowMinutes();
@@ -5354,6 +5381,13 @@ async function handleNarrativePassage(data: any): Promise<void> {
     if (tid) lastPassagePeople[tid] = members.concat(Array.isArray(data.nearbyIds) ? data.nearbyIds : []).map((x: any) => String(x));
     if (tid && p.mutedThreads.indexOf(tid) >= 0) { await saveState(); return; }
     if (!allMembersAdult(members)) { await saveState(); return; }
+    if (data.timeHeld === true || _timeHeld) {
+      const movNow = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
+      if (!members.some((id: any) => String(id) !== activePersonaId && movNow.indexOf(String(id)) !== -1)) {
+        await saveState();
+        return;
+      }
+    }
   }
 
   // Contacts at the same place who are not in the chat (API 1.13).
@@ -5429,6 +5463,9 @@ async function handleNarrativePassage(data: any): Promise<void> {
   for (const dk of Object.keys(preTier1ByDev)) {
     const dev = p.devices[dk];
     if (dev && dev.controllerId && participants.indexOf(dev.controllerId) >= 0) {
+      const heldNow = data.timeHeld === true || _timeHeld;
+      const movNow = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
+      if (heldNow && dev.controllerId !== activePersonaId && movNow.indexOf(dev.controllerId) === -1) continue;
       enqueueControllerTurn(p, dev, text, { manual: false, beforeTier1: preTier1ByDev[dk] });
     }
   }

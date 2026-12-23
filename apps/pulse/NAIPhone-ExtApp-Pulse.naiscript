@@ -1356,6 +1356,12 @@ let _loreTagsById: Record<string, PulseProfileFields> = {};
 // 1.1.2: currTs is 0 until the first clock tick, so that nowMinutes uses the saved phone time after
 // a reload. The real time is far ahead of it and ended every timer.
 let _clock = { enabled: false, currTs: 0, hour: 9, minute: 0, formatted: "" };
+let _timeHeld = false;
+let _movableIds: string[] = [];
+
+function canActInTime(cid: string, personaId: string): boolean {
+  return !_timeHeld || cid === personaId || _movableIds.indexOf(cid) !== -1;
+}
 let _lastHostSyncAt = 0;
 
 function realNowMinutes(): number {
@@ -1737,6 +1743,13 @@ async function refreshHostData(force: boolean = false): Promise<void> {
       _adultContent = info.adultContentEnabled === true;
       if (info.persona && info.persona.personaId) {
         _persona = { personaId: String(info.persona.personaId), displayName: String(info.persona.displayName || "Player") };
+      }
+      if (info.timeHold && typeof info.timeHold === "object") {
+        _timeHeld = true;
+        _movableIds = Array.isArray(info.timeHold.movableIds) ? info.timeHold.movableIds.map(String) : [];
+      } else if (info.timeHold === null) {
+        _timeHeld = false;
+        _movableIds = [];
       }
       if (info.clock) {
         const enabled = info.clock.enabled === true;
@@ -2264,6 +2277,17 @@ function handleClockTick(data: any): Promise<void> {
   _eventQueue = _eventQueue.catch(() => {}).then(async () => {
     const state = await loadState();
     const tickSeq = Number(data.tickSeq) || 0;
+    const wasHeld = _timeHeld;
+    if (data.timeHold && typeof data.timeHold === "object") {
+      _timeHeld = true;
+      _movableIds = Array.isArray(data.timeHold.movableIds) ? data.timeHold.movableIds.map(String) : [];
+    } else if (data.clock && typeof data.clock.held === "boolean") {
+      _timeHeld = data.clock.held === true;
+      if (!_timeHeld) _movableIds = [];
+    } else if (data.timeHold === null) {
+      _timeHeld = false;
+      _movableIds = [];
+    }
     if (tickSeq > 0 && tickSeq <= state.lastTickSeq && data.reason !== "sync") return;
     const clockObj = data.clock || {};
     const clockEnabled = clockObj.enabled !== false;
@@ -2278,6 +2302,16 @@ function handleClockTick(data: any): Promise<void> {
     const prevMode = state.clockMode;
     const prevTs = state.lastClockTs;
     syncClockMode(state, clockEnabled, currTs);
+    if (_timeHeld) {
+      if (state.clockMode === "real") state.lastClockTs = currTs;
+      await saveState(state);
+      return;
+    }
+    if (wasHeld && !_timeHeld && state.clockMode === "real") {
+      state.lastClockTs = currTs;
+      await saveState(state);
+      return;
+    }
     if (prevMode !== state.clockMode) {
       await saveState(state);
       if (prevTs !== null) return;
@@ -3681,11 +3715,15 @@ function handleNarrativePassage(data: any): Promise<void> {
         if (first.length >= 2 && wholeWordMatch(text.toLowerCase(), first)) return;
       }
       if (!mentioned.length) return;
+      const held = data.timeHeld === true || _timeHeld;
+      const mov = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
+      const activeMentioned = held ? mentioned.filter(id => id === personaId || mov.indexOf(id) !== -1) : mentioned;
+      if (!activeMentioned.length) return;
       const sc = ensureScene(state, personaId, "story", "story", "", true, nowTs);
-      const withPersona = storyHasPersona(text, String(data.priorText || ""), mentioned);
+      const withPersona = storyHasPersona(text, String(data.priorText || ""), activeMentioned);
       sc.personaAbsent = !withPersona;
       const weights: Record<string, number> = {};
-      for (const id of mentioned.slice(0, MAX_ACTIVE_PARTICIPANTS)) weights[id] = 1.0;
+      for (const id of activeMentioned.slice(0, MAX_ACTIVE_PARTICIPANTS)) weights[id] = 1.0;
       if (withPersona) weights[personaId] = 1.0;
       // The analyzer takes time, and an undo can come in that time. Write the passage first, so
       // that the undo takes it out of the branch and the next check sees that.
@@ -3718,6 +3756,10 @@ function handleNarrativePassage(data: any): Promise<void> {
       ? data.memberIds.map(String)
       : (isGroup ? [] : [contactId, personaId]);
     if (!isThreadAdultSafe(memberIds.concat(nearbyIds))) return;
+    if (data.timeHeld === true || _timeHeld) {
+      const mov = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
+      if (!memberIds.some(id => id !== personaId && mov.indexOf(id) !== -1)) return;
+    }
     if (data.channel === "text" || data.channel === "call" || data.channel === "in_person") _channelByThread[threadId] = data.channel;
     const mode: "sexting" | "call" | "in_person" = data.inPerson === true ? "in_person" : data.channel === "call" ? "call" : "sexting";
     const parts: PulseChatPart[] = (Array.isArray(data.messages) ? data.messages : [])
@@ -7252,7 +7294,7 @@ async function handleCoverageUpdated(data: any): Promise<void> {
       const sc = pData.scenes[scKey];
       if (!sc.active || isApartMode(sc.mode)) continue;
       for (const pid of sc.participantIds) {
-        if (pid !== personaId && isEntityAdult(pid)) {
+        if (pid !== personaId && isEntityAdult(pid) && canActInTime(pid, personaId)) {
           applyExcitationDelta(state, personaId, pid, gain, 0, 0, 0, sc, nowTs, undefined, false, undefined, undefined, "touch");
         }
       }
@@ -7261,7 +7303,7 @@ async function handleCoverageUpdated(data: any): Promise<void> {
     applyExcitationDelta(state, personaId, personaId, gain, 0, 0, 0, null, nowTs, undefined, false, undefined, undefined, "touch");
     const prof = getEffectiveProfile(state, cid, false);
     const pair = ensurePair(state, cid, personaId);
-    if (prof.dynamic === "shy" && pair.familiarity < 40) {
+    if (canActInTime(cid, personaId) && prof.dynamic === "shy" && pair.familiarity < 40) {
       applyExcitationDelta(state, personaId, cid, 0, 0, 20, 0, null, nowTs);
       addBrakeReason(ensurePhysiology(state, personaId, cid), "self-conscious");
     }

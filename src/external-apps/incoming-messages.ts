@@ -463,6 +463,7 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             target,
             chatPlacement,
             ...(data.adultOnly === true ? { adultOnly: true } : {}),
+            ...(data.alwaysInject === true ? { alwaysInject: true } : {}),
             ...(sections ? { sections } : {}),
             ...(threadSections ? { threadSections } : {})
         });

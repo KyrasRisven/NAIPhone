@@ -162,6 +162,10 @@ async function generateScrollrDatePostFromBloomrMatch(
         api.v1.ui.toast("Wait until current generation is finished.", { type: "info" });
         return false;
     }
+    if (!canActInTimeHold(lorebookId) || (partnerLorebookId && !canActInTimeHold(partnerLorebookId))) {
+        api.v1.ui.toast("Time is stopped. Cannot generate a date post right now.", { type: "info" });
+        return false;
+    }
 
     _isGeneratingScrollr = true;
     _isGeneratingScrollrPost = true;

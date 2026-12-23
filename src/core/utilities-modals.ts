@@ -81,6 +81,7 @@ async function switchPersonaModal() {
                 migrateLegacyContactRealism(fresh);
                 pruneAllEmptyThreadRealism(fresh);
                 await saveChatState(fresh);
+                if (_prevPersona !== id) void broadcastPersonaChanged(_prevPersona, fresh);
                 void noteAllChannels();
                 await renderChatWindow(null, false);
                 modalHandle?.close();

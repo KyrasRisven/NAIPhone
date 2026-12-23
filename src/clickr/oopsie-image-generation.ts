@@ -43,10 +43,14 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
         return;
     }
     const state = await getChatState();
-    const eligibleChats = await clickrAdultTargets(state, true);
+    const adultEligible = await clickrAdultTargets(state, true);
+    const eligibleChats = adultEligible.filter(c => c.isGroup
+        ? (c.memberIds || []).some(id => id !== state.currentPersonaId && id !== PROTAGONIST_ID && !isDeletedContact(state, id) && canActInTimeHold(id))
+        : canActInTimeHold(c.lorebookId)
+    );
     if (eligibleChats.length === 0 || (overrideContact && !eligibleChats.some(c => c.lorebookId === overrideContact.lorebookId))) {
         await _refund();
-        api.v1.ui.toast(CLICKR_NO_ADULTS, { type: "warning" });
+        api.v1.ui.toast(_timeHold && adultEligible.length > 0 ? "Time is stopped. Points refunded." : CLICKR_NO_ADULTS, { type: "warning" });
         return;
     }
 
@@ -64,7 +68,7 @@ async function runOopsie(overrideContact?: ChatContact, spentPoints: number = 0)
     let charaName: string;
     let charaId: string;
     if (targetContact.isGroup) {
-        const memberIds = (targetContact.memberIds || []).filter(id => id !== currentPersonaId && id !== PROTAGONIST_ID && !isDeletedContact(state, id));
+        const memberIds = (targetContact.memberIds || []).filter(id => id !== currentPersonaId && id !== PROTAGONIST_ID && !isDeletedContact(state, id) && canActInTimeHold(id));
         if (memberIds.length === 0) {
             await _refund();
             api.v1.ui.toast("No eligible group member found.", { type: "warning" });

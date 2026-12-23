@@ -536,7 +536,7 @@ async function renderBloomrProfileView(lorebookId: string, countView: boolean = 
                                                 await handleBloomrHeartAdoration(currentId);
                                             }
 
-                                            if (!wasLiked && Math.random() < 0.3) {
+                                            if (!wasLiked && canActInTimeHold(currentId) && Math.random() < 0.3) {
                                                 await generateChatReply(
                                                     currentId,
                                                     null,

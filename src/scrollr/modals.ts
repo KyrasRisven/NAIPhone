@@ -288,7 +288,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
             );
             const _hasMentionTag = /(^|\s)@\S+/.test(commentText);
             const _inboxChance = _hasMentionTag ? 80 : 40;
-            if (_inboxEnabled && _authorContact && api.v1.random.int(1, 100) <= _inboxChance) {
+            if (_inboxEnabled && _authorContact && canActInTimeHold(post.authorId) && api.v1.random.int(1, 100) <= _inboxChance) {
                 triggerScrollrInboxDM(post, commentText, _authorContact, chatState)
                     .catch(e => api.v1.error("Scrollr inbox DM error:", e));
             }
@@ -318,6 +318,7 @@ async function openScrollrUserCommentModal(postId: string): Promise<void> {
 
 async function triggerScrollrLikeReactionDM(post: ScrollrPost): Promise<void> {
     if (!post || !post.id || !post.authorId) return;
+    if (!canActInTimeHold(post.authorId)) return;
 
     const state = await getChatState();
     if (post.authorId === state.currentPersonaId) return;

@@ -68,8 +68,10 @@ function buildClockPayload(
             formatted: formatClockTime({ hour, minute, enabled: true }),
             enableDate: prefsObj ? prefsObj.enableDate === true : false,
             month: prefsObj && typeof prefsObj.currentMonth === "number" ? prefsObj.currentMonth : 5,
-            day: prefsObj && typeof prefsObj.currentDay === "number" ? prefsObj.currentDay : 9
-        }
+            day: prefsObj && typeof prefsObj.currentDay === "number" ? prefsObj.currentDay : 9,
+            held: !!_timeHold
+        },
+        timeHold: timeHoldInfo()
     };
 }
 

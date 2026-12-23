@@ -647,6 +647,26 @@ let _planCheckTs = null;
 let _planQueryId = "";
 let _planInfo = { seen: false, error: "", lastAnswerTs: null, unplaced: [] };
 let _clockSeen = false; // 1.0.48: the host sent a clock state or a clock tick
+let _timeHeld = false;
+let _movableIds = [];
+
+function updateTimeHoldFromClock(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (payload.timeHold && typeof payload.timeHold === "object") {
+        _timeHeld = true;
+        _movableIds = Array.isArray(payload.timeHold.movableIds) ? payload.timeHold.movableIds.map(String) : [];
+    } else if (payload.clock && typeof payload.clock === "object" && typeof payload.clock.held === "boolean") {
+        _timeHeld = payload.clock.held === true;
+        if (!_timeHeld) _movableIds = [];
+    } else if (payload.timeHold === null) {
+        _timeHeld = false;
+        _movableIds = [];
+    }
+}
+
+function canActInTime(cid) {
+    return !_timeHeld || cid === (_personaInfo.personaId || "__PROTAGONIST__") || _movableIds.indexOf(cid) !== -1;
+}
 let _adultContentEnabled = false;
 
 // 1.0.29: private / adult venues, intimate uniforms and 18+ places follow
@@ -6985,6 +7005,7 @@ async function refreshHostContactsAndClock(state) {
                 clock: clockRes.clock
             };
             _clockSeen = true;
+            updateTimeHoldFromClock(clockRes);
         }
     } catch (e) {
         try {
@@ -9299,6 +9320,7 @@ async function processClockTick(payload) {
         clock: (payload && payload.clock) || _clockInfo.clock
     };
     _clockSeen = true;
+    updateTimeHoldFromClock(payload);
 
     if (reason !== "sync" && tickSeq > 0 && tickSeq <= state.lastProcessedTickSeq) {
         return;
@@ -9631,30 +9653,36 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
         await clearProtagonistUniformHook("travel");
     }
 
-    appendTravelLog(
-        state,
-        "protagonist",
-        prevId,
-        dest.id,
-        useMode,
-        (eta > 0 ? ("Traveled " + eta + "m (" + useMode + ")") : "Arrived instantly") + uniToastNote
-    );
-    await saveState(state);
-
+    let loggedMinutes = (eta > 0 && useMode !== "instant" && state.settings.advanceClockOnProtagonistTravel) ? eta : 0;
     if (eta > 0 && useMode !== "instant" && state.settings.advanceClockOnProtagonistTravel) {
         try {
             const adv = await rpcCall("advanceClock", { minutes: eta }, 15000);
             if (adv && adv.clock) {
                 _clockInfo.clock = adv.clock;
             }
+            if (adv && typeof adv.appliedMinutes === "number") {
+                loggedMinutes = adv.appliedMinutes;
+            } else if ((adv && adv.held === true) || _timeHeld) {
+                loggedMinutes = 0;
+            }
         } catch (e) {
             logError("advanceClock failed", e);
         }
     }
 
+    appendTravelLog(
+        state,
+        "protagonist",
+        prevId,
+        dest.id,
+        useMode,
+        (loggedMinutes > 0 ? ("Traveled " + loggedMinutes + "m (" + useMode + ")") : "Arrived instantly") + uniToastNote
+    );
+    await saveState(state);
+
     await syncHostContextAndHooks(state);
     try { await rpcCall("playCue", { cue: "notify" }, 5000); } catch (e) {}
-    toast("Arrived at " + dest.name + (eta > 0 ? " (+" + eta + "m)" : "") + uniToastNote, "success");
+    toast("Arrived at " + dest.name + (loggedMinutes > 0 ? " (+" + loggedMinutes + "m)" : "") + uniToastNote, "success");
     if (state.settings.autoGeneratePostcards && !dest.postcardImageId) {
         generateLocationPostcard(dest.id).catch(function () {});
     }
@@ -13267,6 +13295,8 @@ async function runNarrativeMoveScan(data) {
     if (lines.length === 0) return;
 
     const fresh = await loadState();
+    const passageHeld = (data && data.timeHeld === true) ? true : _timeHeld;
+    const passageMovable = (data && Array.isArray(data.movableIds)) ? data.movableIds.map(String) : _movableIds;
     const moved = [];
     let playerMove = null;
     const seenWho = {};
@@ -13301,7 +13331,16 @@ async function runNarrativeMoveScan(data) {
         const subId = sub ? sub.id : (pr.locationId === loc.id ? pr.subZoneId : null);
         if (pr.status === "present" && pr.locationId === loc.id && (pr.subZoneId || null) === (subId || null)) continue;
         const act = activity || (pr.locationId === loc.id ? (pr.activityText || ("At " + loc.name)) : ("At " + loc.name));
-        await initiateCharacterTravel(fresh, cid, loc, subId, act, { instant: true, allowPrivate: true });
+        if (passageHeld && passageMovable.indexOf(cid) === -1) {
+            pr.locationId = loc.id;
+            pr.subZoneId = subId;
+            pr.status = "present";
+            pr.travelTargetLocationId = null;
+            pr.travelEtaMinutes = 0;
+            pr.travelElapsedMinutes = 0;
+        } else {
+            await initiateCharacterTravel(fresh, cid, loc, subId, act, { instant: true, allowPrivate: true });
+        }
         setCharacterPin(fresh, cid, 120);
         moved.push(getContactDisplayName(cid) + " → " + loc.name + (sub ? (" (" + sub.name + ")") : ""));
     }

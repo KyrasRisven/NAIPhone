@@ -1254,6 +1254,8 @@ function readChannel(data: any): TetherChannel | null {
 }
 let realTimerHandle: any = null;
 let realTimerEpoch = 0;
+let _timeHeld = false;
+let _movableIds: string[] = [];
 
 // UI view state
 let currentTab: "home" | "gear" | "profiles" | "settings" = "home";
@@ -1559,6 +1561,13 @@ async function refreshHostContext(hostCtx: any): Promise<boolean> {
       personaAdultStatus = hostCtx.activePersonaIsAdult ? "adult" : "underage";
       adultMap[nextPersona] = hostCtx.activePersonaIsAdult;
     }
+  }
+  if (hostCtx.timeHold && typeof hostCtx.timeHold === "object") {
+    _timeHeld = true;
+    _movableIds = Array.isArray(hostCtx.timeHold.movableIds) ? hostCtx.timeHold.movableIds.map(String) : [];
+  } else if (hostCtx.timeHold === null) {
+    _timeHeld = false;
+    _movableIds = [];
   }
   if (hostCtx.clock && typeof hostCtx.clock === "object") {
     const enabled = hostCtx.clock.enabled !== false;
@@ -2952,6 +2961,7 @@ function hasActiveTimedOrComfort(p: TetherPersonaState): boolean {
 
 function scheduleRealTimer(): void {
   stopRealTimer();
+  if (_timeHeld) return;
   if (state.clockMode !== "real") return;
   const p = ensurePersona(activePersonaId);
   if (!hasActiveTimedOrComfort(p)) return;
@@ -2959,6 +2969,7 @@ function scheduleRealTimer(): void {
   realTimerHandle = api.v1.timers.setTimeout(async () => {
     if (mine !== realTimerEpoch) return;
     realTimerHandle = null;
+    if (_timeHeld) return;
     if (state.clockMode !== "real") return;
     await loadState();
     const nowReal = realNowMinutes();
@@ -3181,11 +3192,38 @@ function applyClockDelta(eff: number, nowTs: number, isRealMode: boolean): boole
 
 async function handleClockTick(data: any): Promise<void> {
   await loadState();
+  const wasHeld = _timeHeld;
+  if (data && data.timeHold && typeof data.timeHold === "object") {
+    _timeHeld = true;
+    _movableIds = Array.isArray(data.timeHold.movableIds) ? data.timeHold.movableIds.map(String) : [];
+  } else if (data && data.clock && typeof data.clock === "object" && typeof data.clock.held === "boolean") {
+    _timeHeld = data.clock.held === true;
+    if (!_timeHeld) _movableIds = [];
+  } else if (data && data.timeHold === null) {
+    _timeHeld = false;
+    _movableIds = [];
+  }
   const clockObj = data && data.clock && typeof data.clock === "object" ? data.clock : null;
   const clockEnabled = clockObj ? clockObj.enabled !== false : state.clockMode === "phone";
   const desiredMode: "phone" | "real" = clockEnabled ? "phone" : "real";
   if (state.clockMode !== desiredMode) {
     convertClockMode(desiredMode);
+  }
+  if (state.clockMode === "real" && _timeHeld) {
+    state.lastClockTs = realNowMinutes();
+    stopRealTimer();
+    await saveState();
+    await pushContext();
+    await syncChatButton();
+    return;
+  }
+  if (state.clockMode === "real" && wasHeld && !_timeHeld) {
+    state.lastClockTs = realNowMinutes();
+    scheduleRealTimer();
+    await saveState();
+    await pushContext();
+    await syncChatButton();
+    return;
   }
   if (state.clockMode === "real") {
     const nowReal = realNowMinutes();
@@ -7594,6 +7632,13 @@ async function handleNarrativePassage(data: any): Promise<void> {
   if (!passesAdultGate()) return;
 
   const isChat = data.source === "texting";
+  if (data.timeHeld === true || _timeHeld) {
+    const movNow = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
+    if (isChat) {
+      const mIds = Array.isArray(data.memberIds) ? data.memberIds.map(String) : (Array.isArray(data.characterIds) ? data.characterIds.map(String) : []);
+      if (!mIds.some(id => id !== activePersonaId && movNow.indexOf(id) !== -1)) return;
+    }
+  }
   if (!isChat && typeof data.text === "string") {
     lastStoryText = (lastStoryText + "\n" + data.text).slice(-3000);
     await reconcileStoryUndo();

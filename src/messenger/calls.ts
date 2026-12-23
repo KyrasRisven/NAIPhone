@@ -236,6 +236,10 @@ async function startCall(contactId: string): Promise<void> {
 
 // The answer: the first try, and "Try again" after a failed one.
 async function ringContact(contactId: string, threadId: string): Promise<void> {
+    if (!canActInTimeHold(contactId)) {
+        api.v1.ui.toast(`${(await resolveDisplayName(contactId)) || "They"} is frozen in time.`, { type: "info" });
+        return;
+    }
     if (anyGenerationInProgress() || _callDialing) { api.v1.ui.toast("Wait for the current message to finish.", { type: "info" }); return; }
     _callDialing = contactId;
     try {
@@ -276,6 +280,10 @@ async function callGate(contactId: string, userMessage: string | null, asPersona
     const call = readCall(state.threads[getThreadId(state.currentPersonaId, contactId, false)] || [], contactId);
     if (!call) return "go";
     if (quietCall) return "stop";
+    if (call.state === "ringing" && !canActInTimeHold(contactId)) {
+        api.v1.ui.toast(`${contact.displayName} is frozen in time.`, { type: "info" });
+        return "stop";
+    }
     if (call.state === "live" || (userMessage === null && !asPersona)) return "go";
     if (userMessage) {
         const c = await getAppCache();

@@ -29,6 +29,7 @@ const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.19";
 const HOOKS_API_VERSION = "1.9";
 const STORAGE_KEY_STATE = "zwrd_state_v1";
+const STORAGE_KEY_BRANCH = "zwrd_branch_v1";
 const CONTEXT_PRIORITY = 95;
 const LIMITS = [0, 5, 9, 11];
 const MAX_WAITING = 20;
@@ -126,8 +127,34 @@ async function loadState() {
     return _state;
 }
 
-async function saveState() {
+async function saveState(skipHistory) {
     try { await api.v1.storyStorage.set(STORAGE_KEY_STATE, _state); } catch (e) { logError("save failed", e); }
+    if (!skipHistory && _state) {
+        try {
+            await api.v1.historyStorage.set(STORAGE_KEY_BRANCH, { active: _state.active, after: _state.after, waiting: _state.waiting });
+        } catch (e) {}
+    }
+}
+
+async function syncFromHistory() {
+    if (!_hostConnected) return;
+    const state = await loadState();
+    let raw = null;
+    try { raw = await api.v1.historyStorage.get(STORAGE_KEY_BRANCH); } catch (e) { return; }
+    if (!raw || typeof raw !== "object") return;
+    const branch = normalizeState(raw);
+    const curKey = JSON.stringify({ active: state.active, after: state.after, waiting: state.waiting });
+    const nextKey = JSON.stringify({ active: branch.active, after: branch.after, waiting: branch.waiting });
+    if (curKey === nextKey) return;
+    state.active = branch.active;
+    state.after = branch.after;
+    state.waiting = branch.waiting;
+    if (state.active) {
+        if (!(await requestHold(state))) state.active = null;
+    } else {
+        try { await rpcCall("releaseTime"); } catch (e) {}
+    }
+    await afterChange(true);
 }
 
 // ============================================================================
@@ -186,7 +213,7 @@ async function registerAppWithHost() {
             homePartId: "chat-sim-home-app-icon-zwrd",
             skipCachedLaunchRender: true
         },
-        bus: { subscribe: ["naiphone:time:*", "naiphone:clock:tick", "naiphone:narrative:passage"] }
+        bus: { subscribe: ["naiphone:time:*", "naiphone:clock:tick", "naiphone:narrative:passage", "naiphone:contacts:changed", "naiphone:thread:messagesRemoved", "naiphone:persona:changed"] }
     });
 }
 
@@ -290,10 +317,12 @@ async function countSecond() {
     await afterChange();
 }
 
-async function onPassage() {
+async function onPassage(data) {
     const state = await loadState();
     if (state.active) { await countSecond(); return; }
     if (!state.after) return;
+    // Only main story passages age the after-stop context, so tapping waiting chats does not expire it early.
+    if (data && data.source && data.source !== "story") return;
     state.after.passages++;
     if (state.after.passages >= AFTER_PASSAGES) state.after = null;
     await afterChange();
@@ -303,9 +332,22 @@ async function onMessageHeld(data) {
     const state = await loadState();
     if (!state.active) return;
     const contactId = String(data.contactId || ""), personaId = String(data.personaId || "");
-    if (contactId && !state.waiting.some(function (w) { return w.contactId === contactId && w.personaId === personaId; })) {
+    const presentIds = Array.isArray(data.presentIds) ? data.presentIds.map(String).filter(Boolean) : [];
+    if (contactId === "location-chat" && presentIds.length > 0) {
+        for (let i = 0; i < presentIds.length; i++) {
+            const pid = presentIds[i];
+            if (!state.waiting.some(function (w) { return w.contactId === pid && w.personaId === personaId; })) {
+                state.waiting.push({ contactId: pid, name: nameOf(pid) || "Someone", isGroup: false, personaId: personaId });
+            }
+        }
+        state.waiting = state.waiting.slice(-MAX_WAITING);
+    } else if (contactId && !state.waiting.some(function (w) { return w.contactId === contactId && w.personaId === personaId; })) {
         state.waiting.push({ contactId: contactId, name: String(data.displayName || "Someone"), isGroup: data.isGroup === true, personaId: personaId });
         state.waiting = state.waiting.slice(-MAX_WAITING);
+    }
+    if (data.emitsPassage === true || data.partial === true) {
+        await afterChange();
+        return;
     }
     await countSecond();
 }
@@ -318,7 +360,10 @@ async function onClockTick(data) {
     if (state.after && (passed < 0 || passed > AFTER_MINUTES)) {
         state.after = null;
         await afterChange();
-    } else await renderApp();
+    } else {
+        if (state.active) await pushContext();
+        await renderApp();
+    }
 }
 
 // The chat answers to what the player did while time stood still.
@@ -382,7 +427,22 @@ function buildContext(state) {
 
 async function pushContext() {
     const c = buildContext(_state);
-    await sendToHost(Object.assign({ type: "app:set-context", appId: APP_ID, enabled: !!c, target: "both", priority: CONTEXT_PRIORITY }, c || {}));
+    await sendToHost(Object.assign({ type: "app:set-context", appId: APP_ID, enabled: !!c, target: "both", priority: CONTEXT_PRIORITY, alwaysInject: true }, c || {}));
+}
+
+async function pushVisualTags() {
+    const tagsByCharacterId = {};
+    if (_state && _state.active) {
+        const now = Date.now();
+        const list = people();
+        for (let i = 0; i < list.length; i++) {
+            const id = list[i].lorebookId;
+            if (id !== _state.active.wielderId && _state.movers.indexOf(id) === -1) {
+                tagsByCharacterId[id] = { tags: "frozen in time, completely still, mid-motion pause, unmoving", updatedAt: now };
+            }
+        }
+    }
+    await sendToHost({ type: "app:set-character-visual-tags", appId: APP_ID, tagsByCharacterId: tagsByCharacterId });
 }
 
 async function pushChatButton() {
@@ -396,9 +456,10 @@ async function pushChatButton() {
     });
 }
 
-async function afterChange() {
-    await saveState();
+async function afterChange(skipHistory) {
+    await saveState(skipHistory);
     await pushContext();
+    await pushVisualTags();
     await pushChatButton();
     await renderApp();
 }
@@ -463,7 +524,7 @@ async function renderApp() {
     }
 
     const wielderId = on ? state.active.wielderId : _persona.personaId;
-    const others = people().filter(function (c) { return c.lorebookId !== wielderId && c.lorebookId !== _persona.personaId; });
+    const others = people().filter(function (c) { return on ? c.lorebookId !== wielderId : (c.lorebookId !== wielderId && c.lorebookId !== _persona.personaId); });
     parts.push(section("Who can move in stopped time", "You always can. Tap others who can too.",
         others.length
             ? [uiRow(others.map(function (c) {
@@ -568,7 +629,47 @@ async function handleIncomingMessage(arg0, arg1) {
         return;
     }
     if (t === "naiphone:clock:tick") return enqueue(function () { return onClockTick(data); });
-    if (t === "naiphone:narrative:passage") return enqueue(onPassage);
+    if (t === "naiphone:narrative:passage") return enqueue(function () { return onPassage(data); });
+    if (t === "naiphone:contacts:changed") {
+        return enqueue(async function () {
+            const state = await loadState();
+            await refreshHostData();
+            const validIds = {};
+            for (let i = 0; i < _contacts.length; i++) {
+                if (_contacts[i] && _contacts[i].lorebookId) validIds[_contacts[i].lorebookId] = true;
+            }
+            const prevMovers = state.movers.join("\n");
+            state.movers = state.movers.filter(function (id) { return !!validIds[id]; });
+            state.waiting = state.waiting.filter(function (w) { return w.contactId === "location-chat" || !!validIds[w.contactId]; });
+            if (state.active) {
+                const freshName = nameOf(state.active.wielderId);
+                if (freshName) state.active.wielderName = freshName;
+                if (state.movers.join("\n") !== prevMovers) await requestHold(state);
+            }
+            await afterChange();
+        });
+    }
+    if (t === "naiphone:thread:messagesRemoved") {
+        if (data.reason === "wipe" && data.contactId) {
+            return enqueue(async function () {
+                const state = await loadState();
+                const cid = String(data.contactId || "");
+                const pid = String(data.personaId || "");
+                const before = state.waiting.length;
+                state.waiting = state.waiting.filter(function (w) { return !(w.contactId === cid && (!pid || w.personaId === pid)); });
+                if (state.waiting.length !== before) await afterChange();
+            });
+        }
+        return;
+    }
+    if (t === "naiphone:persona:changed") {
+        return enqueue(async function () {
+            _persona = { personaId: String(data.personaId || "__PROTAGONIST__"), displayName: String(data.displayName || "Player") };
+            await loadState();
+            await pushContext();
+            await renderApp();
+        });
+    }
 
     if (data.appId !== APP_ID) return;
     if (t === "app:open") {
@@ -587,6 +688,7 @@ async function handleIncomingMessage(arg0, arg1) {
         handleIncomingMessage(a, b).catch(function (e) { logError("message failed", e); });
     });
     try { api.v1.hooks.register("onScriptsLoaded", async function () { await discoverHost(); }); } catch (e) {}
+    try { api.v1.hooks.register("onHistoryNavigated", function () { enqueue(syncFromHistory); }); } catch (e) {}
     discoverHost().catch(function (e) { logError("start failed", e); });
     api.v1.timers.setTimeout(function () { if (!_hostConnected) discoverHost().catch(function () {}); }, 1500);
 })();

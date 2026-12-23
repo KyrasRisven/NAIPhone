@@ -90,7 +90,7 @@ function parseActionFit(answer: string, hasGood: boolean, hasBad: boolean): Acti
 }
 // 9.1.12: what the prompts of a Do action know: who acts, the other characters of the chat, and the scene.
 // goodAt and badAt are the lists of the one who acts.
-type DoContext = { people: string; scene: string; recent: string; goodAt: string; badAt: string };
+type DoContext = { people: string; scene: string; recent: string; extContext: string; goodAt: string; badAt: string };
 async function doContext(state: ChatStorage, threadId: string, contactId: string, personaId: string, personaName: string, action: string): Promise<DoContext> {
     const nameOf = (id: string) => id === personaId ? personaName : state.contacts.find(c => c.lorebookId === id)?.displayName || "Someone";
     const contact = state.contacts.find(c => c.lorebookId === contactId);
@@ -135,10 +135,13 @@ async function doContext(state: ChatStorage, threadId: string, contactId: string
     const scene = [place && `Place: ${place}`, card.present.trim() && `Present: ${card.present.trim()}`, card.also.trim() && `Also true: ${card.also.trim()}`, together].filter(Boolean);
     const mine: Record<string, string> = (await getCharacterSheet(personaId))?.fields || {};
     const recent = (state.threads[threadId] || []).slice(-6).map(m => sceneLineForSummary(m, nameOf)).filter(Boolean);
+    let extBlocks: string[] = [];
+    try { extBlocks = await getActiveExternalChatContextBlocks(contactId, threadId, "system", [personaId, ...others], personaId); } catch { extBlocks = []; }
     return {
         people: people.join("\n\n"),
         scene: scene.length ? `[ SCENE ]\n${scene.join("\n")}` : "",
         recent: recent.length ? `[ WHAT JUST HAPPENED ]\n${recent.join("\n")}` : "",
+        extContext: extBlocks.join("\n\n"),
         goodAt: String(mine.goodAt || "").trim().slice(0, 500),
         badAt: String(mine.badAt || "").trim().slice(0, 500)
     };
@@ -152,7 +155,7 @@ async function rateActionDifficulty(ctx: DoContext | null, personaName: string, 
         const good = ctx?.goodAt || "", bad = ctx?.badAt || "", lists = !!(good || bad);
         const prompt = [
             `Rate how hard an action is for ${personaName} in this roleplay scene.`,
-            ctx?.people || "", ctx?.scene || "", ctx?.recent || "",
+            ctx?.people || "", ctx?.scene || "", ctx?.extContext || "", ctx?.recent || "",
             lists ? `[ SKILLS OF ${personaName} ]\n${[good && `Good at: ${good}`, bad && `Bad at: ${bad}`].filter(Boolean).join("\n")}` : "",
             `[ ACTION ]\n${personaName}: ${action.trim().slice(0, 600)}`,
             `[ TASK ]\nPick the ONE difficulty that fits, for ${personaName}'s own abilities, the other characters, and what stands in the way here:\n`

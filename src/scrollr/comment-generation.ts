@@ -157,7 +157,8 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
         const _availAll  = chatState.contacts.filter(c =>
             !c.isGroup && c.lorebookId !== PROTAGONIST_ID &&
             c.lorebookId !== chatState.currentPersonaId &&
-            c.lorebookId !== post.authorId && c.inContacts !== false
+            c.lorebookId !== post.authorId && c.inContacts !== false &&
+            canActInTimeHold(c.lorebookId)
         );
         // 8.36.0: not the person who wrote the last comment, unless nobody else is left.
         const _lastCommenterId = post.comments.length ? post.comments[post.comments.length - 1].authorId : "";
@@ -215,12 +216,20 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
 
         // ── Forced author (used by inline user comments trigger) ─────────────
         if (_forcedAuthorContact) {
+            if (!canActInTimeHold(_forcedAuthorContact.lorebookId)) {
+                api.v1.ui.toast(`${(await resolveDisplayName(_forcedAuthorContact.lorebookId)) || "They"} is frozen in time.`, { type: "info" });
+                return;
+            }
             authorName    = await resolveDisplayName(_forcedAuthorContact.lorebookId);
             finalAuthorId = _forcedAuthorContact.lorebookId;
             isRandomFan   = false;
             isAuthorReply = _forcedAuthorContact.lorebookId === post.authorId;
         }
         else if (forcedAuthorId === COMMENT_FORCE_RANDOM && isPublic) {
+            if (_timeHold) {
+                api.v1.ui.toast("Time is stopped. Nobody else can comment right now.", { type: "info" });
+                return;
+            }
             authorName = "%random";
             finalAuthorId = "public_user_" + api.v1.uuid();
             isRandomFan = true;
@@ -234,7 +243,7 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             isAuthorReply = false;
         } else {
         // ── 1. Primary route: scrollrUsersActivity% chance of random fan (public posts only) ──
-        const useRandom = isPublic && api.v1.random.int(1, 100) <= _usersActPct;
+        const useRandom = !_timeHold && isPublic && api.v1.random.int(1, 100) <= _usersActPct;
         if (useRandom) {
             authorName    = "%random";
             finalAuthorId = "public_user_" + api.v1.uuid();
@@ -244,16 +253,16 @@ async function generateScrollrComment(postId: string, forcedAuthorId?: string | 
             const _selfChanceRaw = Math.min(AUTHOR_REPLY_MAX_CHANCE, AUTHOR_REPLY_BASE_CHANCE + post.comments.length * AUTHOR_REPLY_INCREMENT_PER_COMMENT);
             const _selfChance = Math.max(0, Math.min(100, Math.round(_selfChanceRaw * Math.max(0, (100 - _usersActPct)) / 100)));
             const _authorContact = chatState.contacts.find(c => c.lorebookId === post.authorId && !c.isGroup);
-            if (_authorContact && post.authorId !== chatState.currentPersonaId && _lastCommenterId !== post.authorId && api.v1.random.int(1, 100) <= _selfChance) {
+            if (_authorContact && post.authorId !== chatState.currentPersonaId && _lastCommenterId !== post.authorId && canActInTimeHold(post.authorId) && api.v1.random.int(1, 100) <= _selfChance) {
                 authorName    = await resolveDisplayName(post.authorId);
                 finalAuthorId = post.authorId;
                 isAuthorReply = true;
             } else {
                 const picked = available.length > 0
                     ? available[api.v1.random.int(0, available.length - 1)]
-                    : chatState.contacts.find(c => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.lorebookId !== post.authorId && !c.isGroup && c.inContacts !== false);
+                    : chatState.contacts.find(c => c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== chatState.currentPersonaId && c.lorebookId !== post.authorId && !c.isGroup && c.inContacts !== false && canActInTimeHold(c.lorebookId));
                 if (!picked) {
-                    api.v1.ui.toast("No contacts available to comment.", { type: "warning" });
+                    api.v1.ui.toast(_timeHold ? "Everyone is frozen in time." : "No contacts available to comment.", { type: "warning" });
                     return;
                 }
                 authorName    = await resolveDisplayName(picked.lorebookId);

@@ -28,6 +28,13 @@ function timeHoldBlocksSkip(): boolean {
 
 async function announceTimeHold(appId: string, reason: "app" | "player" | "app_left"): Promise<void> {
     await _broadcastHookMessage({ type: "naiphone:time:holdChanged", held: !!_timeHold, appId, hold: timeHoldInfo(), reason, updatedAt: Date.now() });
+    // 9.1.12: emit a Hook B sync tick so clock_bus subscribers see clock.held and timeHold automatically.
+    try {
+        const st = await getChatState();
+        const prefs = await getPrefs();
+        const ts = computeWorldTimestampMinutes(st.virtualClock, prefs);
+        await emitClockTick(ts, ts, "sync", st.virtualClock, prefs);
+    } catch { }
     // The clock in the status bar shows the hold. The app draws its own screen itself.
     if (currentWindowId === "chat-sim-main-window" && !_currentScreen.startsWith("ext:") && !anyGenerationInProgress()) await rerenderCurrentPhoneScreen();
 }
@@ -55,7 +62,7 @@ async function releaseTimeHold(appId: string, reason: "app" | "player" | "app_le
 
 // What generateChatReply does while time is held:
 //   "go" = as normal, "quiet" = save the player's message with no reply, "stop" = nothing.
-async function timeHoldGate(contactId: string, userMessage: string | null, quietCall: boolean): Promise<"go" | "quiet" | "stop"> {
+async function timeHoldGate(contactId: string, userMessage: string | null, quietCall: boolean, kind: "text" | "do" | "narrate" = "text"): Promise<"go" | "quiet" | "stop"> {
     if (!_timeHold) return "go";
     const state = await getChatState();
     const contact = state.contacts.find(c => c.lorebookId === contactId);
@@ -64,13 +71,32 @@ async function timeHoldGate(contactId: string, userMessage: string | null, quiet
     // A speaker that somebody chose must be able to move. Else one member of the group is enough.
     const speakers = !contact.isGroup ? [contactId]
         : _forcedGenSenderId ? [_forcedGenSenderId] : (contact.memberIds || []).filter(id => id !== me);
-    if (!speakers.length || speakers.some(canActInTimeHold)) return "go";
+    const frozenSpeakers = speakers.filter(id => !canActInTimeHold(id));
+    if (!speakers.length || speakers.some(canActInTimeHold)) {
+        if (userMessage !== null && frozenSpeakers.length > 0 && !(userMessageRequestsPersonaRegen(userMessage) || userMessageRequestsPersonaReply(userMessage))) {
+            await _broadcastHookMessage({
+                type: "naiphone:time:messageHeld",
+                contactId,
+                threadId: getThreadId(me, contactId, !!contact.isGroup),
+                displayName: contact.displayName,
+                isGroup: !!contact.isGroup,
+                personaId: me,
+                presentIds: frozenSpeakers,
+                kind,
+                partial: true,
+                emitsPassage: true,
+                updatedAt: Date.now()
+            });
+        }
+        return "go";
+    }
     // "me:" and "re:" write the player's own line, so no frozen character speaks.
     if (userMessage && (userMessageRequestsPersonaRegen(userMessage) || userMessageRequestsPersonaReply(userMessage))) return "go";
     if (userMessage === null) {
         if (!quietCall) api.v1.ui.toast(`${contact.isGroup ? "Everyone here" : contact.displayName} is frozen in time.`, { type: "info" });
         return "stop";
     }
+    const emitsPassage = kind !== "text" && roleplayOn(contact);
     await _broadcastHookMessage({
         type: "naiphone:time:messageHeld",
         contactId,
@@ -78,6 +104,10 @@ async function timeHoldGate(contactId: string, userMessage: string | null, quiet
         displayName: contact.displayName,
         isGroup: !!contact.isGroup,
         personaId: me,
+        presentIds: frozenSpeakers,
+        kind,
+        partial: false,
+        emitsPassage,
         updatedAt: Date.now()
     });
     return "quiet";
