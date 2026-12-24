@@ -253,10 +253,20 @@ function createHarness(opts = {}) {
     } else if (m === "getContacts") {
       reply(true, { contacts: host.contacts });
     } else if (m === "isAdult") {
-      assert.ok(typeof p.contactId === "string" && p.contactId.trim(), "isAdult RPC requires contactId");
-      const id = String(p.contactId || "");
-      if (host.adultNoAnswer.has(id)) reply(true, {});
-      else reply(true, { isAdult: host.adultMap[id] === true });
+      if (Array.isArray(p.contactIds)) {
+        const results = {};
+        for (const raw of p.contactIds) {
+          const id = String(raw || "");
+          if (!id || host.adultNoAnswer.has(id)) continue;
+          if (id in host.adultMap) results[id] = host.adultMap[id] === true;
+        }
+        reply(true, { results });
+      } else {
+        assert.ok(typeof p.contactId === "string" && p.contactId.trim(), "isAdult RPC requires contactId");
+        const id = String(p.contactId || "");
+        if (host.adultNoAnswer.has(id)) reply(true, {});
+        else reply(true, { isAdult: host.adultMap[id] === true });
+      }
     } else if (m === "getLorebookEntries") {
       reply(true, { entries: host.loreEntries });
     } else if (m === "budgetGenerate") {
@@ -3331,37 +3341,171 @@ await test("Time stop skips AI and offline consent checks for frozen characters"
   await h.open();
   await h.act("nav:tab", { tab: "profiles" });
   await h.act("prof:select", { charId: "char_mira" });
-  await h.act("prof:att", { val: "reluctant" });
+  await h.act("prof:attitude", { val: "reluctant" });
   await h.act("nav:tab", { tab: "home" });
-  await h.act("wearer:select", { id: "char_mira" });
+  await h.act("home:quick_wearer", { wearerId: "char_mira" });
 
   // 1) Frozen character -> AI consent AND offline reluctant refusal are skipped
-  await h.hook("naiphone:time:holdChanged", { held: true, hold: { movableIds: [ME] } });
+  await h.hook("naiphone:time:holdChanged", { held: true, hold: { movableIds: [P] } });
   const beforeAi = h.eval("lastAiConsentCheckCount");
-  await h.act("gear:add_quick", { arch: "gag" });
+  const gagRes = await h.eval(`equipNewRestraint("char_mira", { archetype: "gag", name: "Frozen Gag" }, false)`);
+  assert.equal(gagRes.ok, true, "Gag must equip on frozen reluctant character");
   assert.equal(h.eval("lastAiConsentCheckCount"), beforeAi, "AI consent call must be skipped while frozen");
-  const gag = h.eval(`Object.values(ensurePersona("${ME}").restraints).find(r => r.archetype === "gag")`);
-  assert.ok(gag && gag.equipped, "Gag must equip on frozen reluctant character");
 
   // Tightening to strict also skips offline reluctant refusal while frozen
-  await h.act("act:tighten", { id: gag.restraintId });
-  await h.act("act:tighten", { id: gag.restraintId });
-  const tightGag = h.eval(`ensurePersona("${ME}").restraints["${gag.restraintId}"]`);
+  const gagId = gagRes.restraint.restraintId;
+  await h.act("act:tighten", { id: gagId });
+  await h.act("act:tighten", { id: gagId });
+  const tightGag = rec(h, gagId);
   assert.equal(tightGag.tightness, "strict", "Strict tightening must succeed while frozen");
 
   // 2) Movable character during time stop -> consent check runs and refuses
-  await h.hook("naiphone:time:holdChanged", { held: true, hold: { movableIds: [ME, "char_mira"] } });
-  await h.act("gear:add_quick", { arch: "blindfold" });
+  await h.hook("naiphone:time:holdChanged", { held: true, hold: { movableIds: [P, "char_mira"] } });
+  const bfMov = await h.eval(`equipNewRestraint("char_mira", { archetype: "blindfold", name: "Movable Blindfold" }, false)`);
+  assert.equal(bfMov.ok, false, "Refused blindfold must not equip on movable character");
   assert.equal(h.eval("lastAiConsentCheckCount"), beforeAi + 1, "AI consent call must run for movable character");
-  const blindfold = h.eval(`Object.values(ensurePersona("${ME}").restraints).find(r => r.archetype === "blindfold")`);
-  assert.ok(!blindfold, "Refused blindfold must not equip on movable character");
 
   // 3) After time resumes -> consent check runs and refuses again
   await h.hook("naiphone:time:holdChanged", { held: false, hold: null });
-  await h.act("gear:add_quick", { arch: "blindfold" });
+  const bfAfter = await h.eval(`equipNewRestraint("char_mira", { archetype: "blindfold", name: "Thawed Blindfold" }, false)`);
+  assert.equal(bfAfter.ok, false, "Refused blindfold must not equip after time resumes");
   assert.equal(h.eval("lastAiConsentCheckCount"), beforeAi + 2, "AI consent call must run after time resumes");
-  const blindfoldAfter = h.eval(`Object.values(ensurePersona("${ME}").restraints).find(r => r.archetype === "blindfold")`);
-  assert.ok(!blindfoldAfter, "Refused blindfold must not equip after time resumes");
+});
+
+await test("Persistence & contact safety: loadState guard, includeHidden, failed RPCs keep equipped gear", async () => {
+  // 1) Dressr coverage arriving before onHostConnected does not wipe stored state
+  const hPre = createHarness({
+    initialState: {
+      schemaVersion: 1,
+      clockMode: "phone",
+      lastClockTs: 1000,
+      settings: { integrations: { pulse: true, dressr: true, mapr: true, vibes: true, teasr: true } },
+      profiles: {},
+      personas: {
+        [P]: {
+          profile: { overrides: {} },
+          mutedThreads: [],
+          pendingPulseEvents: [],
+          restraints: {
+            r_pre: {
+              restraintId: "r_pre", name: "Leather Collar", archetype: "collar", zone: "neck",
+              wearerId: "char_mira", material: "leather", equipped: true, tightness: "snug",
+              concealment: "exposed", effectiveConcealed: false, lockMode: "none", keyholderId: null,
+              knowsKeyholder: true, keyLocation: "", lockedSinceTs: null, pausedLockedElapsedMin: null,
+              unlockAtTs: null, timerDurationMin: null, pausedRemainingMin: null,
+              connectionMode: "wifi", outOfRange: false, hookAEnabled: true,
+              inOutfitApp: false, outfitItemId: null, replacedItems: [], outfitFallback: true,
+              v5Tags: "", note: "", equippedAtTs: 1000, lastControlledAt: 1000, updatedAt: 1000
+            }
+          },
+          connections: [],
+          sets: {},
+          wearerState: {}
+        }
+      },
+      undoSeq: 0,
+      appliedStory: [],
+      appliedChat: []
+    }
+  });
+  hPre.host.outfitReply = () => ({ ok: true, items: [{ itemId: "it_col", worn: true }] });
+  await hPre.hook("naiphone:provider:register", { providerId: "dressr", capability: "outfit_provider", supportsAccessorySlots: true });
+  assert.equal(rec(hPre, "r_pre").equipped, true, "Stored restraint must remain equipped");
+  assert.equal(rec(hPre, "r_pre").inOutfitApp, true, "Fallback restraint should resync when Dressr registers");
+  assert.equal(rec(hPre, "r_pre").outfitItemId, "it_col");
+
+  // 2) getContacts requests includeHidden: true and keeps hidden contacts' gear
+  const h = createHarness({
+    contacts: [
+      { lorebookId: "char_mira", displayName: "Mira", isGroup: false, inContacts: true, isAdult: true },
+      { lorebookId: "char_hidden", displayName: "Hidden NPC", isGroup: false, inContacts: false, isAdult: true },
+      { lorebookId: "char_unknown_age", displayName: "NoAge", isGroup: false, inContacts: true, isAdult: true }
+    ]
+  });
+  await h.connect();
+  const gcCalls = rpcs(h, "getContacts");
+  assert.ok(gcCalls.length > 0 && gcCalls[0].params.includeHidden === true, "getContacts must pass includeHidden: true");
+  const hidId = await equip(h, "char_hidden", { archetype: "wrist_cuffs", name: "Hidden Cuffs" });
+  const unkId = await equip(h, "char_unknown_age", { archetype: "ankle_cuffs", name: "Unk Cuffs" });
+  // Simulate contacts changed while isAdult returns nothing for char_unknown_age (unknown, NOT false)
+  h.host.contacts = [
+    { lorebookId: "char_mira", displayName: "Mira", isGroup: false, inContacts: true, isAdult: true },
+    { lorebookId: "char_hidden", displayName: "Hidden NPC", isGroup: false, inContacts: false, isAdult: true },
+    { lorebookId: "char_unknown_age", displayName: "NoAge", isGroup: false, inContacts: true }
+  ];
+  h.eval(`delete adultMap["char_unknown_age"]`);
+  await h.hook("naiphone:contacts:changed", {});
+  assert.ok(rec(h, hidId) && rec(h, hidId).equipped, "Hidden contact gear must not be deleted");
+  assert.ok(rec(h, unkId) && rec(h, unkId).equipped, "Contact with unknown age must not lose gear");
+
+  // Deleting the contact from contacts list DOES clean up their gear
+  h.host.contacts = [{ lorebookId: "char_mira", displayName: "Mira", isGroup: false, inContacts: true, isAdult: true }];
+  await h.hook("naiphone:contacts:changed", {});
+  assert.equal(rec(h, hidId), undefined, "Deleted contact gear should be cleaned up");
+});
+
+await test("Dressr protocol shapes: visibility, snapshotsByChar, object blockedBy, change=removed, slots map, accessorySlot=none", async () => {
+  const h = createHarness();
+  await h.connect();
+
+  // 1) accessorySlot: "none" omits accessorySlot in addOutfitItem
+  await equip(h, "char_mira", { archetype: "wrist_cuffs", name: "Plain Cuffs", accessorySlot: "none" });
+  const addPlain = rpcs(h, "addOutfitItem").find(c => c.params && c.params.itemName === "Plain Cuffs");
+  assert.ok(addPlain && !("accessorySlot" in addPlain.params), "accessorySlot='none' must omit accessorySlot field");
+
+  // 2) blockedBy as single object + slotChanges[].change === "removed" auto-retries ONCE
+  let blocked = true;
+  h.host.outfitReply = (p) => blocked
+    ? { ok: true, items: [{ itemId: "x", worn: false, blockedBy: { itemId: "glv_1", name: "Silk Gloves" } }] }
+    : { ok: true, items: [{ itemId: "it_ank", worn: true }] };
+  const beltId = await equip(h, "char_mira", { archetype: "chastity_belt", name: "Steel Belt", concealment: "auto" });
+  // Initially concealed by default; expose via real Dressr snapshotsByChar + zones[z].visibility
+  h.host.rpcCalls.length = 0;
+  await h.hook("naiphone:outfit:coverageResult", {
+    characterId: "*",
+    supportsAccessorySlots: true,
+    snapshotsByChar: {
+      char_mira: {
+        zones: { groin: { visibility: "exposed" } },
+        flags: { isBlindfolded: false, isGagged: false },
+        slots: {}
+      }
+    }
+  });
+  assert.equal(rec(h, beltId).effectiveConcealed, false, "visibility='exposed' must expose chastity belt");
+  assert.equal(rpcs(h, "addOutfitItem").length, 1, "Exposed belt must sync to Dressr");
+  assert.equal(rec(h, beltId).inOutfitApp, false);
+
+  blocked = false;
+  h.host.rpcCalls.length = 0;
+  await h.hook("naiphone:outfit:coverageUpdated", {
+    characterId: "char_mira",
+    snapshot: { zones: { groin: { visibility: "exposed" } }, slots: {} },
+    diff: { sourceApp: "dressr", isBaseline: false, slotChanges: [{ slot: "accessory", change: "removed", prevItemId: "glv_1" }] }
+  });
+  assert.equal(rpcs(h, "addOutfitItem").length, 1, "Object blockedBy should retry exactly once when change='removed'");
+  assert.equal(rec(h, beltId).inOutfitApp, true);
+  assert.equal(rec(h, beltId).outfitItemId, "it_ank");
+
+  // 3) queryAccessories parses real Dressr slots map
+  const origBroadcast = h.eval("extClient.broadcastHook");
+  const accPromise = h.eval(`queryDressrAccessories("char_mira", undefined, 500)`);
+  const qMsg = h.host.broadcasts.filter(b => b.type === "naiphone:outfit:queryAccessories").pop();
+  assert.ok(qMsg && qMsg.requestId);
+  await h.hook("naiphone:outfit:accessoriesResult", {
+    requestId: qMsg.requestId,
+    characterId: "char_mira",
+    known: true,
+    slots: {
+      wrist: { worn: true, locked: false, items: [{ itemId: "w1", name: "Watch", worn: true, locked: false }] },
+      groin: { worn: true, locked: true, items: [{ itemId: "g1", name: "Lock", worn: true, locked: true, keyholder: { id: P, name: "Alex" } }] }
+    }
+  });
+  const accItems = await accPromise;
+  assert.equal(accItems.length, 2, "Must flatten Dressr slots map");
+  assert.equal(accItems[0].accessorySlot, "wrist");
+  assert.equal(accItems[1].accessorySlot, "groin");
+  void origBroadcast;
 });
 
 if (failed.length > 0) {

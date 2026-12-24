@@ -677,7 +677,9 @@ class NAIPhoneExternalAppClient {
     let fromId = "";
     let data: any = null;
     if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
-      fromId = arg0;
+      fromId = (arg1.routedByHost && typeof arg1.senderScriptId === "string" && arg1.senderScriptId)
+        ? arg1.senderScriptId
+        : arg0;
       data = arg1;
     } else if (arg0 && typeof arg0 === "object") {
       data = arg0.data !== undefined && typeof arg0.data === "object"
@@ -1231,6 +1233,8 @@ function makePersonaState(): TetherPersonaState {
 }
 
 let state: TetherState = defaultState();
+let stateLoaded = false;
+let contactsLoadedOk = false;
 let adultContentEnabled = false;
 let activePersonaId = PROTAGONIST_ID;
 let activePersonaName = "You";
@@ -1328,7 +1332,8 @@ function currentNowTs(): number {
   return realNowMinutes();
 }
 
-async function loadState(): Promise<void> {
+async function loadState(force = false): Promise<void> {
+  if (stateLoaded && !force) return;
   try {
     const raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
     if (typeof raw === "string" && raw.trim()) {
@@ -1353,11 +1358,13 @@ async function loadState(): Promise<void> {
           appliedStory: Array.isArray(parsed.appliedStory) ? parsed.appliedStory : [],
           appliedChat: Array.isArray(parsed.appliedChat) ? parsed.appliedChat : []
         };
+        stateLoaded = true;
         return;
       }
     }
   } catch {}
   state = defaultState();
+  stateLoaded = true;
 }
 
 async function saveState(): Promise<void> {
@@ -1601,34 +1608,62 @@ async function refreshHostContext(hostCtx: any): Promise<boolean> {
 async function refreshContacts(): Promise<void> {
   const prevAdultStatus = personaAdultStatus;
   try {
-    const res = await extClient.rpc("getContacts", { includeAvatars: false }, 8000);
-    const list = Array.isArray(res) ? res : (res && Array.isArray(res.contacts) ? res.contacts : []);
-    contactsCache = list.map((c: any) => ({
-      lorebookId: String(c.lorebookId || c.id || ""),
-      displayName: String(c.displayName || c.name || ""),
-      isGroup: c.isGroup === true,
-      memberIds: Array.isArray(c.memberIds) ? c.memberIds.map((m: any) => String(m)) : undefined,
-      nearbyIds: Array.isArray(c.nearbyIds) ? c.nearbyIds.map((m: any) => String(m)) : undefined,
-      inContacts: c.inContacts !== false,
-      isAdult: typeof c.isAdult === "boolean" ? c.isAdult : undefined,
-      age: typeof c.age === "number" ? c.age : undefined
-    }));
-    // Check adult status for contacts that did not supply isAdult directly
-    for (let i = 0; i < contactsCache.length; i++) {
-      const c = contactsCache[i];
-      if (c.isGroup || !c.lorebookId) continue;
-      if (typeof c.isAdult === "boolean") {
-        adultMap[c.lorebookId] = c.isAdult;
-      } else if (typeof c.age === "number") {
-        adultMap[c.lorebookId] = c.age >= 18;
-      } else {
+    const res = await extClient.rpc("getContacts", { includeHidden: true, includeAvatars: false }, 8000);
+    const list = Array.isArray(res) ? res : (res && Array.isArray(res.contacts) ? res.contacts : null);
+    if (list) {
+      contactsCache = list.map((c: any) => ({
+        lorebookId: String(c.lorebookId || c.id || ""),
+        displayName: String(c.displayName || c.name || ""),
+        isGroup: c.isGroup === true,
+        memberIds: Array.isArray(c.memberIds) ? c.memberIds.map((m: any) => String(m)) : undefined,
+        nearbyIds: Array.isArray(c.nearbyIds) ? c.nearbyIds.map((m: any) => String(m)) : undefined,
+        inContacts: c.inContacts !== false,
+        isAdult: typeof c.isAdult === "boolean" ? c.isAdult : undefined,
+        age: typeof c.age === "number" ? c.age : undefined
+      }));
+      contactsLoadedOk = true;
+      // Check adult status for contacts that did not supply isAdult directly
+      const needCheck: string[] = [];
+      for (let i = 0; i < contactsCache.length; i++) {
+        const c = contactsCache[i];
+        if (c.isGroup || !c.lorebookId) continue;
+        if (typeof c.isAdult === "boolean") {
+          adultMap[c.lorebookId] = c.isAdult;
+        } else if (typeof c.age === "number") {
+          adultMap[c.lorebookId] = c.age >= 18;
+        } else {
+          needCheck.push(c.lorebookId);
+        }
+      }
+      if (needCheck.length > 0) {
+        let batchOk = false;
         try {
-          const check = await extClient.rpc("isAdult", { contactId: c.lorebookId }, 4000);
-          if (check && typeof check.isAdult === "boolean") {
-            adultMap[c.lorebookId] = check.isAdult;
-            c.isAdult = check.isAdult;
+          const batch = await extClient.rpc("isAdult", { contactIds: needCheck.slice(0, 200) }, 4000);
+          if (batch && batch.results && typeof batch.results === "object") {
+            batchOk = true;
+            for (let i = 0; i < needCheck.length; i++) {
+              const cid = needCheck[i];
+              if (typeof batch.results[cid] === "boolean") {
+                adultMap[cid] = batch.results[cid];
+                const hit = contactsCache.find(c => c.lorebookId === cid);
+                if (hit) hit.isAdult = batch.results[cid];
+              }
+            }
           }
         } catch {}
+        if (!batchOk) {
+          for (let i = 0; i < needCheck.length; i++) {
+            const cid = needCheck[i];
+            try {
+              const check = await extClient.rpc("isAdult", { contactId: cid }, 4000);
+              if (check && typeof check.isAdult === "boolean") {
+                adultMap[cid] = check.isAdult;
+                const hit = contactsCache.find(c => c.lorebookId === cid);
+                if (hit) hit.isAdult = check.isAdult;
+              }
+            } catch {}
+          }
+        }
       }
     }
     try {
@@ -1670,13 +1705,14 @@ function isValidKnownAdultEntity(id: string): boolean {
 }
 
 function cleanupInvalidContacts(): boolean {
+  if (!contactsLoadedOk) return false;
   let changed = false;
   const knownIds: Record<string, boolean> = {};
   knownIds[PROTAGONIST_ID] = true;
   knownIds[activePersonaId] = true;
   for (let i = 0; i < contactsCache.length; i++) {
     const c = contactsCache[i];
-    if (!c.isGroup && c.lorebookId && isEntityAdult(c.lorebookId)) {
+    if (!c.isGroup && c.lorebookId && adultMap[c.lorebookId] !== false) {
       knownIds[c.lorebookId] = true;
     }
   }
@@ -3386,6 +3422,7 @@ async function equipNewRestraint(
   dropHeldTier1ForWearer(wearerId);
   if (ws.comfortLastCheckTs === null) ws.comfortLastCheckTs = currentNowTs();
   deriveWearerState(p, wearerId);
+  await saveState();
   if (candidate.hookAEnabled && !candidate.effectiveConcealed) {
     await syncRestraintAddToDressr(candidate);
   }
@@ -3819,6 +3856,7 @@ async function applyQuickSet(
   if (ws.comfortLastCheckTs === null) ws.comfortLastCheckTs = currentNowTs();
   ws.controlEpoch++;
   deriveWearerState(p, wearerId);
+  await saveState();
   for (let i = 0; i < planned.length; i++) {
     const r = planned[i];
     if (r.hookAEnabled && !r.effectiveConcealed) {
@@ -4627,6 +4665,9 @@ function getDressrSlotForRestraint(r: TetherRestraint): { slot: string; accessor
     return { slot: "footwear" };
   }
   const override = String(r.accessorySlot || "").trim();
+  if (override.toLowerCase() === "none") {
+    return { slot: "accessory" };
+  }
   if (override) {
     return { slot: "accessory", accessorySlot: override };
   }
@@ -4662,7 +4703,9 @@ function computeEffectiveConcealed(p: TetherPersonaState, r: TetherRestraint): b
     const zName = mappedZones[i];
     const z = snap.zones[zName];
     if (!z) return fallbackDefault;
-    const stateVal = String(z.state || z.coverage || z || "").toLowerCase();
+    const stateVal = String(
+      (typeof z === "string" ? z : (z.visibility || z.state || z.coverage || ""))
+    ).toLowerCase();
     if (stateVal === "unknown" || !stateVal) return fallbackDefault;
     // Own gear never hides itself (topItemId guard)
     if (z.topItemId && ownIds[String(z.topItemId)]) return false;
@@ -4703,9 +4746,9 @@ async function syncRestraintAddToDressr(r: TetherRestraint): Promise<void> {
   if (r.archetype === "ballet_boots") {
     const snap = coverageSnapshots[r.wearerId];
     const fw = snap && snap.slots && snap.slots.footwear;
-    if (fw && (fw.itemId || fw.name)) {
+    if (fw && (fw.id || fw.itemId || fw.name)) {
       const existing = Array.isArray(r.replacedItems) ? r.replacedItems : [];
-      const fwId = String(fw.itemId || "");
+      const fwId = String(fw.id || fw.itemId || "");
       if (!existing.some(x => (fwId && x.itemId === fwId) || x.name === String(fw.name || ""))) {
         existing.push({
           itemId: fwId,
@@ -4735,7 +4778,9 @@ async function syncRestraintAddToDressr(r: TetherRestraint): Promise<void> {
     if (item && item.worn === false) {
       r.inOutfitApp = false;
       r.outfitItemId = null;
-      const blockers = Array.isArray(item.blockedBy) ? item.blockedBy : [];
+      const blockers = Array.isArray(item.blockedBy)
+        ? item.blockedBy
+        : (item.blockedBy && typeof item.blockedBy === "object" ? [item.blockedBy] : []);
       blockedByByRestraint[r.restraintId] = blockers.map((b: any) => String(b.itemId || b.name || b));
       setNotice(`Dressr couldn't equip ${r.name}: blocked by ${blockers.map((b: any) => b.name || b).join(", ") || "slot limit"}.`, "warn");
       return;
@@ -4776,7 +4821,23 @@ async function queryDressrAccessories(characterId: string, accessorySlots?: stri
     const tPromise = Promise.resolve((api.v1 as any).timers.setTimeout(() => finish([]), timeoutMs));
     pendingAccessoryResolvers[reqId] = (data: any) => {
       tPromise.then(h => { try { (api.v1 as any).timers.clearTimeout(h); } catch {} }).catch(() => {});
-      const items = data && Array.isArray(data.accessories) ? data.accessories : (data && Array.isArray(data.items) ? data.items : []);
+      let items: any[] = [];
+      if (data && Array.isArray(data.accessories)) {
+        items = data.accessories;
+      } else if (data && Array.isArray(data.items)) {
+        items = data.items;
+      } else if (data && data.slots && typeof data.slots === "object") {
+        for (const slotKey of Object.keys(data.slots)) {
+          const slotObj = data.slots[slotKey];
+          if (slotObj && Array.isArray(slotObj.items)) {
+            for (let si = 0; si < slotObj.items.length; si++) {
+              const it = slotObj.items[si];
+              if (!it) continue;
+              items.push(it.accessorySlot ? it : { ...it, accessorySlot: slotKey });
+            }
+          }
+        }
+      }
       finish(items);
     };
   });
@@ -4803,7 +4864,7 @@ async function restoreReplacedItemsInDressr(wearerId: string, toRestore: { itemI
     let slotOccupied = false;
     if (rep.slot === "footwear") {
       const fw = snap && snap.slots && snap.slots.footwear;
-      if (fw && (fw.itemId || fw.name)) slotOccupied = true;
+      if (fw && (fw.id || fw.itemId || fw.name)) slotOccupied = true;
     } else if (rep.accessorySlot && accList.length > 0) {
       slotOccupied = accList.some(a => a && String(a.accessorySlot || "").toLowerCase() === rep.accessorySlot!.toLowerCase());
     }
@@ -4915,7 +4976,14 @@ async function checkDressrAccessoriesAndTeasr(wearerId: string): Promise<void> {
       } else {
         const groin = items.find(a => a && String(a.accessorySlot || "").toLowerCase() === "groin" && a.locked === true && !ownIds[String(a.itemId || "")]);
         externalGroinLockByWearer[wearerId] = groin
-          ? { locked: true, keyholder: groin.keyholderName || groin.keyholder || "", lockReason: groin.lockReason || "", name: groin.name || "Chastity lock" }
+          ? {
+              locked: true,
+              keyholder: typeof groin.keyholder === "string"
+                ? groin.keyholder
+                : ((groin.keyholder && (groin.keyholder.name || groin.keyholder.id)) || groin.keyholderName || ""),
+              lockReason: groin.lockReason || "",
+              name: groin.name || "Chastity lock"
+            }
           : null;
       }
     }
@@ -4947,21 +5015,25 @@ function detectDressrImportHints(charId: string, snap: any, diff: any): void {
     dressrImportHints.push({ id: uid("imp"), wearerId: charId, archetype: arch, label, accessorySlot, itemId });
   };
   if (snap) {
-    if (snap.isBlindfolded === true) addHint("blindfold", "blindfold", "eyes");
-    if (snap.isGagged === true) addHint("gag", "gag", "mouth");
+    if (snap.isBlindfolded === true || (snap.flags && snap.flags.isBlindfolded === true)) addHint("blindfold", "blindfold", "eyes");
+    if (snap.isGagged === true || (snap.flags && snap.flags.isGagged === true)) addHint("gag", "gag", "mouth");
     const traits = Array.isArray(snap.garmentTraits) ? snap.garmentTraits.map((x: any) => String(x).toLowerCase()) : [];
     if (traits.indexOf("collared") >= 0) addHint("collar", "collar", "neck");
   }
   if (diff && Array.isArray(diff.slotChanges)) {
     for (let i = 0; i < diff.slotChanges.length; i++) {
       const sc = diff.slotChanges[i];
-      if (!sc || sc.action === "removed" || !sc.accessorySlot) continue;
-      if (sc.itemId && ownIds[String(sc.itemId)]) continue;
+      if (!sc || !sc.accessorySlot) continue;
+      const act = String(sc.change || sc.action || "");
+      if (act === "removed") continue;
+      const itemId = String(sc.nextItemId || sc.itemId || "");
+      const itemName = String(sc.nextItemName || sc.name || "");
+      if (itemId && ownIds[itemId]) continue;
       const aslot = String(sc.accessorySlot).toLowerCase();
-      if (aslot === "eyes") addHint("blindfold", String(sc.name || "blindfold"), "eyes", sc.itemId);
-      else if (aslot === "mouth") addHint("gag", String(sc.name || "gag"), "mouth", sc.itemId);
-      else if (aslot === "neck") addHint("collar", String(sc.name || "collar"), "neck", sc.itemId);
-      else if (aslot === "groin") addHint("chastity_belt", String(sc.name || "chastity belt"), "groin", sc.itemId);
+      if (aslot === "eyes") addHint("blindfold", itemName || "blindfold", "eyes", itemId || undefined);
+      else if (aslot === "mouth") addHint("gag", itemName || "gag", "mouth", itemId || undefined);
+      else if (aslot === "neck") addHint("collar", itemName || "collar", "neck", itemId || undefined);
+      else if (aslot === "groin") addHint("chastity_belt", itemName || "chastity belt", "groin", itemId || undefined);
     }
   }
 }
@@ -4980,12 +5052,33 @@ function integrationSeen(name: string): boolean | null {
 async function handleDressrMessage(type: string, data: any): Promise<void> {
   if (type === "naiphone:provider:register" || type === "naiphone:provider:ready") {
     if (String(data.providerId || data.appId || "").toLowerCase() === "mapr" || data.capability === "location_provider") maprConnected = true;
-    if (String(data.providerId || data.appId || "").toLowerCase() === "dressr" || data.capability === "outfit") {
+    if (String(data.providerId || data.appId || "").toLowerCase() === "dressr" || data.capability === "outfit_provider" || data.capability === "outfit") {
       dressrConnected = true;
       dressrSupportsAccessorySlots = data.supportsAccessorySlots === true;
+      await loadState();
+      if (state.settings.integrations.dressr) {
+        void queryDressrCoverage();
+        const p = ensurePersona(activePersonaId);
+        let syncedAny = false;
+        for (const rid of Object.keys(p.restraints || {})) {
+          const r = p.restraints[rid];
+          if (!r || !r.equipped || !r.hookAEnabled) continue;
+          if (r.effectiveConcealed) continue;
+          if (r.inOutfitApp && !r.outfitFallback) continue;
+          if (blockedByByRestraint[r.restraintId]) continue;
+          if (dressrRemovedChips.some(c => c.restraintId === r.restraintId)) continue;
+          const prevIn = r.inOutfitApp;
+          const prevId = r.outfitItemId;
+          const prevFb = r.outfitFallback;
+          await syncRestraintAddToDressr(r);
+          if (r.inOutfitApp !== prevIn || r.outfitItemId !== prevId || r.outfitFallback !== prevFb) syncedAny = true;
+        }
+        if (syncedAny) await saveState();
+      }
     }
     return;
   }
+  await loadState();
   if (!state.settings.integrations.dressr) return;
   if (type === "naiphone:outfit:accessoriesResult") {
     const reqId = String(data.requestId || "");
@@ -5004,17 +5097,22 @@ async function handleDressrMessage(type: string, data: any): Promise<void> {
       if (!charId || !snap || typeof snap !== "object") return;
       coverageSnapshots[charId] = snap;
       const p = ensurePersona(activePersonaId);
+      let stateChanged = false;
+      const alreadySynced: Record<string, boolean> = {};
       // Dressr-side removal chip on non-baseline coverageUpdated
       if (type === "naiphone:outfit:coverageUpdated" && diff && !diff.isBaseline && Array.isArray(diff.slotChanges)) {
         const worn = getEquippedRestraints(p, charId);
         for (let i = 0; i < diff.slotChanges.length; i++) {
           const sc = diff.slotChanges[i];
-          if (!sc || (sc.action !== "removed" && sc.action !== "replaced") || !sc.prevItemId) continue;
+          if (!sc || !sc.prevItemId) continue;
+          const ch = String(sc.change || sc.action || "");
+          if (ch !== "removed" && ch !== "replaced") continue;
           const prevId = String(sc.prevItemId);
           const match = worn.find(r => r.outfitItemId === prevId);
           if (match) {
             match.inOutfitApp = false;
             match.outfitItemId = null;
+            stateChanged = true;
             if (!dressrRemovedChips.some(c => c.restraintId === match.restraintId)) {
               dressrRemovedChips.push({ restraintId: match.restraintId, wearerId: charId, name: match.name });
             }
@@ -5024,7 +5122,9 @@ async function handleDressrMessage(type: string, data: any): Promise<void> {
             const list = blockedByByRestraint[rid];
             if (list && list.indexOf(prevId) >= 0 && p.restraints[rid] && p.restraints[rid].equipped) {
               delete blockedByByRestraint[rid];
+              alreadySynced[rid] = true;
               await syncRestraintAddToDressr(p.restraints[rid]);
+              stateChanged = true;
             }
           }
         }
@@ -5036,15 +5136,36 @@ async function handleDressrMessage(type: string, data: any): Promise<void> {
         await syncRestraintRemoveFromDressr(trans.becameHidden[i], { restoreReplaced: false });
       }
       for (let i = 0; i < trans.becameVisible.length; i++) {
-        if (trans.becameVisible[i].hookAEnabled) await syncRestraintAddToDressr(trans.becameVisible[i]);
+        const r = trans.becameVisible[i];
+        if (r.hookAEnabled) {
+          alreadySynced[r.restraintId] = true;
+          await syncRestraintAddToDressr(r);
+        }
+      }
+      const wornNow = getEquippedRestraints(p, charId);
+      for (let i = 0; i < wornNow.length; i++) {
+        const r = wornNow[i];
+        if (alreadySynced[r.restraintId] || !r.hookAEnabled || r.effectiveConcealed) continue;
+        if (r.inOutfitApp && !r.outfitFallback) continue;
+        if (blockedByByRestraint[r.restraintId]) continue;
+        if (dressrRemovedChips.some(c => c.restraintId === r.restraintId)) continue;
+        const prevIn = r.inOutfitApp;
+        const prevId = r.outfitItemId;
+        const prevFb = r.outfitFallback;
+        await syncRestraintAddToDressr(r);
+        if (r.inOutfitApp !== prevIn || r.outfitItemId !== prevId || r.outfitFallback !== prevFb) stateChanged = true;
       }
       if (trans.becameHidden.length > 0 || trans.becameVisible.length > 0) {
         await syncPulseModifierForWearer(p, charId);
-        await saveState();
+        stateChanged = true;
       }
+      if (stateChanged) await saveState();
     };
-    if (data.snapshots && typeof data.snapshots === "object") {
-      for (const cid of Object.keys(data.snapshots)) await applySnap(cid, data.snapshots[cid]);
+    const multi = (data.snapshotsByChar && typeof data.snapshotsByChar === "object")
+      ? data.snapshotsByChar
+      : ((data.snapshots && typeof data.snapshots === "object") ? data.snapshots : null);
+    if (multi) {
+      for (const cid of Object.keys(multi)) await applySnap(cid, multi[cid]);
     } else if (data.characterId && (data.snapshot || data.zones)) {
       await applySnap(String(data.characterId), data.snapshot || data);
     }

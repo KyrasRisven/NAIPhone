@@ -14867,7 +14867,10 @@ async function handleUiEvent(data: any): Promise<void> {
 
 function unwrapMessageEnvelope(arg0: any, arg1?: any): { fromScriptId: string; data: any } | null {
     if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
-        return { fromScriptId: arg0, data: arg1 };
+        const routedFrom = arg1.routedByHost && typeof arg1.senderScriptId === "string" && arg1.senderScriptId
+            ? arg1.senderScriptId
+            : arg0;
+        return { fromScriptId: routedFrom, data: arg1 };
     }
     if (arg0 && typeof arg0 === "object") {
         const payload = (arg0.data && typeof arg0.data === "object")
