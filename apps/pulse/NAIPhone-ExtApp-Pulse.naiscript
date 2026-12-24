@@ -1289,35 +1289,63 @@ function ensureFrozenBank(phy: PulsePhysiology, sceneKey: string): PulseFrozenBa
   return phy.frozenBank;
 }
 
+const FROZEN_TITLE_WORD_RE = /^(?:dr|mr|mrs|ms|miss|lady|lord|sir|prof|professor|capt|captain|officer|nurse|doctor|master|sensei)\.?$/i;
+const FROZEN_DEPART_RE = /\b(?:leav(?:e|es|ing)|left|step(?:s|ped|ping)?\s+away\s+from|pull(?:s|ed|ing)?\s+away\s+from|mov(?:e|es|ed|ing)\s+away\s+from|back(?:s|ed|ing)?\s+away\s+from|walk(?:s|ed|ing)?\s+away\s+from|done\s+with|finish(?:es|ed|ing)?\s+with)\b/i;
+const FROZEN_DEST_RE = /\b(?:back|return(?:s|ed|ing)?|switch(?:es|ed|ing)?(?:\s+back)?|mov(?:e|es|ed|ing)?(?:\s+back)?|go(?:es|ing)?(?:\s+back)?|went(?:\s+back)?|focus(?:es|ed|ing)?(?:\s+back)?|turn(?:s|ed|ing)?(?:\s+back)?|head(?:s|ed|ing)?(?:\s+back)?|over)\s+(?:to|on|onto|toward|towards)\b/i;
+const FROZEN_STILLNESS_RE = /\b(?:remains?\s+(?:frozen|motionless|still|unblinking|unresponsive)|stays?\s+(?:frozen|motionless|still|unblinking|unresponsive)|still\s+(?:frozen|motionless|unblinking|unresponsive)|frozen\s+(?:in\s+place|nearby|there|solid))\b/i;
+
 function getCandidateNameTerms(candidateIds: string[]): Record<string, string[]> {
-  const rawTermsById: Record<string, string[]> = {};
-  const termCounts: Record<string, number> = {};
+  const displayTermsById: Record<string, string[]> = {};
+  const displayCounts: Record<string, number> = {};
+  const keyTermsById: Record<string, string[]> = {};
+  const keyCounts: Record<string, number> = {};
+  const norm = (raw: string) => String(raw || "").replace(/^\/|\/$/g, "").trim().toLowerCase();
+
   for (const cid of candidateIds) {
     if (!cid) continue;
-    const seen = new Set<string>();
-    const add = (raw: string) => {
-      const t = String(raw || "").replace(/^\/|\/$/g, "").trim().toLowerCase();
-      if (t.length >= 2 && !seen.has(t)) {
-        seen.add(t);
-        termCounts[t] = (termCounts[t] || 0) + 1;
+    const dSeen = new Set<string>();
+    const addDisplay = (raw: string) => {
+      const t = norm(raw);
+      if (t.length >= 2 && !dSeen.has(t)) {
+        dSeen.add(t);
+        displayCounts[t] = (displayCounts[t] || 0) + 1;
       }
     };
     const c = _contacts.find(x => x && x.lorebookId === cid);
     if (c && c.displayName) {
       const full = String(c.displayName).trim().toLowerCase();
-      add(full);
-      const first = full.split(/\s+/)[0] || "";
-      add(first);
+      addDisplay(full);
+      const words = full.split(/\s+/).filter(Boolean);
+      const primary = words.find(w => w.length >= 2 && !FROZEN_TITLE_WORD_RE.test(w)) || words[0] || "";
+      addDisplay(primary);
+      for (const w of words) {
+        if (w.length >= 3 && !FROZEN_TITLE_WORD_RE.test(w)) addDisplay(w);
+      }
     }
+    displayTermsById[cid] = Array.from(dSeen);
+
+    const kSeen = new Set<string>();
+    const addKey = (raw: string) => {
+      const t = norm(raw);
+      if (t.length >= 2 && !FROZEN_TITLE_WORD_RE.test(t) && !dSeen.has(t) && !kSeen.has(t)) {
+        kSeen.add(t);
+        keyCounts[t] = (keyCounts[t] || 0) + 1;
+      }
+    };
     const lore = _loreEntries.find(e => e && e.id === cid);
     if (lore && Array.isArray(lore.keys)) {
-      for (const k of lore.keys) add(String(k || ""));
+      for (const k of lore.keys) addKey(String(k || ""));
     }
-    rawTermsById[cid] = Array.from(seen);
+    keyTermsById[cid] = Array.from(kSeen);
   }
+
+  // Display-name terms only collide with other candidates' display names (never another entry's lore keys).
   const uniqueById: Record<string, string[]> = {};
-  for (const cid of Object.keys(rawTermsById)) {
-    uniqueById[cid] = rawTermsById[cid].filter(t => termCounts[t] === 1);
+  for (const cid of candidateIds) {
+    if (!cid) continue;
+    const uniqueDisplay = (displayTermsById[cid] || []).filter(t => displayCounts[t] === 1);
+    const uniqueKeys = (keyTermsById[cid] || []).filter(t => !displayCounts[t] && keyCounts[t] === 1);
+    uniqueById[cid] = uniqueDisplay.concat(uniqueKeys);
   }
   return uniqueById;
 }
@@ -1336,36 +1364,74 @@ function extractFrozenPassageTextForEntity(text: string, targetId: string, candi
     }
     return out;
   };
+  const isPassiveDepartOrStill = (clause: string): boolean => {
+    const low = String(clause || "").toLowerCase();
+    if (T1_TOUCH_RE.test(low) || T1_EXPLICIT_RE.test(low) || T1_CLIMAX_RE.test(low)) return false;
+    return FROZEN_DEPART_RE.test(low) || FROZEN_STILLNESS_RE.test(low);
+  };
   const lines = String(text || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const preparedLines: string[] = [];
+  const preparedLines: { text: string; isCommand: boolean }[] = [];
   const namedSet = new Set<string>();
-  for (const line of lines) {
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li];
     const m = line.match(/^([^:]{1,40}):\s*([\s\S]*)$/);
+    const isCommand = !!(li === 0 && m && lines.length > 1);
     const inspect = m && findMatchingIds(m[2]).length > 0 ? m[2] : line;
-    preparedLines.push(inspect);
+    preparedLines.push({ text: inspect, isCommand });
     for (const id of findMatchingIds(inspect)) namedSet.add(id);
   }
+  // Detect the player's explicit destination target from a leading command line (e.g. "I leave Nyx and go back to Mira").
+  let commandTargetId = "";
+  if (preparedLines.length > 0 && preparedLines[0].isCommand) {
+    const cmdText = preparedLines[0].text;
+    const cmdMatches = findMatchingIds(cmdText);
+    if (cmdMatches.length === 1) {
+      commandTargetId = cmdMatches[0];
+    } else if (cmdMatches.length > 1) {
+      const cmdParts = cmdText.split(/\s*(?:;|,|\b(?:while|whereas|meanwhile|and\s+then|then|before|after|and)\b)\s*/i).map(c => c.trim()).filter(Boolean);
+      let destCandidate = "";
+      for (const cp of cmdParts) {
+        const cm = findMatchingIds(cp);
+        if (cm.length === 1 && FROZEN_DEST_RE.test(cp) && !FROZEN_DEPART_RE.test(cp)) {
+          destCandidate = cm[0];
+        }
+      }
+      if (!destCandidate) {
+        const nonDepart = cmdMatches.filter(id => {
+          const hitParts = cmdParts.filter(cp => findMatchingIds(cp).indexOf(id) !== -1);
+          return hitParts.length > 0 && !hitParts.every(cp => FROZEN_DEPART_RE.test(cp) && !FROZEN_DEST_RE.test(cp));
+        });
+        if (nonDepart.length === 1) destCandidate = nonDepart[0];
+      }
+      commandTargetId = destCandidate;
+    }
+  }
+
   const allNamedIds = Array.from(namedSet);
   const matchedClauses: string[] = [];
-  let lastActiveId = "";
-  for (const inspect of preparedLines) {
+  let lastActiveId = commandTargetId;
+  for (const item of preparedLines) {
+    const inspect = item.text;
     const sentences = (inspect.match(/[^.!?]+[.!?]*/g) || [inspect]).map(s => s.trim()).filter(Boolean);
     for (const sentence of sentences) {
       const sentMatched = findMatchingIds(sentence);
       const clauses = sentMatched.length > 1
-        ? sentence.split(/\s*(?:;|\b(?:while|whereas|meanwhile)\b|\band then\b|\bthen\b)\s*/i).map(c => c.trim()).filter(Boolean)
+        ? sentence.split(/\s*(?:;|,|\b(?:while|whereas|meanwhile|and\s+then|then|before|after|and)\b)\s*/i).map(c => c.trim()).filter(Boolean)
         : [sentence];
       for (const clause of clauses) {
         const matched = findMatchingIds(clause);
+        const passiveDepart = isPassiveDepartOrStill(clause);
         let owners: string[] = [];
         if (matched.length === 1) {
-          owners = [matched[0]];
-          lastActiveId = matched[0];
+          owners = passiveDepart ? [] : [matched[0]];
+          if (!passiveDepart) lastActiveId = matched[0];
         } else if (matched.length > 1) {
-          owners = matched;
-          lastActiveId = "";
+          owners = passiveDepart ? [] : matched;
+          if (!passiveDepart) lastActiveId = "";
         } else if (lastActiveId) {
           owners = [lastActiveId];
+        } else if (commandTargetId) {
+          owners = [commandTargetId];
         } else if (allNamedIds.length === 1) {
           owners = [allNamedIds[0]];
         } else if (allNamedIds.length === 0) {
@@ -1374,6 +1440,7 @@ function extractFrozenPassageTextForEntity(text: string, targetId: string, candi
         if (owners.indexOf(targetId) !== -1) matchedClauses.push(clause);
       }
     }
+    if (item.isCommand && commandTargetId) lastActiveId = commandTargetId;
   }
   return matchedClauses.join(". ");
 }
@@ -2835,7 +2902,7 @@ function handleClockTick(data: any): Promise<void> {
 const T1_TEASE_RE = /\b(teas(?:e|es|ed|ing)|flirt(?:s|ed|ing)?|wink(?:s|ed|ing)?|smirk(?:s|ed|ing)?|blush(?:es|ed|ing)?|bite(?:s|ing)?\s+(?:my|her|his|their)\s+lip|lip\s+bite|suggestive|naughty|playful(?:ly)?|bite(?:s|ing)?|whisper(?:s|ed|ing)?\s+in|lean(?:s|ed|ing)?\s+close|can'?t\s+stop\s+thinking\s+about\s+you|wish\s+you\s+were\s+here|in\s+my\s+bed|dangerously\s+good|so\s+sexy|making\s+my\s+heart\s+race|distract\s+me|keep\s+talking\s+(?:to\s+me\s+)?like\s+that|smell\s+on\s+my\s+pillow|what\s+you'?d\s+do\s+if|obsessed\s+with\s+you|thinking\s+about\s+you\s+tonight|really\s+want\s+you)\b/i;
 const T1_REVEAL_RE = /\b(slipp(?:ed|ing)\s+out\s+of\s+(?:my|your|her|his|their)\s+\w+|unhook(?:s|ed|ing)?\s+(?:my|her|their)?\s*bra|took\s+off\s+(?:my|her|his|their)\s+(?:panties|underwear|bra|shirt|jeans|clothes|boxers)|peel(?:s|ed|ing)?\s+off\s+(?:my|your|her|his|their)|pull(?:s|ed|ing)?\s+(?:my|your|her|his|their)\s+(?:shirt|hoodie|top|dress|sweater)\s+(?:off|over\s+(?:my|your|her|his|their)\s+head)|slid(?:e|es|ing)?\s+(?:this|my|your)\s+strap\s+off|tug(?:s|ged|ging)?\s+(?:my|your)\s+waistband\s+down|unwrap\s+me|completely\s+naked|naked\s+in\s+(?:bed|the\s+dark)|nothing\s+(?:on|under\s+this)|in\s+nothing\s+but\s+(?:my|a)\s+(?:boxers|panties|towel|shirt|underwear)|just\s+a\s+towel|towel\s+slipped|lace\s+set|lingerie|robe\s+(?:fall|fell|falling)\s+open|bare\s+(?:skin|collarbone|chest|thighs|shoulders?)|mirror\s+pic)\b/i;
 const T1_TOUCH_RE = /\b(kiss(?:es|ed|ing)?|caress(?:es|ed|ing)?|strok(?:e|es|ed|ing)|fondl(?:e|es|ed|ing)|cup(?:s|ped|ping)?|grasp(?:s|ed|ing)?|grip(?:s|ped|ping)?|press(?:es|ed|ing)?\s+against|straddl(?:e|es|ed|ing)|unbutton(?:s|ed|ing)?|unzip(?:s|ped|ping)?|hike(?:s|d|ing)?\s+up|pull(?:s|ed|ing)?\s+aside|grinding|grind|rub(?:s|bed|bing)?|suck(?:s|ed|ing)?|lick(?:s|ed|ing)?|nibbl(?:e|es|ed|ing)|trail(?:s|ed|ing)?\s+(?:fingers|lips|kisses)|grope(?:s|d|ing)?|massag(?:e|es|ed|ing)|onto\s+(?:my|your)\s+lap|hands?\s+slid(?:e|es|ing)?\s+down|inside\s+of\s+(?:my|your|her|his|their)\s+thigh|flush\s+against\s+you|nails?\s+(?:(?:trail|slide|drag|rake)(?:s|ed|ing)?\s+)?(?:lightly\s+)?down|brush(?:es|ed|ing)?\s+(?:my|your)\s+thumb\s+across\s+(?:my|your|her|his|their)\s+(?:lower\s+)?lip|tangle(?:s|d|ing)?\s+(?:my|your)\s+fingers\s+in\s+(?:my|your|her|his|their)\s+hair|pin(?:s|ned|ning)?\s+(?:my|your|her|his|their)\s+wrists?|grab(?:s|bed|bing)?\s+(?:my|your)\s+jaw|pull(?:s|ed|ing)?\s+(?:your|her|his|their)\s+hair\s+back)\b/i;
-const T1_EXPLICIT_RE = /\b(thrust(?:s|ed|ing)?|fuck(?:s|ed|ing)?|penetra(?:te|tes|ted|ting)|inside\s+(?:me|her|him|them)|ride(?:s|ing)?|riding|pant(?:s|ed|ing)?|moan(?:s|ed|ing)?|gasp(?:s|ed|ing)?|whimper(?:s|ed|ing)?|arch(?:es|ed|ing)?\s+back|clit|cock|pussy|dick|cunt|wet|(?:painfully|getting|rock|so|too|still|already)\s+hard|hard\s+(?:for\s+you|right\s+now|as\s+a\s+rock|between)|throbbing|slick|dripping|fingering|fingered|deepthroat|oral|blowjob|eat\s+(?:me|her|him|them)\s+out|spread(?:s|ing)?\s+(?:my|her|his|their)\s+legs|aching\s+(?:for\s+you|between\s+my\s+legs)|feel\s+your\s+tongue|taste\s+every\s+inch|crav(?:e|es|ing)\s+you|straight\s+to\s+my\s+core|vibrator|turned\s+on\s+my\s+vibe|vibe\s+(?:on|to\s+low|buzzing))\b/i;
+const T1_EXPLICIT_RE = /\b(thrust(?:s|ed|ing)?|fuck(?:s|ed|ing)?|penetra(?:te|tes|ted|ting)|inside\s+(?:me|her|him|them)|ride(?:s|ing)?|riding|pant(?:s|ed|ing)?|moan(?:s|ed|ing)?|gasp(?:s|ed|ing)?|whimper(?:s|ed|ing)?|arch(?:es|ed|ing)?\s+back|clit|cock|pussy|dick|cunt|wet|(?:painfully|getting|rock|so|too|still|already)\s+hard|hard\s+(?:for\s+you|right\s+now|as\s+a\s+rock|between)|throbbing|slick|dripping|fingering|fingered|finger(?:s|ed|ing)?\s+(?:me|her|him|them)|pleasur(?:e|es|ed|ing)|stimulat(?:e|es|ed|ing)|deepthroat|oral|blowjob|eat(?:s|ing)?\s+(?:me|her|him|them)\s+out|ate\s+(?:me|her|him|them)\s+out|spread(?:s|ing)?\s+(?:my|her|his|their)\s+legs|aching\s+(?:for\s+you|between\s+my\s+legs)|feel\s+your\s+tongue|taste\s+every\s+inch|crav(?:e|es|ing)\s+you|straight\s+to\s+my\s+core|vibrator|turned\s+on\s+my\s+vibe|vibe\s+(?:on|to\s+low|buzzing))\b/i;
 const T1_DENIAL_RE = /\b(edge|edging|not\s+yet|hold\s+back|don'?t\s+stop|almost\s+there|so\s+close|make\s+me\s+wait|make\s+you\s+wait|drag\s+this\s+out|take\s+it\s+slower|deny|denied|stop\s+right\s+there|ruin(?:ed)?\s+(?:orgasm|climax|it\s+for|me)|beg\s+for\s+it|keep\s+still)\b/i;
 const T1_REFUSAL_RE = /\b(no,?\s+stop|please\s+stop(?!\s+right\s+there)|not\s+comfortable|uncomfortable|not\s+into\s+that|cross(?:es|ed|ing)?\s+a\s+line|change\s+the\s+subject|back\s+off|let'?s\s+not\s+go\s+there|don'?t\s+(?:want\s+to\s+)?(?:sext|talk\s+(?:to\s+me\s+)?like\s+that|say\s+that|touch\s+me|send\s+(?:pics?|pictures?))|didn'?t\s+ask\s+for\s+(?:pics?|pictures?)|no\s+thanks,?\s+i'?m\s+good)\b/i;
 const T1_NEGATED_FORWARD_RE = /\b(?:(?:don'?t|do\s+not|doesn'?t|won'?t|not\s+going\s+to)\s+(?:want\s+to\s+)?(?:kiss|touch|tease|flirt|sext|fuck|ride|suck|lick|grope|caress|stroke|grind|play\s+with\s+myself)|stop\s+(?:teasing|flirting|kissing|touching|sexting|talking\s+(?:to\s+me\s+)?like\s+that|sending))\b/i;

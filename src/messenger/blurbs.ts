@@ -142,7 +142,7 @@ async function generateFrozenSceneNarration(
             content: `[ NARRATE FROZEN SCENE ONLY ]\n`
                 + `Time is stopped. ${frozenLabel} ${frozenNames.length > 1 ? "are" : "is"} completely frozen in place and CANNOT move, speak, think, feel, notice, or react.\n`
                 + `Write 2 to 4 sentences of vivid third-person narration continuing directly from what ${currentPersonaName} just did in the transcript above. `
-                + `Describe the concrete physical result of ${currentPersonaName}'s action (posture, touch, clothing displacement, physical state) and explicitly detail ${frozenLabel}'s motionless, unblinking, unresponsive stillness.\n`
+                + `Focus on the character(s) ${currentPersonaName} is interacting with right now (name them explicitly). Describe the concrete physical result of ${currentPersonaName}'s action (posture, touch, clothing displacement, physical state) and detail their motionless, unblinking, unresponsive stillness.\n`
                 + `Never write dialogue, thoughts, or voluntary movement for any frozen character. Output only the narration with no character name prefix and no brackets.`
         });
         const maxTok = Math.max(220, Math.min(420, Number(ctx.chatParams?.max_tokens) || 300));

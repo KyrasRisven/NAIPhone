@@ -5098,6 +5098,69 @@ test("77. Frozen-time UI and banking isolate individual characters in group/stor
   } finally { h.dispose(); }
 });
 
+test("78. Frozen-time switch-back (A -> B -> A) credits destination character even with shared lore keys", async () => {
+  const h = createPulseHarness({
+    loreEntries: [
+      { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "Mira is a mage." },
+      { id: "char_nyx", displayName: "Nyx", keys: ["nyx", "mira"], text: "Nyx is Mira's rival." }
+    ]
+  });
+  try {
+    await h.boot();
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 40,
+      currTimestamp: 1000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: true },
+      timeHold: { appId: "test", label: "Test", movableIds: ["__PROTAGONIST__"], startedAt: 1 }
+    });
+    const sendLoc = (text) => h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      personaId: "__PROTAGONIST__",
+      contactId: "location-chat",
+      threadId: "location-chat",
+      isGroup: true,
+      inPerson: true,
+      memberIds: ["char_mira", "char_nyx", "__PROTAGONIST__"],
+      text,
+      timeHeld: true,
+      movableIds: ["__PROTAGONIST__"]
+    });
+
+    // 1. Pleasure Mira
+    await sendLoc("Player: I touch Mira and slide my fingers between her legs.\nPlayer strokes Mira's clit while she stays frozen.");
+    const mira1 = h.getState().personas.__PROTAGONIST__.physiology.char_mira?.frozenBank;
+    const nyx1 = h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.frozenBank;
+    assert.ok(mira1 && mira1.turns >= 1 && mira1.rawExc > 0, "step 1: Mira banks turn");
+    assert.equal(nyx1 || null, null, "step 1: Nyx remains unbanked");
+
+    // 2. Switch to Nyx
+    await sendLoc("Player: I leave Mira and switch to Nyx to pleasure her.\nPlayer steps away from Mira. Moving to Nyx, Player caresses her chest and strokes her clit while she stays motionless.");
+    const mira2 = h.getState().personas.__PROTAGONIST__.physiology.char_mira?.frozenBank;
+    const nyx2 = h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.frozenBank;
+    assert.equal(mira2.turns, mira1.turns, "step 2: Mira does not gain turns from departure");
+    assert.ok(nyx2 && nyx2.turns >= 1 && nyx2.rawExc > 0, "step 2: Nyx banks turn");
+
+    // 3. Switch back to Mira (with Nyx mentioned only in departure clause and pronouns in narration)
+    await sendLoc("Player: I leave Nyx and go back to Mira and start pleasuring her again\nPlayer steps away from Nyx's motionless form. Moving back to the sofa, Player slides two fingers between her thighs and strokes her clit while she stays completely unblinking.");
+    const mira3 = h.getState().personas.__PROTAGONIST__.physiology.char_mira?.frozenBank;
+    const nyx3 = h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.frozenBank;
+    assert.ok(mira3.turns > mira2.turns, `step 3: Mira turns must increase (got ${mira3.turns} vs ${mira2.turns})`);
+    assert.ok(mira3.rawExc > mira2.rawExc, `step 3: Mira rawExc must increase (got ${mira3.rawExc} vs ${mira2.rawExc})`);
+    assert.equal(nyx3.turns, nyx2.turns, "step 3: Nyx must not gain turns from departure mention");
+    assert.equal(nyx3.rawExc, nyx2.rawExc, "step 3: Nyx must not gain rawExc from departure mention");
+
+    // 4. Short "pleasure her" command with pronoun narration
+    await sendLoc("Player: I go back to Mira and pleasure her\nPlayer touches her gently while she remains frozen.");
+    const mira4 = h.getState().personas.__PROTAGONIST__.physiology.char_mira?.frozenBank;
+    assert.ok(mira4.turns > mira3.turns, "step 4: short pleasure-her switch back credits Mira");
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.frozenBank.turns, nyx2.turns, "step 4: Nyx still unchanged");
+  } finally { h.dispose(); }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================
