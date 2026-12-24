@@ -694,7 +694,11 @@ function fillMissingAccessorySlots(state: DressrState): void {
     }
 }
 
-function getClosetVisibleSlots(state: DressrState, bySlot?: Partial<Record<DressrSlot, DressrItem>>): DressrSlot[] {
+function getClosetVisibleSlots(
+    state: DressrState,
+    bySlot?: Partial<Record<DressrSlot, DressrItem>>,
+    frozenBase?: FrozenOutfitBaseline
+): DressrSlot[] {
     if (isIntimateAllowed(state)) {
         const out: DressrSlot[] = [
             "full_body",
@@ -707,7 +711,7 @@ function getClosetVisibleSlots(state: DressrState, bySlot?: Partial<Record<Dress
             "intimate_top",
             "intimate_bottom"
         ];
-        if (bySlot && bySlot.lingerie) {
+        if ((bySlot && bySlot.lingerie) || (frozenBase && frozenBase.bySlot.lingerie)) {
             out.push("lingerie");
         }
         out.push("room_prop");
@@ -1772,6 +1776,7 @@ async function registerWithHost(): Promise<void> {
                 "naiphone:gallery:purged",
                 "naiphone:location:invalidated",
                 "naiphone:outfit:*",
+                "naiphone:time:holdChanged",
                 "naiphone:time:thawCollect",
                 "dressr:outfit:*"
             ],
@@ -1875,6 +1880,7 @@ async function refreshHostData(): Promise<void> {
             syncAdultFlagFromPayload(hostInfo);
             if (hostInfo.hostVersion) _hostVersion = String(hostInfo.hostVersion);
             if (hostInfo.extHooksVersion) _hostHooksVersion = String(hostInfo.extHooksVersion);
+            await syncTimeHoldFromPayload(hostInfo);
         }
     } catch { }
 
@@ -4732,25 +4738,66 @@ const COLD_DEGREES = 8;
 
 let _ambientClock: { night: boolean; wet: boolean; cold: boolean } | null = null;
 let _ambientQueue: Promise<void> = Promise.resolve();
+interface FrozenBaselineSlotItem {
+    itemId: string;
+    name: string;
+    slot: DressrSlot;
+    accessorySlot?: string;
+}
+
+interface FrozenOutfitBaseline {
+    itemIds: string[];
+    namesById: Record<string, string>;
+    bySlot: Partial<Record<DressrSlot, FrozenBaselineSlotItem>>;
+    accessories: FrozenBaselineSlotItem[];
+    flags: Record<string, boolean>;
+}
+
 let _timeHeld = false;
 let _movableIds: string[] = [];
-let _frozenOutfitBaselines: Record<string, { itemIds: string[]; namesById: Record<string, string>; flags: Record<string, boolean> }> = {};
+let _frozenOutfitBaselines: Record<string, FrozenOutfitBaseline> = {};
 
-function captureFrozenOutfitBaselines(state: DressrState, movableIds: string[]): void {
-    const next: Record<string, { itemIds: string[]; namesById: Record<string, string>; flags: Record<string, boolean> }> = {};
+function isCharacterFrozenInTimeHold(cid: string): boolean {
+    if (!_timeHeld || !cid) return false;
+    if (cid === PLAYER_ID || cid === _persona.id || cid === _currentPersonaId) return false;
+    return _movableIds.indexOf(cid) === -1;
+}
+
+function captureFrozenOutfitBaselines(state: DressrState, movableIds: string[], preserveExisting: boolean = false): void {
+    const next: Record<string, FrozenOutfitBaseline> = {};
     for (const cid of Object.keys(state.wardrobes || {})) {
+        if (cid === PLAYER_ID || cid === _persona.id || cid === _currentPersonaId) continue;
         if (movableIds.indexOf(cid) !== -1) continue;
+        if (preserveExisting && _frozenOutfitBaselines[cid]) {
+            next[cid] = _frozenOutfitBaselines[cid];
+            continue;
+        }
         const eq = getEquippedItemsForCharacter(state, cid);
         const cov = computeCoverageForCharacter(state, cid);
+        const allowInt = isIntimateAllowed(state, cid);
         const namesById: Record<string, string> = {};
         const itemIds: string[] = [];
+        const bySlot: Partial<Record<DressrSlot, FrozenBaselineSlotItem>> = {};
+        const accessories: FrozenBaselineSlotItem[] = [];
         for (const it of eq.wearable) {
+            if (it.lockedDefault) continue;
+            if (!allowInt && isIntimateItem(it)) continue;
             itemIds.push(it.id);
             namesById[it.id] = it.name;
+            const entry: FrozenBaselineSlotItem = {
+                itemId: it.id,
+                name: it.name,
+                slot: it.slot,
+                ...(it.accessorySlot ? { accessorySlot: it.accessorySlot } : {})
+            };
+            if (it.slot === "accessory") accessories.push(entry);
+            else bySlot[it.slot] = entry;
         }
         next[cid] = {
             itemIds,
             namesById,
+            bySlot,
+            accessories,
             flags: {
                 isNude: !!cov.flags.isNude,
                 isTopless: !!cov.flags.isTopless,
@@ -4761,6 +4808,71 @@ function captureFrozenOutfitBaselines(state: DressrState, movableIds: string[]):
         };
     }
     _frozenOutfitBaselines = next;
+}
+
+async function syncTimeHoldFromPayload(payload: any, existingState?: DressrState): Promise<boolean> {
+    if (!payload || typeof payload !== "object") return false;
+    let hasInfo = false;
+    let nextHeld = _timeHeld;
+    let nextMovable = _movableIds;
+
+    if (typeof payload.held === "boolean") {
+        hasInfo = true;
+        nextHeld = payload.held === true;
+        nextMovable = nextHeld && Array.isArray(payload.hold?.movableIds)
+            ? payload.hold.movableIds.map(String)
+            : [];
+    } else if (payload.timeHold !== undefined) {
+        hasInfo = true;
+        if (payload.timeHold && typeof payload.timeHold === "object") {
+            nextHeld = true;
+            nextMovable = Array.isArray(payload.timeHold.movableIds) ? payload.timeHold.movableIds.map(String) : [];
+        } else {
+            nextHeld = false;
+            nextMovable = [];
+        }
+    } else if (payload.context && typeof payload.context === "object" && payload.context.timeHold !== undefined) {
+        hasInfo = true;
+        if (payload.context.timeHold && typeof payload.context.timeHold === "object") {
+            nextHeld = true;
+            nextMovable = Array.isArray(payload.context.timeHold.movableIds) ? payload.context.timeHold.movableIds.map(String) : [];
+        } else {
+            nextHeld = false;
+            nextMovable = [];
+        }
+    } else if (payload.hostSnapshot && typeof payload.hostSnapshot === "object" && payload.hostSnapshot.timeHold !== undefined) {
+        hasInfo = true;
+        if (payload.hostSnapshot.timeHold && typeof payload.hostSnapshot.timeHold === "object") {
+            nextHeld = true;
+            nextMovable = Array.isArray(payload.hostSnapshot.timeHold.movableIds) ? payload.hostSnapshot.timeHold.movableIds.map(String) : [];
+        } else {
+            nextHeld = false;
+            nextMovable = [];
+        }
+    } else if (payload.clock && typeof payload.clock === "object" && typeof payload.clock.held === "boolean") {
+        hasInfo = true;
+        nextHeld = payload.clock.held === true;
+        if (!nextHeld) nextMovable = [];
+    }
+
+    if (!hasInfo) return false;
+    const wasHeld = _timeHeld;
+    const prevMovKey = _movableIds.join("|");
+    const nextMovKey = nextMovable.join("|");
+    _timeHeld = nextHeld;
+    _movableIds = nextMovable;
+
+    if (!wasHeld && _timeHeld) {
+        const st = existingState || await loadState();
+        captureFrozenOutfitBaselines(st, _movableIds, false);
+    } else if (wasHeld && _timeHeld && prevMovKey !== nextMovKey) {
+        const st = existingState || await loadState();
+        captureFrozenOutfitBaselines(st, _movableIds, true);
+    } else if (wasHeld && !_timeHeld && payload.reason === "app_left") {
+        // Normal release sends holdChanged/clock tick BEFORE thawCollect, which reads and clears baselines.
+        _frozenOutfitBaselines = {};
+    }
+    return wasHeld !== _timeHeld || prevMovKey !== nextMovKey;
 }
 
 function buildFrozenOutfitThawReports(state: DressrState): { characterId: string; summary: string; severity: number }[] {
@@ -4775,7 +4887,7 @@ function buildFrozenOutfitThawReports(state: DressrState): { characterId: string
         const curIds = new Set(eq.wearable.map(it => it.id));
         const baseIds = new Set(base.itemIds);
         const removed = base.itemIds.filter(id => !curIds.has(id)).map(id => base.namesById[id] || "item");
-        const added = eq.wearable.filter(it => !baseIds.has(it.id)).map(it => it.locked ? `${it.name} (locked)` : it.name);
+        const added = eq.wearable.filter(it => !baseIds.has(it.id)).map(it => it.lock ? `${it.name} (locked)` : it.name);
         const states: string[] = [];
         if (cov.flags.isNude && !base.flags.isNude) states.push("completely naked");
         else {
@@ -11146,7 +11258,10 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
 
     // Equipped Slots Grid
     const charGender = getCharacterGender(_selectedCharacterId);
-    const visibleSlots = getClosetVisibleSlots(state, bySlot);
+    const frozenBase = isCharacterFrozenInTimeHold(_selectedCharacterId) ? _frozenOutfitBaselines[_selectedCharacterId] : undefined;
+    const curWearableIds = new Set(wearable.filter(it => !it.lockedDefault).map(it => it.id));
+    const missingFrozenAccessories = frozenBase ? frozenBase.accessories.filter(a => !curWearableIds.has(a.itemId)) : [];
+    const visibleSlots = getClosetVisibleSlots(state, bySlot, frozenBase);
     nodes.push({ kind: "text", text: "EQUIPPED SLOTS", style: UI_STYLES.sectionLabel });
     // 1.4.0: one row per worn accessory ("Accessory 2"...), and the first row even when empty.
     const rowKeys: WearKey[] = [];
@@ -11154,7 +11269,44 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
         if (sl === "accessory") rowKeys.push(...ACCESSORY_KEYS.filter((k, i) => i === 0 || !!bySlot[k]));
         else rowKeys.push(sl);
     }
-    const slotRows: ExternalUiNode[] = rowKeys.map(key => {
+    const buildFrozenRemovedSlotRow = (labelText: string, item: FrozenBaselineSlotItem, extraButtons: ExternalUiNode[] = []): ExternalUiNode => {
+        const canPutBack = !!state.itemsById[item.itemId];
+        return {
+            kind: "row",
+            style: {
+                flex: "0 0 auto",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "6px",
+                padding: "6px 8px",
+                borderRadius: "8px",
+                background: "rgba(245,158,11,0.18)",
+                border: "1px solid rgba(251,191,36,0.65)"
+            },
+            content: [
+                {
+                    kind: "column",
+                    style: { flex: "1", gap: "2px" },
+                    content: [
+                        { kind: "text", text: `${labelText}: ⏱️ Removed "${item.name}"`, style: { fontSize: "11px", color: "#fde68a", fontWeight: "600" } },
+                        { kind: "text", text: `${charName} will notice when time resumes`, style: { fontSize: "10px", color: "#fcd34d" } }
+                    ]
+                },
+                ...(canPutBack ? [{
+                    kind: "button" as const,
+                    text: "↩ Put Back",
+                    actionId: "equip_item",
+                    payload: { characterId: _selectedCharacterId, itemId: item.itemId },
+                    disabled: !!_busyMessage,
+                    style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px", border: "1px solid rgba(251,191,36,0.6)", color: "#fde68a" }
+                }] : []),
+                ...extraButtons
+            ]
+        };
+    };
+    const slotRows: ExternalUiNode[] = [];
+    const lastWornAccKey = bySlot["accessory"] ? rowKeys.filter(k => wearKeySlot(k) === "accessory").slice(-1)[0] : undefined;
+    for (const key of rowKeys) {
         const slot = wearKeySlot(key);
         const equipped = bySlot[key];
         const sm = SLOT_META[slot];
@@ -11168,7 +11320,59 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
         const coveredByOther = (slot === "top" || slot === "bottom") ? !!bySlot["full_body"]
             : (slot === "full_body" ? !!(bySlot["top"] || bySlot["bottom"]) : false);
 
-        return {
+        const emptySlotButtons: ExternalUiNode[] = [
+            ...(showUnknownIntimateTopToggle ? [{
+                kind: "button" as const,
+                // 1.1.4: with Adult Content off, the switch decides the locked bra.
+                text: isIntimateAllowed(state)
+                    ? (unknownToggleOn ? "Braless: ON" : "Braless: OFF")
+                    : (unknownToggleOn ? "Bra: ON" : "Bra: OFF"),
+                actionId: "toggle_unknown_intimate_top",
+                payload: { characterId: _selectedCharacterId },
+                style: unknownToggleOn
+                    ? { ...UI_STYLES.pillBtn(true), padding: "3px 7px", fontSize: "10px" }
+                    : { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px", opacity: "0.75" }
+            }] : []),
+            ...(!equipped && !coveredByOther && sm.wearable && slot !== "lingerie" && (isIntimateAllowed(state) || !isIntimateSlot(slot)) ? [{
+                kind: "button" as const,
+                text: "✨ Gen",
+                actionId: "force_generate_slot",
+                payload: { characterId: _selectedCharacterId, slot, markAsBase: false },
+                disabled: !!_busyMessage,
+                style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px" }
+            }] : [])
+        ];
+
+        // Non-accessory slot removed during time stop.
+        if (slot !== "accessory") {
+            const frozenSlotItem = frozenBase ? frozenBase.bySlot[slot] : undefined;
+            const frozenRemoved = !!(frozenSlotItem && !equipped && !curWearableIds.has(frozenSlotItem.itemId));
+            if (frozenRemoved && frozenSlotItem) {
+                slotRows.push(buildFrozenRemovedSlotRow(`${sm.emoji} ${wearKeyLabel(key)}`, frozenSlotItem, emptySlotButtons));
+                continue;
+            }
+        } else if (key === "accessory" && !equipped && missingFrozenAccessories.length > 0) {
+            const firstMissing = missingFrozenAccessories[0];
+            const firstLabel = `${sm.emoji} ${wearKeyLabel(key)}${firstMissing.accessorySlot ? ` (${accessorySlotLabel(firstMissing.accessorySlot)})` : ""}`;
+            slotRows.push(buildFrozenRemovedSlotRow(firstLabel, firstMissing, emptySlotButtons));
+            for (let mi = 1; mi < missingFrozenAccessories.length; mi++) {
+                const extra = missingFrozenAccessories[mi];
+                const extraLabel = `${sm.emoji} ${SLOT_META.accessory.label}${extra.accessorySlot ? ` (${accessorySlotLabel(extra.accessorySlot)})` : ""}`;
+                slotRows.push(buildFrozenRemovedSlotRow(extraLabel, extra));
+            }
+            continue;
+        }
+
+        const frozenSlotItem = (slot !== "accessory" && frozenBase) ? frozenBase.bySlot[slot] : undefined;
+        const frozenSwapped = !!(frozenSlotItem && equipped && !isLocked && equipped.id !== frozenSlotItem.itemId && !curWearableIds.has(frozenSlotItem.itemId));
+        const canPutBackOriginal = !!(frozenSwapped && frozenSlotItem && state.itemsById[frozenSlotItem.itemId] && !lockBlockerFor(state, w, state.itemsById[frozenSlotItem.itemId]));
+        const mainTextNode: ExternalUiNode = {
+            kind: "text",
+            text: `${sm.emoji} ${wearKeyLabel(key)}${equipped && equipped.accessorySlot ? ` (${accessorySlotLabel(equipped.accessorySlot)})` : ""}: ${equipped ? `${isLocked ? "🔒 " : ""}${equipped.name}${equipped.isBaseItem ? " [Base]" : ""}${equipped.temporary ? " [Borrowed]" : ""}${equipped.lock ? ` [🔐 ${itemLockLabel(equipped.lock)}]` : ""}${isLocked ? (_allowAdult ? " [Locked: Underage or Age Unknown]" : " [Locked: Adult Content off]") : (isHiddenIntimate ? " [Hidden]" : "")}` : (emptyTag ? `— (${emptyTag})` : "—")}`,
+            style: { fontSize: "11px", color: equipped ? (isHiddenIntimate ? "rgba(226,232,240,0.72)" : "#ffffff") : (emptyTag ? "rgba(251,191,36,0.72)" : "rgba(255,255,255,0.45)"), flex: "1", fontWeight: equipped ? "600" : "400" }
+        };
+
+        slotRows.push({
             kind: "row",
             style: {
                 // 1.1.6: rows grew to tall boxes in some layouts; keep each row its own height.
@@ -11178,38 +11382,34 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 gap: "6px",
                 padding: "6px 8px",
                 borderRadius: "8px",
-                background: equipped ? (isHiddenIntimate ? "rgba(148,163,184,0.09)" : "rgba(236,72,153,0.12)") : "rgba(255,255,255,0.03)",
-                border: equipped ? (isHiddenIntimate ? "1px solid rgba(148,163,184,0.28)" : "1px solid rgba(236,72,153,0.35)") : "1px solid rgba(255,255,255,0.07)"
+                background: frozenSwapped
+                    ? "rgba(245,158,11,0.14)"
+                    : (equipped ? (isHiddenIntimate ? "rgba(148,163,184,0.09)" : "rgba(236,72,153,0.12)") : "rgba(255,255,255,0.03)"),
+                border: frozenSwapped
+                    ? "1px solid rgba(251,191,36,0.55)"
+                    : (equipped ? (isHiddenIntimate ? "1px solid rgba(148,163,184,0.28)" : "1px solid rgba(236,72,153,0.35)") : "1px solid rgba(255,255,255,0.07)")
             },
             content: [
-                {
-                    kind: "text",
-                    text: `${sm.emoji} ${wearKeyLabel(key)}${equipped && equipped.accessorySlot ? ` (${accessorySlotLabel(equipped.accessorySlot)})` : ""}: ${equipped ? `${isLocked ? "🔒 " : ""}${equipped.name}${equipped.isBaseItem ? " [Base]" : ""}${equipped.temporary ? " [Borrowed]" : ""}${equipped.lock ? ` [🔐 ${itemLockLabel(equipped.lock)}]` : ""}${isLocked ? (_allowAdult ? " [Locked: Underage or Age Unknown]" : " [Locked: Adult Content off]") : (isHiddenIntimate ? " [Hidden]" : "")}` : (emptyTag ? `— (${emptyTag})` : "—")}`,
-                    style: { fontSize: "11px", color: equipped ? (isHiddenIntimate ? "rgba(226,232,240,0.72)" : "#ffffff") : (emptyTag ? "rgba(251,191,36,0.72)" : "rgba(255,255,255,0.45)"), flex: "1", fontWeight: equipped ? "600" : "400" }
-                },
-                ...(showUnknownIntimateTopToggle ? [{
-                    kind: "button",
-                    // 1.1.4: with Adult Content off, the switch decides the locked bra.
-                    text: isIntimateAllowed(state)
-                        ? (unknownToggleOn ? "Braless: ON" : "Braless: OFF")
-                        : (unknownToggleOn ? "Bra: ON" : "Bra: OFF"),
-                    actionId: "toggle_unknown_intimate_top",
-                    payload: { characterId: _selectedCharacterId },
-                    style: unknownToggleOn
-                        ? { ...UI_STYLES.pillBtn(true), padding: "3px 7px", fontSize: "10px" }
-                        : { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px", opacity: "0.75" }
-                }] : []),
-                ...(!equipped && !coveredByOther && sm.wearable && slot !== "lingerie" && (isIntimateAllowed(state) || !isIntimateSlot(slot)) ? [{
-                    kind: "button",
-                    text: "✨ Gen",
-                    actionId: "force_generate_slot",
-                    payload: { characterId: _selectedCharacterId, slot, markAsBase: false },
+                frozenSwapped && frozenSlotItem ? {
+                    kind: "column",
+                    style: { flex: "1", gap: "2px" },
+                    content: [
+                        mainTextNode,
+                        { kind: "text", text: `⏱️ Replaced "${frozenSlotItem.name}" during time stop — ${charName} will notice when time resumes`, style: { fontSize: "10px", color: "#fcd34d" } }
+                    ]
+                } : mainTextNode,
+                ...(canPutBackOriginal && frozenSlotItem ? [{
+                    kind: "button" as const,
+                    text: "↩ Put Back",
+                    actionId: "equip_item",
+                    payload: { characterId: _selectedCharacterId, itemId: frozenSlotItem.itemId },
                     disabled: !!_busyMessage,
-                    style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px" }
+                    style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px", border: "1px solid rgba(251,191,36,0.6)", color: "#fde68a" }
                 }] : []),
+                ...emptySlotButtons,
                 // 1.1.2: a borrowed piece is gone once it comes off; Keep makes it theirs.
                 ...(equipped && equipped.temporary ? [{
-                    kind: "button",
+                    kind: "button" as const,
                     text: "Keep",
                     actionId: "keep_borrowed_item",
                     payload: { characterId: _selectedCharacterId, itemId: equipped.id },
@@ -11218,28 +11418,35 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
                 // 1.5.0: a locked piece has no Unequip. Unlock shows for the
                 // player's own lock, and for a script's lock with Allow Force Unlock on.
                 ...(equipped && !isLocked && !equipped.lock ? [{
-                    kind: "button",
+                    kind: "button" as const,
                     text: "🔐 Lock",
                     actionId: "lock_item",
                     payload: { characterId: _selectedCharacterId, itemId: equipped.id },
                     style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px" }
                 }, {
-                    kind: "button",
+                    kind: "button" as const,
                     text: "Unequip",
                     actionId: "unequip_item",
                     payload: { characterId: _selectedCharacterId, itemId: equipped.id },
                     style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px" }
                 }] : []),
                 ...(equipped && !isLocked && equipped.lock && canPlayerUnlock(state, equipped) ? [{
-                    kind: "button",
+                    kind: "button" as const,
                     text: playerHoldsKey(equipped) ? "🔓 Unlock" : "🔓 Force Unlock",
                     actionId: "unlock_item",
                     payload: { characterId: _selectedCharacterId, itemId: equipped.id },
                     style: { ...UI_STYLES.secondaryBtn, padding: "3px 7px", fontSize: "10px" }
                 }] : [])
             ]
-        };
-    });
+        });
+
+        if (lastWornAccKey && key === lastWornAccKey && missingFrozenAccessories.length > 0) {
+            for (const missing of missingFrozenAccessories) {
+                const missLabel = `${SLOT_META.accessory.emoji} ${SLOT_META.accessory.label}${missing.accessorySlot ? ` (${accessorySlotLabel(missing.accessorySlot)})` : ""}`;
+                slotRows.push(buildFrozenRemovedSlotRow(missLabel, missing));
+            }
+        }
+    }
     nodes.push({ kind: "column", style: { gap: "4px", width: "100%", flex: "0 0 auto", justifyContent: "flex-start" }, content: slotRows });
 
     // Owned Inventory
@@ -14923,23 +15130,15 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     }
 
     // 1.15.0: Hook B, the clock and the weather
+    if (msgType === "naiphone:time:holdChanged") {
+        const changed = await syncTimeHoldFromPayload(data);
+        if (changed && _isOpen) await renderCurrentScreen(false);
+        return;
+    }
     if (msgType === "naiphone:clock:tick") {
-        const wasHeld = _timeHeld;
-        if (data?.timeHold && typeof data.timeHold === "object") {
-            _timeHeld = true;
-            _movableIds = Array.isArray(data.timeHold.movableIds) ? data.timeHold.movableIds.map(String) : [];
-        } else if (data?.clock && typeof data.clock === "object" && typeof data.clock.held === "boolean") {
-            _timeHeld = data.clock.held === true;
-            if (!_timeHeld) _movableIds = [];
-        } else if (data?.timeHold === null) {
-            _timeHeld = false;
-            _movableIds = [];
-        }
-        if (!wasHeld && _timeHeld) {
-            const state = await loadState();
-            captureFrozenOutfitBaselines(state, _movableIds);
-        }
+        const holdChanged = await syncTimeHoldFromPayload(data);
         if (noteAmbientClock(data) && !_timeHeld) await queueAmbientCheck();
+        if (holdChanged && _isOpen) await renderCurrentScreen(false);
         return;
     }
     if (msgType === "naiphone:time:thawCollect") {
@@ -14954,6 +15153,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
             appId: DRESSR_APP_ID,
             entries
         });
+        if (_isOpen) await renderCurrentScreen(false);
         return;
     }
 
@@ -14967,6 +15167,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     if (msgType === "app:open") {
         _isOpen = true;
         syncAdultFlagFromPayload(data);
+        await syncTimeHoldFromPayload(data);
         if (data.reason === "settings") {
             _activeScreen = "options";
             _optionsPage = "main";
@@ -14996,6 +15197,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     if (msgType === "app:open-settings") {
         _isOpen = true;
         syncAdultFlagFromPayload(data);
+        await syncTimeHoldFromPayload(data);
         _activeScreen = "options";
         // 1.13.3: not the Dress Rules page that was open last.
         _optionsPage = "main";
