@@ -125,9 +125,18 @@ function enqueueNarrativeOutfitScan(newText: string, priorText: string, source: 
     return _narrativeOutfitQueue;
 }
 
+const NARRATIVE_TITLE_WORD_RE = /^(?:dr|mr|mrs|ms|miss|lady|lord|sir|prof|professor|capt|captain|officer|nurse|doctor|master|sensei)\.?$/i;
+
+function _primaryNameWord(name: string): string {
+    const words = String(name || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    for (const w of words) {
+        if (w.length >= 2 && !NARRATIVE_TITLE_WORD_RE.test(w)) return w;
+    }
+    return words[0] || "";
+}
+
 function _nameInText(lowerText: string, name: string): boolean {
-    const n = String(name || "").trim().toLowerCase();
-    const first = n.split(/\s+/)[0] || "";
+    const first = _primaryNameWord(name);
     if (first.length < 2) return false;
     let i = lowerText.indexOf(first);
     while (i !== -1) {
@@ -137,6 +146,53 @@ function _nameInText(lowerText: string, name: string): boolean {
         i = lowerText.indexOf(first, i + 1);
     }
     return false;
+}
+
+function _resolveNarrativeChangeContact(
+    rawName: string,
+    relevant: ChatContact[],
+    allContacts: ChatContact[]
+): ChatContact | null {
+    const q = String(rawName || "").trim().toLowerCase();
+    if (!q) return null;
+    const formsOf = (c: ChatContact): string[] => {
+        const out: string[] = [];
+        const d = String(c.displayName || "").trim().toLowerCase();
+        const cl = cleanNameForContext(String(c.displayName || "")).trim().toLowerCase();
+        if (d) out.push(d);
+        if (cl && cl !== d) out.push(cl);
+        return out;
+    };
+    const exactIn = (pool: ChatContact[]): ChatContact | null => {
+        for (const c of pool) {
+            if (formsOf(c).indexOf(q) !== -1) return c;
+        }
+        return null;
+    };
+    const exactHit = exactIn(relevant) || exactIn(allContacts);
+    if (exactHit) return exactHit;
+
+    const uniqueMatch = (pool: ChatContact[], pred: (c: ChatContact) => boolean): ChatContact | null => {
+        const hits: ChatContact[] = [];
+        for (const c of pool) {
+            if (pred(c)) hits.push(c);
+        }
+        return hits.length === 1 ? hits[0] : null;
+    };
+    const qWords = q.split(/\s+/).filter(Boolean);
+    if (qWords.length === 1) {
+        if (q.length < 2 || NARRATIVE_TITLE_WORD_RE.test(q)) return null;
+        const pred = (c: ChatContact) => formsOf(c).some(f => _primaryNameWord(f) === q);
+        return uniqueMatch(relevant, pred) || uniqueMatch(allContacts, pred);
+    }
+    const sigQ = qWords.filter(w => w.length >= 2);
+    if (!sigQ.length) return null;
+    const pred = (c: ChatContact) => formsOf(c).some(f => {
+        const fWords = f.split(/\s+/).filter(w => w.length >= 2);
+        if (!fWords.length) return false;
+        return sigQ.every(w => fWords.indexOf(w) !== -1) || fWords.every(w => sigQ.indexOf(w) !== -1);
+    });
+    return uniqueMatch(relevant, pred) || uniqueMatch(allContacts, pred);
 }
 
 async function _runNarrativeOutfitScan(newText: string, priorText: string, source: NarrativeScanMode, focusIds: string[], scene?: SceneWearing): Promise<void> {
@@ -159,8 +215,12 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
     const scanLower = `${prior.slice(-800)}\n${passage}`.toLowerCase();
     const relevant: ChatContact[] = [];
     for (const c of contacts) {
-        if (relevant.length >= 6) break;
-        if (focusIds.indexOf(c.lorebookId) !== -1 || _nameInText(scanLower, String(c.displayName || ""))) relevant.push(c);
+        if (relevant.length >= 12) break;
+        if (focusIds.indexOf(c.lorebookId) !== -1) relevant.push(c);
+    }
+    for (const c of contacts) {
+        if (relevant.length >= 12) break;
+        if (focusIds.indexOf(c.lorebookId) === -1 && _nameInText(scanLower, String(c.displayName || ""))) relevant.push(c);
     }
     if (!relevant.length) return;
 
@@ -177,7 +237,9 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
     const prompt = [
         source === "texting"
             ? "You track what characters are wearing. The NEW PASSAGE is a text-message chat; each line is \"Sender: message\", and I/me/my means that sender. Report only clothing changes that are happening now or just happened. Something a sender says they are doing right now or this very moment counts (\"taking it off now\", \"i'll take them off right now\"). Ignore later plans (\"gonna change later\"), other days, hypotheticals, what they would wear, and what someone in a photo or picture is wearing."
-            : "You track what characters are wearing. Report only clothing changes that happen in the NEW PASSAGE.",
+            : source === "rp"
+                ? "You track what characters are wearing. Report only clothing changes that happen in the NEW PASSAGE. Lines formatted \"Sender: message\" use I/me/my for that sender; do not attribute one character's or the player's actions to another character."
+                : "You track what characters are wearing. Report only clothing changes that happen in the NEW PASSAGE.",
         `Known characters: ${roster.join(", ")}`,
         "Current outfits:",
         outfitLines.join("\n"),
@@ -213,11 +275,8 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
         }
         const name = f.char || "";
         if (!name) continue;
-        const nameLc = name.toLowerCase();
-        const contact = bestContactForImageName(name, relevant)
-            || contacts.find(c => String(c.displayName || "").toLowerCase() === nameLc)
-            || null;
-        if (!contact || !_nameInText(String(contact.displayName || "").toLowerCase(), name)) continue;
+        const contact = _resolveNarrativeChangeContact(name, relevant, contacts);
+        if (!contact) continue;
         const cid = contact.lorebookId;
         const op = (f.op || "").toLowerCase().replace(/[^a-z_]/g, "");
         const listOf = (s: string) => String(s || "").split(",").map(x => x.trim()).filter(x => !!x && !/^(?:none|n\/a|-)$/i.test(x));
@@ -236,8 +295,12 @@ async function _scanNarrativeOutfitPassage(passage: string, priorText: string, s
         _narrativeChangeNote = `${srcLabel}: ${what}`;
         try {
             if (op === "remove_all") {
-                await requestOutfitItemRemoval({ characterId: cid, removeAll: true, reason: "narrative" }, "");
-                await pushNarrativeUndressed(cid);
+                const r = await requestOutfitItemRemoval({ characterId: cid, removeAll: true, reason: "narrative" }, "");
+                const hasKeptLocked = !!(r && Array.isArray(r.keptLocked) && r.keptLocked.length > 0);
+                const snapSaysClothed = !!(r && r.snapshot && r.snapshot.mode !== "default" && !/\bnude\b/i.test(String(r.snapshot.v5Tags || "")));
+                if (!hasKeptLocked && !snapSaysClothed && !(await _wardrobeOwnsOutfit(cid))) {
+                    await pushNarrativeUndressed(cid);
+                }
             } else if (op === "remove") {
                 const _rmSlots = slots.length ? slots : suppress;
                 if (!_rmSlots.length) continue;
@@ -501,7 +564,10 @@ async function flushNarrativePhoneBuffer(contactId: string): Promise<void> {
         };
         passage = b.texts.map(x => label(x.senderId, x.text)).join("\n");
         for (const x of b.texts) {
-            if (x.senderId && x.senderId !== state.currentPersonaId && x.senderId !== SYSTEM_ID && focus.indexOf(x.senderId) === -1) focus.push(x.senderId);
+            if (x.senderId && x.senderId !== SYSTEM_ID && focus.indexOf(x.senderId) === -1) focus.push(x.senderId);
+        }
+        if (state.currentPersonaId && state.currentPersonaId !== SYSTEM_ID && state.contacts.some(c => c.lorebookId === state.currentPersonaId) && focus.indexOf(state.currentPersonaId) === -1) {
+            focus.push(state.currentPersonaId);
         }
         if (contact) {
             if (!contact.isGroup && focus.indexOf(contactId) === -1) focus.push(contactId);
@@ -531,7 +597,12 @@ async function applySceneWearingToNarrative(contactId: string, wearing: string, 
     _narrativeSceneSyncedAt.set(contactId, Date.now());
     const note = `Roleplay scene card: wearing ${w}`;
     // 9.1.11: "nude heels" is a color, and "nothing special" is no outfit at all.
-    const undressed = OUTFIT_UNDRESSED_FULL_RE.test(_cleanTagForSlotScan(w)) || /^(?:nothing|none)(?:\s+(?:on|at\s+all))?\s*[.!]*$/i.test(w);
+    const cleanedW = _cleanTagForSlotScan(w);
+    const hasUndressedPhrase = OUTFIT_UNDRESSED_FULL_RE.test(cleanedW);
+    const remainder = hasUndressedPhrase ? cleanedW.replace(new RegExp(OUTFIT_UNDRESSED_FULL_RE.source, "gi"), " ").trim() : "";
+    const remCov = remainder ? validateOutfitSlotCoverage(remainder) : null;
+    const undressed = (hasUndressedPhrase && (!remCov || (!remCov.hasTop && !remCov.hasBottom && !remCov.hasFullBody)))
+        || /^(?:nothing|none)(?:\s+(?:on|at\s+all))?\s*[.!]*$/i.test(w);
     if (!undressed && /^(?:nothing|none|no\s+change|unchanged|same)\b/i.test(w)) return;
     if (await _wardrobeOwnsOutfit(contactId)) {
         // Only "nothing on" can be told to the wardrobe app from this line alone.
@@ -544,7 +615,10 @@ async function applySceneWearingToNarrative(contactId: string, wearing: string, 
             _narrativeSceneWearing.set(contactId, { contactId, wearing: w, changed: !!norm(before) && norm(before) !== norm(w), at: Date.now() });
             return;
         }
-        await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");
+        const r = await requestOutfitItemRemoval({ characterId: contactId, removeAll: true, reason: "narrative" }, "");
+        const hasKeptLocked = !!(r && Array.isArray(r.keptLocked) && r.keptLocked.length > 0);
+        const snapSaysClothed = !!(r && r.snapshot && r.snapshot.mode !== "default" && !/\bnude\b/i.test(String(r.snapshot.v5Tags || "")));
+        if (hasKeptLocked || snapSaysClothed) return;
     }
     if (undressed) await pushNarrativeOutfit(contactId, { mode: "override", v5Tags: "nude", proseSummary: "naked", tier: "intimate", note });
     else await pushNarrativeOutfit(contactId, { mode: "override", v5Tags: w, proseSummary: w, note });

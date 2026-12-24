@@ -3449,7 +3449,7 @@ function evaluateZoneCoverage(
         return snap;
     }
 
-    const storyOnly = !!(w && w.storyOnly);
+    const storyOnly = isPartialOutfitWardrobe(w, filteredWearable.filter(it => !it.lockedDefault));
     snap.known = true;
     snap.confidence = storyOnly ? "partial_story_only" : "full";
     snap.zones = emptyCoverageZones(storyOnly ? "unknown" : "exposed");
@@ -3723,6 +3723,18 @@ function pieceFixImageTags(
     // A tag both added and suppressed (e.g. "-sheer" with a sheer zone chip) stays added.
     out.suppress = out.suppress.filter(t => !out.extra.includes(t));
     return out;
+}
+
+const CORE_BODY_SLOTS: DressrSlot[] = ["full_body", "overwear", "top", "bottom", "intimate_top", "intimate_bottom", "lingerie"];
+
+function isPartialOutfitWardrobe(w: CharacterWardrobeState | undefined, realWearable: DressrItem[]): boolean {
+    if (!w) return false;
+    if (w.storyOnly) return true;
+    if (!w.wornEmpty && (!Array.isArray(w.baseItemIds) || w.baseItemIds.length === 0) && realWearable.length > 0
+        && !realWearable.some(it => !it.lockedDefault && CORE_BODY_SLOTS.includes(it.slot))) {
+        return true;
+    }
+    return false;
 }
 
 function resolveSnapshotWearables(state: DressrState, characterId: string, allowInt: boolean): {
@@ -4297,7 +4309,7 @@ function assembleOutfitSnapshot(
     const activeWearableSet = new Set(filteredWearable);
     const { upperExposed, lowerExposed } = evaluateIntimateExposure(bySlot, activeWearableSet);
 
-    const storyOnly = !!(w && w.storyOnly);
+    const storyOnly = isPartialOutfitWardrobe(w, realWearable);
     const emptyState: EmptySlotStateResult = storyOnly
         ? { v5Tags: [], suppressTags: [], proseNotes: [], bySlotLabel: {}, hasUndressedState: false }
         : computeEmptySlotState(bySlot, filteredWearable, {
@@ -4578,9 +4590,11 @@ async function pushOutfitSnapshotForCharacter(
     pruneTemporaryItems(state, characterId);
     if (reason === "user_action") {
         delete _externalOverrideByChar[characterId];
-        // The player changed this closet: it is a full closet now.
+        // The player changed this closet: only clear storyOnly once it has a full outfit state.
         const pw = state.wardrobes[characterId];
-        if (pw && pw.storyOnly) delete pw.storyOnly;
+        if (pw && pw.storyOnly && (pw.wornEmpty === true || (Array.isArray(pw.baseItemIds) && pw.baseItemIds.length > 0) || CORE_BODY_SLOTS.some(sl => !!pw.equippedBySlot[sl]))) {
+            delete pw.storyOnly;
+        }
     }
     const snap = assembleOutfitSnapshot(state, characterId);
     // 1.2.0: computing the coverage is quick and needs no host call. Its
@@ -5212,6 +5226,7 @@ function equipItemInWardrobe(state: DressrState, characterId: string, itemId: st
         wearInMap(state, w.equippedBySlot, item);
     }
 
+    if (item.slot !== "room_prop") delete w.wornEmpty;
     w.updatedAt = nowMs();
     return true;
 }
@@ -5222,8 +5237,23 @@ function unequipSlotInWardrobe(state: DressrState, characterId: string, slot: We
     const w = ensureWardrobe(state, characterId);
     // 1.5.0: a locked piece stays on.
     const keys = slot === "accessory" ? ACCESSORY_KEYS : [slot];
-    for (const k of keys) if (!isItemLocked(state, w.equippedBySlot[k])) delete w.equippedBySlot[k];
+    let removedWearable = false;
+    let removedCore = false;
+    for (const k of keys) {
+        const id = w.equippedBySlot[k];
+        if (!id || isItemLocked(state, id)) continue;
+        const it = state.itemsById[id];
+        if (wearKeySlot(k) !== "room_prop") {
+            removedWearable = true;
+            if (it && CORE_BODY_SLOTS.includes(it.slot)) removedCore = true;
+        }
+        delete w.equippedBySlot[k];
+    }
     compactAccessoryKeys(w.equippedBySlot);
+    if (removedWearable && !w.storyOnly && !WEAR_KEYS.some(k => k !== "room_prop" && !!w.equippedBySlot[k])
+        && ((Array.isArray(w.baseItemIds) && w.baseItemIds.length > 0) || removedCore)) {
+        w.wornEmpty = true;
+    }
     w.updatedAt = nowMs();
 }
 
@@ -5231,8 +5261,22 @@ function unequipSlotInWardrobe(state: DressrState, characterId: string, slot: We
 function unequipItemInWardrobe(state: DressrState, characterId: string, itemId: string): void {
     const w = ensureWardrobe(state, characterId);
     if (isItemLocked(state, itemId)) return;
-    for (const k of WEAR_KEYS) if (w.equippedBySlot[k] === itemId) delete w.equippedBySlot[k];
+    let removedWearable = false;
+    let removedCore = false;
+    for (const k of WEAR_KEYS) {
+        if (w.equippedBySlot[k] !== itemId) continue;
+        const it = state.itemsById[itemId];
+        if (wearKeySlot(k) !== "room_prop") {
+            removedWearable = true;
+            if (it && CORE_BODY_SLOTS.includes(it.slot)) removedCore = true;
+        }
+        delete w.equippedBySlot[k];
+    }
     compactAccessoryKeys(w.equippedBySlot);
+    if (removedWearable && !w.storyOnly && !WEAR_KEYS.some(k => k !== "room_prop" && !!w.equippedBySlot[k])
+        && ((Array.isArray(w.baseItemIds) && w.baseItemIds.length > 0) || removedCore)) {
+        w.wornEmpty = true;
+    }
     w.updatedAt = nowMs();
 }
 
@@ -5563,6 +5607,7 @@ async function handleHookRemoveClothingCommand(fromScriptId: string, data: any):
         if (state.wardrobes[rawCharRef] || _contacts.some(c => c.lorebookId === rawCharRef)) {
             cid = rawCharRef;
         } else {
+            if (!_contactsLoaded) await ensureContactsLoaded();
             cid = matchContactIdByDressrName(rawCharRef) || rawCharRef;
         }
     }
@@ -5725,6 +5770,10 @@ async function handleHookRemoveClothingCommand(fromScriptId: string, data: any):
         // 1.4.0: by item, since taking off an accessory moves the others down a key.
         unequipItemInWardrobe(state, cid, it.id);
     }
+    if (removeAll && keptLocked.length === 0 && !WEAR_KEYS.some(k => k !== "room_prop" && !!w.equippedBySlot[k])) {
+        w.wornEmpty = true;
+        delete w.storyOnly;
+    }
 
     delete _slotValidationCache[cid];
     await saveState(state);
@@ -5756,6 +5805,8 @@ async function handleHookAddItemCommand(fromScriptId: string, data: any): Promis
     const targetPid = String(data.targetProviderId || "").trim();
     if (targetPid && targetPid !== DRESSR_PROVIDER_ID) return;
     const state = await loadState();
+    const rawCharRef = String(data.characterId || data.contactId || data.characterName || "").trim();
+    if (!_contactsLoaded && rawCharRef && !state.wardrobes[rawCharRef]) await ensureContactsLoaded();
     const cid = resolveHookCharacterId(state, data);
     const src = data.item && typeof data.item === "object" ? data.item : data;
     const name = String(src.name || src.itemName || data.itemName || src.v5Tags || "").trim().slice(0, 80);
@@ -5893,6 +5944,8 @@ async function handleHookWearOutfitCommand(fromScriptId: string, data: any): Pro
     const targetPid = String(data.targetProviderId || "").trim();
     if (targetPid && targetPid !== DRESSR_PROVIDER_ID) return;
     const state = await loadState();
+    const rawCharRef = String(data.characterId || data.contactId || data.characterName || "").trim();
+    if (!_contactsLoaded && rawCharRef && !state.wardrobes[rawCharRef]) await ensureContactsLoaded();
     const cid = resolveHookCharacterId(state, data);
     const outfitName = String(data.outfitName || data.name || "").trim().slice(0, 80);
     const sourceKey = String(data.sourceKey || "").trim();
@@ -6185,6 +6238,8 @@ async function handleHookLockItemCommand(fromScriptId: string, data: any): Promi
     const targetPid = String(data.targetProviderId || "").trim();
     if (targetPid && targetPid !== DRESSR_PROVIDER_ID) return;
     const state = await loadState();
+    const rawCharRef = String(data.characterId || data.contactId || data.characterName || "").trim();
+    if (!_contactsLoaded && rawCharRef && !state.wardrobes[rawCharRef]) await ensureContactsLoaded();
     const cid = resolveHookCharacterId(state, data);
     const locked = data.locked !== false && data.unlock !== true;
     const actor = lockActorFrom(data, ["byCharacterId", "lockedById"], ["byCharacterName", "lockedBy"]);
@@ -6305,6 +6360,8 @@ async function handleHookDiscardItemCommand(fromScriptId: string, data: any): Pr
     const targetPid = String(data.targetProviderId || "").trim();
     if (targetPid && targetPid !== DRESSR_PROVIDER_ID) return;
     const state = await loadState();
+    const rawCharRef = String(data.characterId || data.contactId || data.characterName || "").trim();
+    if (!_contactsLoaded && rawCharRef && !state.wardrobes[rawCharRef]) await ensureContactsLoaded();
     const cid = resolveHookCharacterId(state, data);
     const why = String(data.why || "gone").trim().slice(0, 40);
     const ack = async (ok: boolean, items: any[], error?: string) => {
@@ -6534,6 +6591,8 @@ function resolveDressrLoreEntryByRef(ref: string, allEntries: any[]): any | null
     return null;
 }
 
+const DRESSR_TITLE_WORD_RE = /^(?:dr|mr|mrs|ms|miss|lady|lord|sir|prof|professor|capt|captain|officer|nurse|doctor|master|sensei)\.?$/i;
+
 function matchContactIdByDressrName(rawName: string): string {
     const q = String(rawName || "").trim().toLowerCase();
     if (!q) return "";
@@ -6542,16 +6601,27 @@ function matchContactIdByDressrName(rawName: string): string {
         if (c.displayName.trim().toLowerCase() === q) return c.lorebookId;
         if (c.fullName.trim().toLowerCase() === q) return c.lorebookId;
     }
-    for (const c of _contacts) {
-        const dn = c.displayName.trim().toLowerCase();
-        const first = dn.split(/\s+/)[0] || "";
-        // 1.1.1: whole words only. A plain substring test let "Ana" match
-        // "Diana" and gave Ana's closet to Diana.
-        if (first && first.length >= 2 && (first === q || q.indexOf(first + " ") === 0 || (" " + dn + " ").indexOf(" " + q + " ") !== -1)) {
-            return c.lorebookId;
+    const primaryWord = (dn: string): string => {
+        const words = dn.split(/\s+/).filter(Boolean);
+        for (const w of words) {
+            if (w.length >= 2 && !DRESSR_TITLE_WORD_RE.test(w)) return w;
         }
+        return words[0] || "";
+    };
+    const qWords = q.split(/\s+/).filter(Boolean);
+    if (qWords.length === 1) {
+        if (q.length < 2 || DRESSR_TITLE_WORD_RE.test(q)) return "";
+        const hits = _contacts.filter(c => primaryWord(c.displayName.trim().toLowerCase()) === q);
+        return hits.length === 1 ? hits[0].lorebookId : "";
     }
-    return "";
+    const sigQ = qWords.filter(w => w.length >= 2);
+    if (!sigQ.length) return "";
+    const hits = _contacts.filter(c => {
+        const dnWords = c.displayName.trim().toLowerCase().split(/\s+/).filter(w => w.length >= 2);
+        if (!dnWords.length) return false;
+        return sigQ.every(w => dnWords.indexOf(w) !== -1) || dnWords.every(w => sigQ.indexOf(w) !== -1);
+    });
+    return hits.length === 1 ? hits[0].lorebookId : "";
 }
 
 function resolveCharacterIdForDressrData(parsedChar: ParsedDressrCharacterDef, allEntries: any[]): string {
