@@ -72,6 +72,24 @@
       "about": "Stop time: the clock stands still, and only you and the characters you choose can move. Everyone else finds out when time moves again."
     },
     {
+      "id": "hackme",
+      "name": "HackMe",
+      "emoji": "🔓",
+      "version": "1.0.0",
+      "file": "apps/hackme/NAIPhone-ExtApp-HackMe.naiscript",
+      "lorebookDoc": "apps/hackme/HackMe-Lorebook-Data-Format.md",
+      "about": "Private smartphone snooping and diary viewer: read each character's Notes, Unsent Drafts, Search History, Activity Trail, and Hidden Vault photos in Sandbox or opt-in Game Mode."
+    },
+    {
+      "id": "tonic",
+      "name": "Tonic",
+      "emoji": "🧪",
+      "version": "1.0.0",
+      "file": "apps/tonic/NAIPhone-ExtApp-Tonic.naiscript",
+      "lorebookDoc": "apps/tonic/Tonic-Lorebook-Data-Format.md",
+      "about": "Consumables, drinks, room auras, intoxication, and sleep depth: onset-peak-fade effects, hangovers, and wake checks, with optional adult tonics when adult content is on."
+    },
+    {
       "id": "pulse",
       "name": "Pulse",
       "emoji": "💓",
@@ -99,6 +117,16 @@
       "file": "apps/tether/NAIPhone-ExtApp-Tether.naiscript",
       "lorebookDoc": "apps/tether/Tether-Lorebook-Data-Format.md",
       "about": "Virtual restraints and sensory deprivation for adult characters: track gear, locks, timers, connections, hard limits, and consent.",
+      "adultOnly": true
+    },
+    {
+      "id": "drift",
+      "name": "Drift",
+      "emoji": "🌀",
+      "version": "1.0.0",
+      "file": "apps/drift/NAIPhone-ExtApp-Drift.naiscript",
+      "lorebookDoc": "apps/drift/Drift-Lorebook-Data-Format.md",
+      "about": "Erotic hypnosis for adult characters: trance depth, planted triggers, audio loops, and conditioning in Sandbox or opt-in Game Rolls mode.",
       "adultOnly": true
     },
     {

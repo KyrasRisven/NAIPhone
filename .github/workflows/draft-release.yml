@@ -44,9 +44,12 @@ on:
           - discard
           - planr
           - zwrd
+          - hackme
+          - tonic
           - pulse
           - vibes
           - tether
+          - drift
           - helper
 
 permissions:

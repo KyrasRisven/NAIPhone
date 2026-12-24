@@ -16,9 +16,12 @@
 | [Needr](#needr-lorebook-tags-needr) | `## needr:` | Safe | `apps/needr/Needr-Lorebook-Data-Format.md` |
 | [Streamr](#streamr-lorebook-data-streamrdata) | `<<<STREAMR_DATA>>>` | Safe | `apps/streamr/streamr_lorebook_data_format.md` |
 | [Planr](#planr-lorebook-data-planrdata) | `<<<PLANR_DATA>>>` | Safe | `apps/planr/Planr-Lorebook-Data-Format.md` |
+| [HackMe](#hackme-lorebook-data-format) | `## hackme:` | Safe | `apps/hackme/HackMe-Lorebook-Data-Format.md` |
+| [Tonic](#tonic-lorebook-data-format) | `## tonic:` | Safe | `apps/tonic/Tonic-Lorebook-Data-Format.md` |
 | [Pulse](#pulse-lorebook-data-pulsedata) | `<<<PULSE_DATA>>>` | Adult (18+) | `apps/pulse/Pulse-Lorebook-Data-Format.md` |
 | [Vibes](#vibes-lorebook-data-vibesdata) | `<<<VIBES_DATA>>>` | Adult (18+) | `apps/vibes/Vibes-Lorebook-Data-Format.md` |
 | [Tether](#tether-lorebook-data-tetherdata) | `<<<TETHER_DATA>>>` | Adult (18+) | `apps/tether/Tether-Lorebook-Data-Format.md` |
+| [Drift](#drift-lorebook-data-format) | `## drift:` | Adult (18+) | `apps/drift/Drift-Lorebook-Data-Format.md` |
 
 Use this document to generate NovelAI `.lorebook` JSON files or structured lorebook entries that **NAIPhone** and its external apps parse deterministically with zero AI calls.
 
@@ -695,6 +698,94 @@ with: Mira
 
 ---
 
+## HackMe Lorebook Data Format
+
+**Target:** HackMe `1.0.0+`.
+
+HackMe supports inline `## hackme:` comment tags on character lorebook entries and an optional disabled `<<<HACKME_DATA>>>` block for exporting and importing profiles and pinned entries across stories.
+
+### 1. Inline Tags (`## hackme:`)
+
+Place on lines starting with `##` in a character's own lorebook entry (hidden from the story AI).
+
+| Tag | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `hackme:security` | `low`, `mid`, `high`, `paranoid` | `low` | Sets passcode length and lock type (`low`/`mid`: 4-digit PIN, `high`: 6-digit PIN, `paranoid`: biometric — requires Sneak Peek or Sync Link). |
+| `hackme:tech` | `low`, `mid`, `high` | `mid` | Controls Remote Mirror phishing acceptance chance and daily battery-trace suspicion rate. |
+| `hackme:style` | `open`, `guarded`, `secretive` | `guarded` | Flavors how candid or guarded generated Notes, Drafts, and Search History feel. |
+| `hackme:pin` | 4 or 6 digits (e.g. `0417`) | random / birthday | Overrides the device passcode deterministically. |
+
+#### Example
+
+```text
+## hackme:security=mid hackme:tech=high hackme:style=secretive hackme:pin=0417
+```
+
+### 2. Data Block (`<<<HACKME_DATA>>>`)
+
+Create a disabled lorebook entry (`enabled: false`, `keys: []`, `forceActivation: false`) starting with `## APP IGNORE`. You can export or import this block directly in **HackMe › Settings › Lorebook Data**.
+
+```text
+## APP IGNORE
+<<<HACKME_DATA>>>
+[PROFILE: Mira]
+lorebook_id: char_mira
+security: mid
+tech: high
+style: secretive
+pin: 0417
+
+[PINNED_ENTRY: char_mira]
+kind: note
+title: Late night coffee
+adult: false
+body: I keep wondering if Alex actually noticed the bracelet I left on the counter.
+<<<END_HACKME_DATA>>>
+```
+
+---
+
+## Tonic Lorebook Data Format
+
+**Target:** Tonic `1.0.0+`.
+
+Tonic supports inline `## tonic:` comment tags on character lorebook entries and an optional disabled `<<<TONIC_DATA>>>` block for saving and loading character profiles across stories.
+
+### 1. Inline Tags (`## tonic:`)
+
+Place on lines starting with `##` in a character's own lorebook entry (hidden from the story AI).
+
+| Tag | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `tonic:alcohol` | `non_drinker` (or `none`), `lightweight`, `normal`, `heavy`, `immune` | `normal` | Sets alcohol gain/decay multiplier (`non_drinker` and `immune` gain `0`). |
+| `tonic:sleep` | `light`, `normal`, `heavy` | `normal` | Adjusts sleep depth accumulation (`light` `-10`, `heavy` `+15`). |
+| `tonic:sensitivity` | `low`, `normal`, `high` | `normal` | Scales consumable/tonic curve strength (`0.75x`, `1.0x`, `1.3x`). |
+| `tonic:limits` | Comma list (e.g. `alcohol,sedatives,aphrodisiacs`) | none | Hard limits blocking matching items. |
+
+#### Example
+
+```text
+## tonic:alcohol=lightweight tonic:sleep=heavy tonic:sensitivity=high tonic:limits=sedatives
+```
+
+### 2. Data Block (`<<<TONIC_DATA>>>`)
+
+Create a disabled lorebook entry (`enabled: false`, `keys: []`, `forceActivation: false`) starting with `## APP IGNORE`. Export or import directly inside **Tonic › Settings › Lorebook Data**.
+
+```text
+## APP IGNORE
+<<<TONIC_DATA>>>
+[PROFILE: Mira]
+lorebook_id: char_mira
+alcohol: lightweight
+sleep: heavy
+sensitivity: high
+limits: sedatives
+<<<END_TONIC_DATA>>>
+```
+
+---
+
 ## Pulse Lorebook Data (`<<<PULSE_DATA>>>`)
 
 **Target:** Pulse 1.1.0+ (profile tags: 1.0.0+). **Known adults (18+) only** — tags and blocks never bypass the age gate.
@@ -1065,4 +1156,44 @@ default_anchor_kind: furniture
 default_anchor_label: bedpost
 default_anchor_slack: short
 <<<END_TETHER_DATA>>>
+```
+
+---
+
+## Drift Lorebook Data Format
+
+**Target:** Drift `1.0.0+`. **Known adults (18+) only** — tags and blocks never bypass the 3-check adult gate.
+
+Drift supports inline `## drift:` comment tags on adult contact lorebook entries and an optional disabled `<<<DRIFT_DATA>>>` block for saving and loading profiles across stories.
+
+### 1. Inline Tags (`## drift:`)
+
+Place on lines starting with `##` in a character's own lorebook entry (hidden from the story AI).
+
+| Tag | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `drift:willpower` | `very_weak`, `weak`, `normal`, `strong`, `very_strong`, `iron_will`, `hypnotist` | `normal` | Sets the subject's resistance multiplier in **Game Rolls** mode (`0.5×` to `5.0×`). |
+| `drift:consented` | `true`, `false` | `false` | Defaults `consented` ON (halves resistance and prevents failure backlash). |
+| `drift:likes` | Comma list (e.g. `trance,triggers,audio`) | none | Informational preference tags. |
+| `drift:limits` | Comma list (e.g. `denial,triggers,hypnosis`) | none | Hard limits enforced even in Sandbox mode (unioned with Pulse `profileSummary.limits`). |
+
+#### Example
+
+```text
+## drift:willpower=weak drift:consented=true drift:likes=trance,audio drift:limits=denial
+```
+
+### 2. Data Block (`<<<DRIFT_DATA>>>`)
+
+Create a disabled lorebook entry (`enabled: false`, `keys: []`, `forceActivation: false`) starting with `## APP IGNORE`. Export or import directly inside **Drift › Settings › Lorebook Data**.
+
+```text
+## APP IGNORE
+<<<DRIFT_DATA>>>
+[PROFILE: Mira]
+lorebook_id: char_mira
+willpower: weak
+consented: true
+limits: denial
+<<<END_DRIFT_DATA>>>
 ```
