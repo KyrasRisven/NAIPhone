@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.2.0
+version: 1.3.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "1.3.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -199,6 +199,7 @@ type TonicState = {
   };
   profiles: Record<string, TonicProfile>;
   customItems: TonicCatalogItem[];
+  lastLoreDataHash?: string;
   personas: Record<string, {
     chars: Record<string, CharTonicRecord>;
     roomAuras: RoomAuraRecord[];
@@ -598,6 +599,12 @@ let _applyTargetCid = "";
 let _applyAware = true;
 let _applyZone = "back";
 let _loreDataDraft = "";
+let _customNameDraft = "";
+let _customCueDraft = "";
+let _customTierDraft: ItemTier = "grounded";
+let _customDeliveryDraft: ItemDelivery = "consume";
+let _customIntoxDraft = "";
+let _customSleepDraft = "";
 let _lastQuickThreadId = "";
 let _lastQuickMemberIds: string[] = [];
 
@@ -731,6 +738,7 @@ function defaultState(): TonicState {
     },
     profiles: {},
     customItems: [],
+    lastLoreDataHash: "",
     personas: {},
     appliedPassages: []
   };
@@ -822,6 +830,7 @@ function normalizeLoadedState(raw: any): TonicState {
   }
   if (raw.profiles && typeof raw.profiles === "object") st.profiles = raw.profiles;
   if (Array.isArray(raw.customItems)) st.customItems = raw.customItems;
+  if (typeof raw.lastLoreDataHash === "string") st.lastLoreDataHash = raw.lastLoreDataHash;
   if (raw.personas && typeof raw.personas === "object") st.personas = raw.personas;
   if (Array.isArray(raw.appliedPassages)) st.appliedPassages = raw.appliedPassages.slice(-MAX_APPLIED_PASSAGES);
   return st;
@@ -1108,10 +1117,72 @@ async function refreshContactsAndAdult(): Promise<void> {
 // Lorebook Tags (`## tonic:`) & Data Block (`<<<TONIC_DATA>>>`)
 // ============================================================================
 
-async function refreshLoreTags(): Promise<void> {
+const MAX_CUSTOM_ITEMS = 60;
+const TONIC_LORE_ENTRY_NAME = "Tonic Data";
+const TONIC_LORE_PERMISSION_REASON = "Tonic saves profiles and custom items to a disabled <<<TONIC_DATA>>> Lorebook entry.";
+
+function tonicSlug(s: string): string {
+  const clean = String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
+  return clean || `item_${Math.abs(hashString(String(Date.now())))}`;
+}
+
+function parseBoolToken(v: string): boolean {
+  const s = String(v || "").trim().toLowerCase();
+  return s === "true" || s === "yes" || s === "1" || s === "on";
+}
+
+function parseCsvList(v: string, maxItems: number): string[] {
+  return String(v || "").split(",").map(x => x.trim()).filter(Boolean).slice(0, maxItems);
+}
+
+function parseKvPairs(v: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const parts = String(v || "").split(",");
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i].trim();
+    const eq = p.indexOf("=");
+    if (eq > 0) out[p.slice(0, eq).trim().toLowerCase()] = p.slice(eq + 1).trim();
+  }
+  return out;
+}
+
+async function readLorebookEntriesRaw(): Promise<any[]> {
+  try {
+    const lb = api && api.v1 ? (api.v1 as any).lorebook : null;
+    if (lb && typeof lb.entries === "function") {
+      const direct = await lb.entries();
+      if (Array.isArray(direct) && direct.length > 0) return direct;
+    }
+  } catch {}
   try {
     const res = await callHostRpc<any>("getLorebookEntries", { useCharacterSheets: true, includePictures: false }, 8000);
-    const entries = (res && Array.isArray(res.entries)) ? res.entries : (Array.isArray(res) ? res : []);
+    if (res && Array.isArray(res.entries)) return res.entries;
+    if (Array.isArray(res)) return res;
+  } catch {}
+  return [];
+}
+
+function collectTonicDataBlocks(entries: any[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const txt = String(entries[i]?.text || "");
+    if (!txt || txt.indexOf(TONIC_DATA_START) === -1) continue;
+    let pos = 0;
+    while (pos < txt.length) {
+      const s = txt.indexOf(TONIC_DATA_START, pos);
+      if (s === -1) break;
+      const e = txt.indexOf(TONIC_DATA_END, s + TONIC_DATA_START.length);
+      if (e === -1) break;
+      out.push(txt.slice(s, e + TONIC_DATA_END.length));
+      pos = e + TONIC_DATA_END.length;
+    }
+  }
+  return out;
+}
+
+async function refreshLoreTags(): Promise<void> {
+  try {
+    const entries = await readLorebookEntriesRaw();
     const map: Record<string, Partial<TonicProfile>> = {};
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
@@ -1142,7 +1213,84 @@ async function refreshLoreTags(): Promise<void> {
       if (Object.keys(found).length > 0) map[String(e.id)] = found;
     }
     _loreTagsById = map;
+
+    const blocks = collectTonicDataBlocks(entries);
+    if (blocks.length > 0) {
+      const joined = blocks.join("\n\n");
+      const hash = String(hashString(joined));
+      const state = await loadState();
+      if (hash && hash !== state.lastLoreDataHash) {
+        const imp = importLorebookBlock(state, joined);
+        state.lastLoreDataHash = hash;
+        if (imp.total > 0) await saveState(state);
+      }
+    }
   } catch {}
+}
+
+function serializeCustomItemLines(item: TonicCatalogItem): string[] {
+  const lines: string[] = [];
+  lines.push(`[ITEM: ${item.name}]`);
+  lines.push(`id: ${item.id}`);
+  lines.push(`name: ${item.name}`);
+  if (item.emoji) lines.push(`emoji: ${item.emoji}`);
+  lines.push(`tier: ${item.tier}`);
+  lines.push(`delivery: ${item.delivery}`);
+  lines.push(`price: ${Math.max(0, Math.round(Number(item.price) || 0))}`);
+  lines.push(`onset: ${Math.max(1, Math.round(Number(item.onsetMin) || 10))}`);
+  lines.push(`peak: ${Math.max(5, Math.round(Number(item.peakMin) || 45))}`);
+  lines.push(`fade: ${Math.max(5, Math.round(Number(item.fadeMin) || 30))}`);
+  if (item.defaultZone) lines.push(`zone: ${item.defaultZone}`);
+  if (item.intoxDelta) lines.push(`intox: ${item.intoxDelta}`);
+  if (item.sleepDepthDelta) lines.push(`sleep: ${item.sleepDepthDelta}`);
+  if (item.tirednessDelta) lines.push(`tiredness: ${item.tirednessDelta}`);
+  if (item.hungerDelta) lines.push(`hunger: ${item.hungerDelta}`);
+  if (item.hangoverReliefMin) lines.push(`hangover_relief: ${item.hangoverReliefMin}`);
+  if (item.afterEffect && item.afterEffect !== "none") lines.push(`after_effect: ${item.afterEffect}`);
+  if (item.cueText) lines.push(`cue: ${item.cueText}`);
+  if (Array.isArray(item.visualTags) && item.visualTags.length > 0) lines.push(`visual_tags: ${item.visualTags.join(", ")}`);
+  if (Array.isArray(item.adultVisualTags) && item.adultVisualTags.length > 0) lines.push(`adult_visual_tags: ${item.adultVisualTags.join(", ")}`);
+  const pu = item.pulse;
+  if (pu && typeof pu === "object") {
+    if (pu.scaleMods && typeof pu.scaleMods === "object") {
+      const sp = Object.keys(pu.scaleMods)
+        .filter(k => Number.isFinite(Number((pu.scaleMods as any)[k])))
+        .map(k => `${k}=${(pu.scaleMods as any)[k]}`);
+      if (sp.length > 0) lines.push(`pulse_scales: ${sp.join(", ")}`);
+    }
+    if (Array.isArray(pu.traitsAdd) && pu.traitsAdd.length > 0) lines.push(`pulse_traits: ${pu.traitsAdd.join(", ")}`);
+    if (Array.isArray(pu.traitsSuppress) && pu.traitsSuppress.length > 0) lines.push(`pulse_suppress: ${pu.traitsSuppress.join(", ")}`);
+    if (Array.isArray(pu.erogenousAdd) && pu.erogenousAdd.length > 0) lines.push(`pulse_erogenous: ${pu.erogenousAdd.join(", ")}`);
+    if (Array.isArray(pu.triggerWordsAdd) && pu.triggerWordsAdd.length > 0) lines.push(`pulse_triggers: ${pu.triggerWordsAdd.join(", ")}`);
+    if (typeof pu.excitationBurst === "number" && pu.excitationBurst !== 0) lines.push(`pulse_burst: ${pu.excitationBurst}`);
+    if (pu.brakeRelease && pu.brakeRelease.kind && Number.isFinite(pu.brakeRelease.delta)) {
+      lines.push(`pulse_brake_release: ${pu.brakeRelease.kind}:${pu.brakeRelease.delta}`);
+    }
+    if (pu.stimulus && Number.isFinite(pu.stimulus.intensity)) {
+      const stParts = [`intensity=${pu.stimulus.intensity}`];
+      if (pu.stimulus.pattern) stParts.push(`pattern=${pu.stimulus.pattern}`);
+      if (pu.stimulus.edgingCap === true) stParts.push("edgingCap=true");
+      if (pu.stimulus.label) stParts.push(`label=${pu.stimulus.label}`);
+      lines.push(`pulse_stimulus: ${stParts.join(", ")}`);
+    }
+    if (pu.empathyLink) {
+      if (pu.linkConfig && typeof pu.linkConfig === "object") {
+        const lc = pu.linkConfig;
+        const lParts: string[] = [];
+        if (lc.direction) lParts.push(`direction=${lc.direction}`);
+        if (lc.transfer) lParts.push(`transfer=${lc.transfer}`);
+        if (lc.strength) lParts.push(`strength=${lc.strength}`);
+        if (lc.feel) lParts.push(`feel=${lc.feel}`);
+        if (lc.climaxMode) lParts.push(`climaxMode=${lc.climaxMode}`);
+        if (lc.resonance === true) lParts.push("resonance=true");
+        if (lc.note) lParts.push(`note=${lc.note}`);
+        lines.push(`pulse_link: ${lParts.length > 0 ? lParts.join(", ") : "true"}`);
+      } else {
+        lines.push("pulse_link: true");
+      }
+    }
+  }
+  return lines;
 }
 
 function exportLorebookBlock(state: TonicState): string {
@@ -1157,39 +1305,275 @@ function exportLorebookBlock(state: TonicState): string {
     if (p.limits.length > 0) out.push(`limits: ${p.limits.join(", ")}`);
     out.push("");
   }
+  const customs = Array.isArray(state.customItems) ? state.customItems : [];
+  for (let i = 0; i < customs.length; i++) {
+    const it = customs[i];
+    if (!it || !it.name) continue;
+    const lines = serializeCustomItemLines(it);
+    for (let j = 0; j < lines.length; j++) out.push(lines[j]);
+    out.push("");
+  }
   out.push(TONIC_DATA_END);
   return out.join("\n");
 }
 
-function importLorebookBlock(state: TonicState, text: string): number {
-  const raw = String(text || "");
-  const s = raw.indexOf(TONIC_DATA_START);
-  const e = raw.indexOf(TONIC_DATA_END);
-  if (s === -1 || e === -1 || e <= s) return 0;
-  const lines = raw.slice(s + TONIC_DATA_START.length, e).split("\n");
-  let count = 0;
-  let cur: Record<string, string> = {};
-  let inProf = false;
-  const flush = () => {
-    if (inProf && cur.lorebook_id) {
-      const p = ensureProfile(state, cur.lorebook_id);
-      if (["non_drinker", "lightweight", "normal", "heavy", "immune"].includes(cur.alcohol)) p.alcoholTolerance = cur.alcohol as AlcoholTolerance;
-      if (["light", "normal", "heavy"].includes(cur.sleep)) p.sleepProfile = cur.sleep as SleepProfile;
-      if (["low", "normal", "high"].includes(cur.sensitivity)) p.drugSensitivity = cur.sensitivity as DrugSensitivity;
-      if (cur.limits) p.limits = cur.limits.split(",").map(x => x.trim()).filter(Boolean).slice(0, 8);
-      count++;
-    }
-    cur = {};
+function parseCustomItemSection(cur: Record<string, string>, headerName: string): TonicCatalogItem | null {
+  const name = safeStr(cur.name || headerName, 60);
+  if (!name) return null;
+  let id = safeStr(cur.id || "", 48).toLowerCase().replace(/[^a-z0-9_-]/g, "_").replace(/^_+|_+$/g, "");
+  if (!id) id = `custom_${tonicSlug(name)}`;
+  if (BUILTIN_CATALOG.some(b => b.id === id)) id = `custom_${id}`;
+
+  const rawTier = String(cur.tier || "grounded").toLowerCase();
+  const tier: ItemTier = ["grounded", "drink", "fantasy", "intimate"].includes(rawTier) ? (rawTier as ItemTier) : "grounded";
+  const rawDel = String(cur.delivery || "consume").toLowerCase();
+  const delivery: ItemDelivery = ["consume", "drink", "topical", "aura"].includes(rawDel) ? (rawDel as ItemDelivery) : "consume";
+  const num = (v: string | undefined, def: number, min: number, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clamp(Math.round(n), min, max) : def;
   };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line || line.startsWith("#")) continue;
-    if (/^\[PROFILE:/i.test(line)) { flush(); inProf = true; continue; }
-    const kv = line.match(/^([a-z_]+):\s*(.*)$/i);
-    if (kv) cur[kv[1].toLowerCase()] = kv[2].trim();
+  const optNum = (v: string | undefined, min: number, max: number): number | undefined => {
+    if (v === undefined || v === "") return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n !== 0 ? clamp(Math.round(n), min, max) : undefined;
+  };
+
+  const item: TonicCatalogItem = {
+    id,
+    name,
+    emoji: safeStr(cur.emoji || (tier === "intimate" ? "💜" : tier === "fantasy" ? "✨" : delivery === "drink" ? "🍹" : "🧪"), 8),
+    tier,
+    delivery,
+    price: num(cur.price, 25, 0, 9999),
+    onsetMin: num(cur.onset || cur.onsetmin, 10, 1, 240),
+    peakMin: num(cur.peak || cur.peakmin, 45, 5, 720),
+    fadeMin: num(cur.fade || cur.fademin, 30, 5, 720),
+    cueText: safeStr(cur.cue || cur.cuetext || `affected by ${name}`, 160),
+    visualTags: parseCsvList(cur.visual_tags || cur.visualtags || "", 6),
+    isCustom: true
+  };
+
+  const zone = safeStr(cur.zone || cur.defaultzone || "", 40);
+  if (zone) item.defaultZone = zone;
+  const intox = optNum(cur.intox || cur.intoxdelta, -100, 100);
+  if (intox !== undefined) item.intoxDelta = intox;
+  const sleep = optNum(cur.sleep || cur.sleepdepthdelta, -100, 100);
+  if (sleep !== undefined) item.sleepDepthDelta = sleep;
+  const tired = optNum(cur.tiredness || cur.tirednessdelta, -100, 100);
+  if (tired !== undefined) item.tirednessDelta = tired;
+  const hunger = optNum(cur.hunger || cur.hungerdelta, -100, 100);
+  if (hunger !== undefined) item.hungerDelta = hunger;
+  const hr = optNum(cur.hangover_relief || cur.hangoverreliefmin, 0, 720);
+  if (hr !== undefined) item.hangoverReliefMin = hr;
+  const ae = String(cur.after_effect || cur.aftereffect || "").toLowerCase();
+  if (ae === "crash" || ae === "mild_hangover" || ae === "none") item.afterEffect = ae;
+  const adultTags = parseCsvList(cur.adult_visual_tags || cur.adultvisualtags || "", 6);
+  if (adultTags.length > 0) item.adultVisualTags = adultTags;
+
+  const pulse: NonNullable<TonicCatalogItem["pulse"]> = {};
+  let hasPulse = false;
+  if (cur.pulse_scales) {
+    const kv = parseKvPairs(cur.pulse_scales);
+    const sm: Record<string, number> = {};
+    for (const k of ["drive", "focus", "risk", "sensitivity", "toyresponse"]) {
+      const targetKey = k === "toyresponse" ? "toyResponse" : k;
+      if (kv[k] !== undefined) {
+        const val = Number(kv[k]);
+        if (Number.isFinite(val)) sm[targetKey] = clamp(val, 0.25, 2.5);
+      }
+    }
+    if (Object.keys(sm).length > 0) { pulse.scaleMods = sm; hasPulse = true; }
   }
-  flush();
-  return count;
+  if (cur.pulse_traits) {
+    const t = parseCsvList(cur.pulse_traits, 6);
+    if (t.length > 0) { pulse.traitsAdd = t; hasPulse = true; }
+  }
+  if (cur.pulse_suppress) {
+    const t = parseCsvList(cur.pulse_suppress, 6);
+    if (t.length > 0) { pulse.traitsSuppress = t; hasPulse = true; }
+  }
+  if (cur.pulse_erogenous) {
+    const t = parseCsvList(cur.pulse_erogenous, 5);
+    if (t.length > 0) { pulse.erogenousAdd = t; hasPulse = true; }
+  }
+  if (cur.pulse_triggers) {
+    const t = parseCsvList(cur.pulse_triggers, 6);
+    if (t.length > 0) { pulse.triggerWordsAdd = t; hasPulse = true; }
+  }
+  if (cur.pulse_burst !== undefined && cur.pulse_burst !== "") {
+    const b = Number(cur.pulse_burst);
+    if (Number.isFinite(b) && b !== 0) { pulse.excitationBurst = clamp(Math.round(b), -40, 40); hasPulse = true; }
+  }
+  if (cur.pulse_brake_release) {
+    const parts = cur.pulse_brake_release.split(":");
+    const kind = String(parts[0] || "").trim().toLowerCase();
+    const delta = Number(parts[1]);
+    if ((kind === "focus" || kind === "risk") && Number.isFinite(delta)) {
+      pulse.brakeRelease = { kind, delta: clamp(Math.round(delta), 0, 40) };
+      hasPulse = true;
+    }
+  }
+  if (cur.pulse_stimulus) {
+    const kv = parseKvPairs(cur.pulse_stimulus);
+    const intensity = Number(kv.intensity);
+    if (Number.isFinite(intensity) && intensity > 0) {
+      pulse.stimulus = {
+        intensity: clamp(Math.round(intensity), 1, 100),
+        ...(kv.pattern ? { pattern: safeStr(kv.pattern, 32) } : {}),
+        ...(parseBoolToken(kv.edgingcap || kv.edging || "") ? { edgingCap: true } : {}),
+        ...(kv.label ? { label: safeStr(kv.label, 80) } : {})
+      };
+      hasPulse = true;
+    }
+  }
+  if (cur.pulse_link) {
+    const rawLink = cur.pulse_link.trim();
+    if (parseBoolToken(rawLink)) {
+      pulse.empathyLink = true;
+      hasPulse = true;
+    } else if (rawLink.indexOf("=") !== -1) {
+      const kv = parseKvPairs(rawLink);
+      pulse.empathyLink = true;
+      pulse.linkConfig = {
+        ...(kv.direction === "one_way" || kv.direction === "two_way" ? { direction: kv.direction } : {}),
+        ...(kv.transfer ? { transfer: safeStr(kv.transfer, 32) } : {}),
+        ...(kv.strength ? { strength: safeStr(kv.strength, 32) } : {}),
+        ...(kv.feel ? { feel: safeStr(kv.feel, 32) } : {}),
+        ...(kv.climaxmode ? { climaxMode: safeStr(kv.climaxmode, 32) } : {}),
+        ...(parseBoolToken(kv.resonance || "") ? { resonance: true } : {}),
+        ...(kv.note ? { note: safeStr(kv.note, 80) } : {})
+      };
+      hasPulse = true;
+    }
+  }
+  if (hasPulse) item.pulse = pulse;
+  return item;
+}
+
+function importLorebookBlock(state: TonicState, text: string): { profiles: number; items: number; total: number } {
+  const raw = String(text || "");
+  let profiles = 0;
+  let items = 0;
+  let pos = 0;
+  if (!Array.isArray(state.customItems)) state.customItems = [];
+
+  while (pos < raw.length) {
+    const s = raw.indexOf(TONIC_DATA_START, pos);
+    if (s === -1) break;
+    const e = raw.indexOf(TONIC_DATA_END, s + TONIC_DATA_START.length);
+    if (e === -1 || e <= s) break;
+    const lines = raw.slice(s + TONIC_DATA_START.length, e).split(/\r?\n/);
+    let cur: Record<string, string> = {};
+    let sectionKind: "none" | "profile" | "item" = "none";
+    let headerName = "";
+    const flush = () => {
+      if (sectionKind === "profile" && cur.lorebook_id) {
+        const p = ensureProfile(state, cur.lorebook_id);
+        if (["non_drinker", "lightweight", "normal", "heavy", "immune"].includes(cur.alcohol)) p.alcoholTolerance = cur.alcohol as AlcoholTolerance;
+        if (["light", "normal", "heavy"].includes(cur.sleep)) p.sleepProfile = cur.sleep as SleepProfile;
+        if (["low", "normal", "high"].includes(cur.sensitivity)) p.drugSensitivity = cur.sensitivity as DrugSensitivity;
+        if (cur.limits) p.limits = parseCsvList(cur.limits, 8);
+        profiles++;
+      } else if (sectionKind === "item") {
+        const parsed = parseCustomItemSection(cur, headerName);
+        if (parsed) {
+          const idx = state.customItems.findIndex(x => x && x.id === parsed.id);
+          if (idx >= 0) {
+            state.customItems[idx] = parsed;
+            items++;
+          } else if (state.customItems.length < MAX_CUSTOM_ITEMS) {
+            state.customItems.push(parsed);
+            items++;
+          }
+        }
+      }
+      cur = {};
+    };
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line || line.startsWith("#")) continue;
+      const pMatch = line.match(/^\[PROFILE(?:\s*:\s*([^\]]+))?\]$/i);
+      if (pMatch) { flush(); sectionKind = "profile"; headerName = String(pMatch[1] || "").trim(); continue; }
+      const iMatch = line.match(/^\[ITEM(?:\s*:\s*([^\]]+))?\]$/i);
+      if (iMatch) { flush(); sectionKind = "item"; headerName = String(iMatch[1] || "").trim(); continue; }
+      const kv = line.match(/^([a-z0-9_]+):\s*(.*)$/i);
+      if (kv) cur[kv[1].toLowerCase()] = kv[2].trim();
+    }
+    flush();
+    pos = e + TONIC_DATA_END.length;
+  }
+  return { profiles, items, total: profiles + items };
+}
+
+async function loreEditAllowed(ask: boolean): Promise<boolean> {
+  try {
+    const p = api && api.v1 ? (api.v1 as any).permissions : null;
+    if (!p || typeof p.has !== "function") return true;
+    if (await p.has("lorebookEdit")) return true;
+    if (!ask || typeof p.request !== "function") return false;
+    return !!(await p.request("lorebookEdit", TONIC_LORE_PERMISSION_REASON));
+  } catch {
+    return false;
+  }
+}
+
+async function saveTonicDataToLorebook(state: TonicState): Promise<{ ok: boolean; mode?: "created" | "updated"; reason?: string }> {
+  const block = exportLorebookBlock(state);
+  _loreDataDraft = block;
+  const lb = api && api.v1 ? (api.v1 as any).lorebook : null;
+  if (!lb || typeof lb.entries !== "function") {
+    return { ok: false, reason: "Direct Lorebook editing is unavailable here — copy the exported block from the text box." };
+  }
+  if (!(await loreEditAllowed(true))) {
+    return { ok: false, reason: "Lorebook edit permission was declined — copy the exported block from the text box." };
+  }
+  try {
+    const entries: any[] = (await lb.entries()) || [];
+    const target = entries.find((e: any) => e && typeof e.text === "string" && e.text.indexOf(TONIC_DATA_START) !== -1);
+    if (target && target.id) {
+      const oldText = String(target.text || "");
+      const s = oldText.indexOf(TONIC_DATA_START);
+      const e = oldText.indexOf(TONIC_DATA_END, s);
+      const newText = (s !== -1 && e !== -1 && e > s)
+        ? (oldText.slice(0, s) + block + oldText.slice(e + TONIC_DATA_END.length))
+        : (oldText.trimEnd() + "\n" + block);
+      if (typeof lb.updateEntry === "function") {
+        await lb.updateEntry(target.id, { text: newText });
+      } else {
+        await lb.removeEntry(target.id);
+        await lb.createEntry({ ...target, text: newText });
+      }
+      state.lastLoreDataHash = String(hashString(block));
+      await saveState(state);
+      return { ok: true, mode: "updated" };
+    }
+    const newId = (api.v1 as any).uuid ? (api.v1 as any).uuid() : nextId("tn_lb");
+    await lb.createEntry({
+      id: newId,
+      displayName: TONIC_LORE_ENTRY_NAME,
+      text: `## APP IGNORE\n${block}`,
+      keys: [],
+      enabled: false,
+      forceActivation: false
+    });
+    state.lastLoreDataHash = String(hashString(block));
+    await saveState(state);
+    return { ok: true, mode: "created" };
+  } catch (err) {
+    return { ok: false, reason: `Lorebook save failed: ${String((err as any)?.message || err)}` };
+  }
+}
+
+async function loadTonicDataFromLorebook(state: TonicState): Promise<{ profiles: number; items: number; total: number; found: boolean }> {
+  const entries = await readLorebookEntriesRaw();
+  const blocks = collectTonicDataBlocks(entries);
+  if (blocks.length === 0) return { profiles: 0, items: 0, total: 0, found: false };
+  const joined = blocks.join("\n\n");
+  const res = importLorebookBlock(state, joined);
+  state.lastLoreDataHash = String(hashString(joined));
+  _loreDataDraft = exportLorebookBlock(state);
+  await saveState(state);
+  return { ...res, found: true };
 }
 
 // ============================================================================
@@ -2698,8 +3082,39 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
   if (!filters.some(f => f.id === _cabinetFilter)) _cabinetFilter = "grounded";
 
   const items = _cabinetFilter === "custom"
-    ? state.customItems
+    ? (state.customItems || []).filter(it => it && (it.tier !== "intimate" || allowAdult))
     : getAllCatalogItems(state).filter(it => !it.isCustom && it.tier === _cabinetFilter);
+
+  const customBuilder: ExtUiNode[] = _cabinetFilter === "custom" ? [
+    ui.box([
+      ui.text("Create Custom Tonic", { fontSize: "12px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+      ui.input("custom_name", _customNameDraft, "Name (e.g. Moonberry Tea)", {
+        style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px", marginBottom: "4px" }
+      }),
+      ui.input("custom_cue", _customCueDraft, "Effect cue (e.g. warm lavender calm)", {
+        style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px", marginBottom: "4px" }
+      }),
+      ui.row([
+        ui.btn(`Tier: ${_customTierDraft}`, "custom:cycle-tier", {
+          style: { flex: "1", background: "#334155", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "10px", fontWeight: "600" }
+        }),
+        ui.btn(`Delivery: ${_customDeliveryDraft}`, "custom:cycle-delivery", {
+          style: { flex: "1", background: "#334155", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "10px", fontWeight: "600" }
+        })
+      ], { gap: "4px", marginBottom: "4px" }),
+      ui.row([
+        ui.input("custom_intox", _customIntoxDraft, "Intox ± (opt)", {
+          style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 6px", fontSize: "16px" }
+        }),
+        ui.input("custom_sleep", _customSleepDraft, "Sleep ± (opt)", {
+          style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 6px", fontSize: "16px" }
+        })
+      ], { gap: "4px", marginBottom: "6px" }),
+      ui.btn("+ Add Custom Tonic", "custom:add", {
+        style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px", fontWeight: "700" }
+      })
+    ], { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(94,234,212,0.28)", borderRadius: "8px", padding: "8px" })
+  ] : [];
 
   return ui.col([
     ui.row([
@@ -2726,6 +3141,7 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
     ], { padding: "0 10px 4px" }),
 
     ui.col([
+      ...customBuilder,
       ...items.map(it => {
         const dIcon = it.delivery === "drink" ? "🥤" : it.delivery === "topical" ? "🧴" : it.delivery === "aura" ? "🌫️" : "🧪";
         return ui.row([
@@ -2733,11 +3149,15 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
             ui.text(`${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
             ui.text(`${dIcon} ${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "9px", color: "#94a3b8", margin: "2px 0 0" })
           ], { flex: "1", gap: "0px" }),
+          ...(it.isCustom ? [ui.btn("✕", "custom:delete", {
+            payload: { itemId: it.id },
+            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "5px 8px", fontSize: "10px", fontWeight: "700" }
+          })] : []),
           ui.btn(it.delivery === "aura" ? "Deploy" : "Apply", "cabinet:apply", {
             payload: { itemId: it.id, contactId: targetCid },
             style: { background: it.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "10px", fontWeight: "600" }
           })
-        ], { alignItems: "center", gap: "8px", padding: "8px", background: "rgba(30,41,59,0.92)", borderRadius: "8px" });
+        ], { alignItems: "center", gap: "6px", padding: "8px", background: "rgba(30,41,59,0.92)", borderRadius: "8px" });
       }),
       ...(items.length === 0 ? [ui.text("No items in this category yet.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "12px" })] : [])
     ], { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })
@@ -2804,7 +3224,11 @@ function buildSettingsScreen(state: TonicState): ExtUiNode {
         ui.row([
           ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
           ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
-        ], { gap: "6px", marginTop: "6px" })
+        ], { gap: "6px", marginTop: "6px" }),
+        ui.row([
+          ui.btn("💾 Save to Lorebook", "lore:save-entry", { style: { flex: "1", background: "#1d4ed8", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "600" } }),
+          ui.btn("📥 Load from Lorebook", "lore:load-entry", { style: { flex: "1", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "600" } })
+        ], { gap: "6px", marginTop: "4px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
     ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
   ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
@@ -2876,6 +3300,10 @@ async function handleAppEvent(data: any): Promise<void> {
   const state = await loadState();
 
   if (typeof drafts.lore_block === "string") _loreDataDraft = drafts.lore_block;
+  if (typeof drafts.custom_name === "string") _customNameDraft = drafts.custom_name;
+  if (typeof drafts.custom_cue === "string") _customCueDraft = drafts.custom_cue;
+  if (typeof drafts.custom_intox === "string") _customIntoxDraft = drafts.custom_intox;
+  if (typeof drafts.custom_sleep === "string") _customSleepDraft = drafts.custom_sleep;
 
   if (actionId === "nav:dashboard") { _screen = "dashboard"; await renderScreen(); return; }
   if (actionId === "nav:settings") { _screen = "settings"; await renderScreen(); return; }
@@ -3049,6 +3477,71 @@ async function handleAppEvent(data: any): Promise<void> {
     }
     return;
   }
+  if (actionId === "custom:cycle-tier") {
+    const order: ItemTier[] = ["grounded", "drink", "fantasy", "intimate"];
+    _customTierDraft = order[(order.indexOf(_customTierDraft) + 1) % order.length];
+    await renderScreen();
+    return;
+  }
+  if (actionId === "custom:cycle-delivery") {
+    const order: ItemDelivery[] = ["consume", "drink", "topical", "aura"];
+    _customDeliveryDraft = order[(order.indexOf(_customDeliveryDraft) + 1) % order.length];
+    await renderScreen();
+    return;
+  }
+  if (actionId === "custom:add") {
+    const name = safeStr(_customNameDraft, 60);
+    if (!name) { toast("Enter a name for the custom tonic.", "warning"); return; }
+    if (!Array.isArray(state.customItems)) state.customItems = [];
+    if (state.customItems.length >= MAX_CUSTOM_ITEMS) {
+      toast(`Custom item limit reached (${MAX_CUSTOM_ITEMS}).`, "warning");
+      return;
+    }
+    let id = `custom_${tonicSlug(name)}`;
+    let suffix = 2;
+    while (state.customItems.some(x => x && x.id === id) || BUILTIN_CATALOG.some(b => b.id === id)) {
+      id = `custom_${tonicSlug(name)}_${suffix++}`;
+    }
+    const parsedIntox = Number(_customIntoxDraft);
+    const parsedSleep = Number(_customSleepDraft);
+    const newItem: TonicCatalogItem = {
+      id,
+      name,
+      emoji: _customTierDraft === "intimate" ? "💜" : _customTierDraft === "fantasy" ? "✨" : _customDeliveryDraft === "drink" ? "🍹" : "🧪",
+      tier: _customTierDraft,
+      delivery: _customDeliveryDraft,
+      price: 25,
+      onsetMin: 10,
+      peakMin: 45,
+      fadeMin: 30,
+      cueText: safeStr(_customCueDraft || `affected by ${name}`, 160),
+      visualTags: [],
+      ...(Number.isFinite(parsedIntox) && parsedIntox !== 0 ? { intoxDelta: clamp(Math.round(parsedIntox), -100, 100) } : {}),
+      ...(Number.isFinite(parsedSleep) && parsedSleep !== 0 ? { sleepDepthDelta: clamp(Math.round(parsedSleep), -100, 100) } : {}),
+      isCustom: true
+    };
+    state.customItems.push(newItem);
+    _customNameDraft = "";
+    _customCueDraft = "";
+    _customIntoxDraft = "";
+    _customSleepDraft = "";
+    await saveState(state);
+    toast(`Added custom tonic "${name}".`, "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "custom:delete") {
+    const itemId = String(payload.itemId || "");
+    if (!itemId || !Array.isArray(state.customItems)) return;
+    const prev = state.customItems.length;
+    state.customItems = state.customItems.filter(x => x && x.id !== itemId);
+    if (state.customItems.length !== prev) {
+      await saveState(state);
+      toast("Removed custom tonic.", "info");
+      await renderScreen();
+    }
+    return;
+  }
   if (actionId === "lore:export") {
     _loreDataDraft = exportLorebookBlock(state);
     toast("Exported <<<TONIC_DATA>>> block.", "success");
@@ -3056,9 +3549,21 @@ async function handleAppEvent(data: any): Promise<void> {
     return;
   }
   if (actionId === "lore:import") {
-    const n = importLorebookBlock(state, _loreDataDraft);
+    const res = importLorebookBlock(state, _loreDataDraft);
     await saveState(state);
-    toast(n > 0 ? `Imported ${n} profile(s).` : "No valid <<<TONIC_DATA>>> block.", n > 0 ? "success" : "warning");
+    toast(res.total > 0 ? `Imported ${res.profiles} profile(s) and ${res.items} item(s).` : "No valid <<<TONIC_DATA>>> block.", res.total > 0 ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "lore:save-entry") {
+    const res = await saveTonicDataToLorebook(state);
+    toast(res.ok ? `${res.mode === "created" ? "Created" : "Updated"} "${TONIC_LORE_ENTRY_NAME}" Lorebook entry.` : (res.reason || "Save failed."), res.ok ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "lore:load-entry") {
+    const res = await loadTonicDataFromLorebook(state);
+    toast(res.found ? `Loaded ${res.profiles} profile(s) and ${res.items} custom item(s) from Lorebook.` : "No <<<TONIC_DATA>>> entry found in Lorebook.", res.found ? "success" : "warning");
     await renderScreen();
     return;
   }

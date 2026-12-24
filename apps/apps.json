@@ -84,7 +84,7 @@
       "id": "tonic",
       "name": "Tonic",
       "emoji": "🧪",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "file": "apps/tonic/NAIPhone-ExtApp-Tonic.naiscript",
       "lorebookDoc": "apps/tonic/Tonic-Lorebook-Data-Format.md",
       "about": "Consumables, drinks, room auras, intoxication, and sleep depth: onset-peak-fade effects, hangovers, and wake checks, with optional adult tonics when adult content is on."

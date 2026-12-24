@@ -100,9 +100,28 @@ function createHarness(opts = {}) {
   const hooks = new Map();
   let appListener = null;
 
+  const lorebookDb = opts.lorebookDb ? opts.lorebookDb : [];
   const api = {
     v1: {
       script: { id: "naiphone-ext-tonic" },
+      uuid: () => `uuid_${Math.random().toString(36).slice(2, 10)}`,
+      permissions: {
+        has: async () => true,
+        request: async () => true
+      },
+      lorebook: {
+        entries: async () => lorebookDb.map(e => ({ ...e })),
+        createEntry: async rec => { lorebookDb.push({ ...rec }); return rec; },
+        updateEntry: async (id, patch) => {
+          const idx = lorebookDb.findIndex(e => e.id === id);
+          if (idx >= 0) lorebookDb[idx] = { ...lorebookDb[idx], ...patch };
+          return lorebookDb[idx];
+        },
+        removeEntry: async id => {
+          const idx = lorebookDb.findIndex(e => e.id === id);
+          if (idx >= 0) lorebookDb.splice(idx, 1);
+        }
+      },
       storyStorage: {
         get: async k => storyStorage.has(k) ? storyStorage.get(k) : null,
         set: async (k, v) => { storyStorage.set(k, v); }
@@ -199,6 +218,7 @@ function createHarness(opts = {}) {
 
   return {
     host,
+    lorebookDb,
     storyStorage,
     historyStorage,
     hooks,
@@ -537,7 +557,100 @@ async function runTests() {
     console.log("PASS 11: Expanded 39-item catalog, negative intoxDelta, mild_hangover, new Pulse bus extensions & limits");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (11/11)");
+  // 12. Custom items creator, [ITEM: ...] export/import (including pulse_*), built-in ID collision prefixing, direct lorebook save/update/load/auto-load & delete
+  {
+    const sharedDb = [];
+    const h = createHarness({ lorebookDb: sharedDb });
+    await h.boot();
+    await h.open();
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "custom" });
+    // Verify custom tab inputs use 16px for iOS Safari
+    (function walk(n) {
+      if (!n) return;
+      if (n.kind === "textInput" || n.kind === "multilineTextInput") {
+        assert.equal(n.style?.fontSize, "16px", `Custom input ${n.fieldKey} must use fontSize 16px`);
+      }
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    })(h.host.lastRender.root);
+
+    // Add custom item via UI action
+    await h.act("custom:cycle-tier"); // grounded -> drink
+    await h.act("custom:cycle-tier"); // drink -> fantasy
+    await h.act("custom:add", {}, { custom_name: "Moonberry Tea", custom_cue: "lavender dreamy calm", custom_sleep: "28" });
+    const created = h.getState().customItems.find(x => x.name === "Moonberry Tea");
+    assert.ok(created && created.tier === "fantasy" && created.sleepDepthDelta === 28 && created.isCustom === true);
+
+    // Save directly to Lorebook -> creates disabled ## APP IGNORE entry "Tonic Data"
+    await h.act("nav:settings");
+    await h.act("lore:save-entry");
+    assert.equal(sharedDb.length, 1);
+    assert.equal(sharedDb[0].displayName, "Tonic Data");
+    assert.equal(sharedDb[0].enabled, false);
+    assert.equal(sharedDb[0].forceActivation, false);
+    assert.ok(Array.isArray(sharedDb[0].keys) && sharedDb[0].keys.length === 0);
+    assert.ok(sharedDb[0].text.includes("## APP IGNORE") && sharedDb[0].text.includes("[ITEM: Moonberry Tea]"));
+
+    // Import rich custom item with pulse_* fields & built-in ID collision prefixing
+    const richBlock = [
+      "<<<TONIC_DATA>>>",
+      "[PROFILE: Mira]",
+      "lorebook_id: char_mira",
+      "alcohol: heavy",
+      "sleep: light",
+      "[ITEM: Astral Elixir]",
+      "id: coffee",
+      "name: Astral Elixir",
+      "tier: intimate",
+      "delivery: consume",
+      "price: 90",
+      "onset: 5",
+      "peak: 50",
+      "fade: 25",
+      "cue: starlit shimmer",
+      "visual_tags: flushed cheeks",
+      "pulse_scales: sensitivity=1.5, drive=1.3",
+      "pulse_traits: glowing_eyes",
+      "pulse_suppress: stoic",
+      "pulse_triggers: starlight, hush",
+      "pulse_burst: 10",
+      "pulse_brake_release: risk:15",
+      "pulse_stimulus: intensity=40, pattern=wave, edgingCap=true, label=Astral Pulse",
+      "pulse_link: direction=one_way, strength=amplified, resonance=true, climaxMode=mirror, feel=vivid_sensation, note=Astral Link",
+      "<<<END_TONIC_DATA>>>"
+    ].join("\n");
+    await h.act("lore:import", {}, { lore_block: richBlock });
+    const astral = h.getState().customItems.find(x => x.name === "Astral Elixir");
+    assert.ok(astral && astral.id === "custom_coffee", "Built-in ID collision must prefix custom_");
+    assert.equal(astral.pulse.scaleMods.sensitivity, 1.5);
+    assert.deepEqual(astral.pulse.traitsAdd, ["glowing_eyes"]);
+    assert.deepEqual(astral.pulse.traitsSuppress, ["stoic"]);
+    assert.deepEqual(astral.pulse.triggerWordsAdd, ["starlight", "hush"]);
+    assert.equal(astral.pulse.stimulus.edgingCap, true);
+    assert.equal(astral.pulse.linkConfig.direction, "one_way");
+    assert.equal(astral.pulse.linkConfig.resonance, true);
+
+    // Save again -> updates existing entry in place (still length 1)
+    await h.act("lore:save-entry");
+    assert.equal(sharedDb.length, 1);
+    assert.ok(sharedDb[0].text.includes("[ITEM: Astral Elixir]") && sharedDb[0].text.includes("pulse_stimulus:"));
+
+    // Fresh story harness auto-loads profiles & custom items from sharedDb on boot
+    const h2 = createHarness({ lorebookDb: sharedDb });
+    await h2.boot();
+    assert.equal(h2.getState().profiles.char_mira.alcoholTolerance, "heavy");
+    assert.ok(h2.getState().customItems.some(x => x.name === "Moonberry Tea"));
+    assert.ok(h2.getState().customItems.some(x => x.name === "Astral Elixir" && x.pulse?.stimulus?.edgingCap === true));
+
+    // Delete custom item
+    await h2.act("nav:cabinet", { targetCid: "char_mira" });
+    await h2.act("cabinet:filter", { filter: "custom" });
+    await h2.act("custom:delete", { itemId: created.id });
+    assert.ok(!h2.getState().customItems.some(x => x.id === created.id));
+    console.log("PASS 12: Custom items creator, [ITEM: ...] round-trip, pulse_* fields & Lorebook save/load/auto-load");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (12/12)");
 }
 
 runTests().catch(err => {
