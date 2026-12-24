@@ -4,7 +4,7 @@ id: naiphone-ext-recallr
 name: NAIPhone ExtApp — Recallr
 createdAt: 1797630000000
 updatedAt: 1797630000000
-version: 1.0.1
+version: 1.0.2
 author: NAIPhone
 description: Lasting character memory external app for NAIPhone (Hook F memory_provider). Tracks key moments, promises, conflicts, facts, bond summaries, Hex marks, old chat summary imports, and prompt-cached memory blocks across Messenger and the story.
 memoryLimit: 12
@@ -17,7 +17,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "recallr";
-const APP_VERSION = "1.0.1";
+const APP_VERSION = "1.0.2";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "recallr_state_v1";
@@ -1003,8 +1003,13 @@ async function flushPairQueue(state: RecallrState, pk: string): Promise<void> {
 
   let genText = "";
   try {
-    const gen = await callHostRpc<any>("budgetGenerate", { prompt, maxTokens: 320, tag: "recallr" }, 20000);
-    genText = String(gen?.text || gen?.output || "");
+    const gen = await callHostRpc<any>("budgetGenerate", {
+      messages: [{ role: "user", content: prompt }],
+      params: { max_tokens: 320 },
+      waitForIdle: true,
+      logSource: APP_ID
+    }, 90000);
+    genText = String(gen?.cleanedText || gen?.text || gen?.output || "");
   } catch {
     return;
   }

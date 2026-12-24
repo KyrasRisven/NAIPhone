@@ -59,7 +59,14 @@ function createHarness(opts = {}) {
     lastModal: null,
     chatButton: null,
     directSends: [],
-    toasts: []
+    toasts: [],
+    budgetCalls: [],
+    budgetReply: opts.budgetReply || JSON.stringify({
+      moments: [{ kind: "promise", text: "Mira promised to meet Alex at the lighthouse.", weight: 4 }],
+      facts: [{ text: "Alex likes lighthouses." }],
+      resolvedIds: [],
+      newStage: ""
+    })
   };
 
   const storyStorage = new Map();
@@ -145,6 +152,16 @@ function createHarness(opts = {}) {
       if (msg.method === "registerLlmInstructions") return respond(true, { ok: true });
       if (msg.method === "getHexState") {
         return respond(true, host.hexActive ? { active: true, readout: "warmth +4", awareness: "aware" } : { active: false });
+      }
+      if (msg.method === "budgetGenerate") {
+        host.budgetCalls.push(msg.params);
+        if (!Array.isArray(msg.params?.messages) || msg.params.messages.length === 0) {
+          return respond(false, undefined, "Missing messages");
+        }
+        if ("maxTokens" in (msg.params || {}) || (msg.params?.params && "maxTokens" in msg.params.params)) {
+          return respond(false, undefined, "Invalid key: maxTokens");
+        }
+        return respond(true, { text: host.budgetReply, cleanedText: host.budgetReply });
       }
       return respond(true, {});
     }
@@ -381,7 +398,31 @@ async function runTests() {
     console.log("PASS 9: Audit fixes (visible buttons, 16px inputs, chat modal, memory:query, ZWRD guard, baseChanged guard, empty-ledger undo)");
   }
 
-  console.log("ALL RECALLR HEADLESS TESTS PASSED (9/9)");
+  // 10. Extraction budgetGenerate payload shape (messages + params.max_tokens, no maxTokens)
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.sendToApp({
+      type: "naiphone:narrative:passage",
+      source: "story",
+      characterIds: ["char_mira"],
+      text: "Mira promised to meet Alex at the lighthouse."
+    });
+    assert.equal(h.host.budgetCalls.length, 1, "Story passage with signal must call budgetGenerate once");
+    const call = h.host.budgetCalls[0];
+    assert.ok(Array.isArray(call.messages) && call.messages.length === 1 && call.messages[0].role === "user", "budgetGenerate must send a user message array");
+    assert.equal(call.params?.max_tokens, 320, "budgetGenerate must pass params.max_tokens");
+    assert.equal("maxTokens" in call, false, "budgetGenerate must not pass top-level maxTokens");
+    assert.equal("maxTokens" in (call.params || {}), false, "budgetGenerate must not pass params.maxTokens");
+    assert.equal(call.waitForIdle, true, "budgetGenerate must pass waitForIdle: true");
+    assert.equal(call.logSource, "recallr", "budgetGenerate must pass logSource: recallr");
+    const st = h.getState();
+    assert.ok(st.moments.some(m => m.text.includes("lighthouse")), "Extracted moment must be saved");
+    assert.ok(st.facts.some(f => f.text.includes("lighthouses")), "Extracted fact must be saved");
+    console.log("PASS 10: Extraction budgetGenerate payload & persistence");
+  }
+
+  console.log("ALL RECALLR HEADLESS TESTS PASSED (10/10)");
 }
 
 runTests().catch(err => {
