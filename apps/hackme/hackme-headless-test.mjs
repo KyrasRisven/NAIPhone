@@ -234,6 +234,9 @@ function createHarness(opts = {}) {
       }
       if (msg.method === "budgetGenerate") {
         host.budgetCalls.push(msg.params);
+        if (msg.params?.params && "maxTokens" in msg.params.params) {
+          return respond(false, undefined, "Invalid key: maxTokens");
+        }
         if (host.holdBudget) {
           host.heldBudget.push(respond);
           return;
@@ -360,6 +363,8 @@ async function runTests() {
     await h.act("target:open", { contactId: "char_mira" });
     await h.act("device:sync", { contactId: "char_mira" });
     assert.equal(h.host.budgetCalls.length, 1, "Sync runs exactly 1 combined call even after 3-day skip");
+    assert.equal(h.host.budgetCalls[0].params.max_tokens, 480, "Sync Today must pass max_tokens");
+    assert.equal("maxTokens" in h.host.budgetCalls[0].params, false, "Sync Today must not pass maxTokens");
     assert.ok(h.host.hexConsumeCalls.length >= 1);
     assert.equal(h.host.hexConsumeCalls[0].consume, false, "getHexState MUST use consume: false");
 
@@ -383,6 +388,12 @@ async function runTests() {
     const afterPurge = h.getState().personas.__PROTAGONIST__.devices.char_mira.entries.find(e => e.id === vaultEntry.id);
     assert.equal(afterPurge.photo.generated, false);
     assert.equal(afterPurge.photo.savedToGallery, false);
+
+    // Manual vault photo creation also passes max_tokens (not maxTokens)
+    await h.act("vault:new-photo", { contactId: "char_mira" }, { vault_hint: "candid" });
+    assert.equal(h.host.budgetCalls.length, 2, "Vault photo creation runs a second budgetGenerate call");
+    assert.equal(h.host.budgetCalls[1].params.max_tokens, 280, "Vault photo creation must pass max_tokens");
+    assert.equal("maxTokens" in h.host.budgetCalls[1].params, false, "Vault photo creation must not pass maxTokens");
     console.log("PASS 2: Lazy generator, Hex consume:false, Vault bridge card & Gallery bus");
   }
 

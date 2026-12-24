@@ -4,7 +4,7 @@ id: naiphone-ext-hackme
 name: NAIPhone ExtApp — HackMe
 createdAt: 1797600000000
 updatedAt: 1797600000000
-version: 1.1.1
+version: 1.1.2
 author: NAIPhone
 description: Smartphone diary and private device snooping app for NAIPhone. Read private Notes, Unsent Drafts, Search History, Activity Trails, and Hidden Vault photos with Sandbox (default) and Game Mode (PIN cracking, sneak-peek windows, phishing links, suspicion, and slip-up detection).
 memoryLimit: 12
@@ -17,7 +17,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "hackme";
-const APP_VERSION = "1.1.1";
+const APP_VERSION = "1.1.2";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "hackme_state_v1";
@@ -1443,7 +1443,7 @@ async function generateDailyBundle(cid: string): Promise<boolean> {
 
     const genRes = await callHostRpc<any>("budgetGenerate", {
       messages: [{ role: "user", content: prompt }],
-      params: { maxTokens: 480, temperature: 0.8 },
+      params: { max_tokens: 480, temperature: 0.8 },
       waitForIdle: true,
       logSource: APP_ID
     }, 90000);
@@ -1633,7 +1633,7 @@ async function generateVaultPhotoEntry(cid: string, hint: string, requestAdult: 
 
     const genRes = await callHostRpc<any>("budgetGenerate", {
       messages: [{ role: "user", content: prompt }],
-      params: { maxTokens: 280, temperature: 0.85 },
+      params: { max_tokens: 280, temperature: 0.85 },
       waitForIdle: true,
       logSource: APP_ID
     }, 90000);
