@@ -950,6 +950,7 @@ const DEFAULT_PROMPTS: Record<DressrPromptKey, { label: string; description: str
 // =============================================================================
 
 let _hostScriptId = "";
+let _uiDensity = "compact";
 let _hostReady = false;
 let _hostVersion = "";
 // 1.6.0: the character the player plays now (host persona), the keyholder of Closet locks.
@@ -10639,7 +10640,7 @@ function buildTopNavBar(state: DressrState): ExternalUiNode {
     // 1.1.0: closet management only; the Lists and Track tabs and the wallet badge are gone.
     const tab = (text: string, screen: DressrScreen) => ({
         kind: "button", text, actionId: "nav_screen", payload: { screen },
-        style: { ...UI_STYLES.tabBtn(_activeScreen === screen), fontSize: "11px", padding: "6px 2px" }
+        style: { ...UI_STYLES.tabBtn(_activeScreen === screen), fontSize: _uiDensity === "touch" ? "13px" : "12px", minHeight: _uiDensity === "touch" ? "42px" : "36px", padding: "6px 6px", flex: "1", minWidth: "0", borderRadius: "8px" }
     });
     return {
         kind: "column",
@@ -14933,6 +14934,7 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     // Host Ready / Core Ready
     if (msgType === "host:ready" || msgType === "naiphone:core:ready") {
         _hostReady = true;
+        if (data.uiDensity === "touch" || data.uiDensity === "compact") _uiDensity = data.uiDensity;
         if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) _hostSupportsBusSwitch = true;
         else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) _hostSupportsBusSwitch = true;
         if (data.hostVersion) _hostVersion = String(data.hostVersion);
@@ -15214,6 +15216,9 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
     // App Lifecycle: Open / Settings / Leave
     if (msgType === "app:open") {
         _isOpen = true;
+        if (data.context && (data.context.uiDensity === "touch" || data.context.uiDensity === "compact")) {
+            _uiDensity = data.context.uiDensity;
+        }
         syncAdultFlagFromPayload(data);
         await syncTimeHoldFromPayload(data);
         if (data.reason === "settings") {

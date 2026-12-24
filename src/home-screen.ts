@@ -130,6 +130,105 @@ async function openUpdateNoteModal(): Promise<void> {
 
 let _npdAutoChecked = false;
 let _npdAuto = true; // mirror of AppCache.npd_auto for the settings checkbox
+const DEFAULT_TOUCH_DOCK_APPS = ["Messenger", "ext:mapr", "ext:dressr", "ext:streamr"];
+
+function resolveTouchDockAppKeys(
+    prefs: UserPrefs,
+    appOrder: string[],
+    appDefs: Record<string, { partId: string; emoji: string; label: string; iconBg: string; iconShadow: string; launch: () => void | Promise<void>; disabled?: boolean }>,
+    appHide: Set<string>
+): string[] {
+    const visible = appOrder.filter(name => !appHide.has(name) && !!appDefs[name]);
+    const raw = Array.isArray((prefs as any).touchDockApps) && (prefs as any).touchDockApps.length > 0
+        ? (prefs as any).touchDockApps.map(String)
+        : DEFAULT_TOUCH_DOCK_APPS;
+    const out: string[] = [];
+    for (const k of raw) {
+        if (out.length >= 4) break;
+        if (!out.includes(k) && visible.includes(k)) out.push(k);
+    }
+    for (const k of visible) {
+        if (out.length >= 4) break;
+        if (!out.includes(k)) out.push(k);
+    }
+    return out;
+}
+
+async function buildTouchQuickSwitcherBar(activeAppKey: string): Promise<UIPart[]> {
+    const prefs = await getPrefs();
+    if (prefs.quickSwitcherBar !== true) return [];
+    const isTouch = prefs.uiDensity === "touch";
+    const adultRaw = await getConfigValue("enable_adult_content");
+    const adultOn = adultRaw === true;
+    const appDefs: Record<string, { partId: string; emoji: string; label: string; iconBg: string; iconShadow: string; launch: () => void | Promise<void>; disabled?: boolean }> = {
+        ...buildHomeAppDefs(prefs.currentWeather, adultOn),
+        ...buildExternalHomeAppDefs(adultOn)
+    };
+    const appOrder = mergeRegisteredExtAppOrder(prefs.app_order || DEFAULT_HOME_APP_ORDER);
+    const appHide = new Set(prefs.app_hide || []);
+    for (const n of Object.keys(appDefs)) if (isLiteMissingHomeApp(n)) appHide.add(n);
+    if (shouldHideAdultApps(prefs, adultOn)) {
+        for (const n of Object.keys(appDefs)) if (isAdultOnlyHomeApp(n)) appHide.add(n);
+    }
+    const dockKeys = resolveTouchDockAppKeys(prefs, appOrder, appDefs, appHide);
+    const displayShortLabel = (key: string, label: string): string => {
+        if (key === "Messenger") return "Chat";
+        const s = String(label || key);
+        return s.length > 9 ? s.slice(0, 9) : s;
+    };
+    const makeSwitchBtn = (emoji: string, label: string, active: boolean, cb: () => void): UIPart => api.v1.ui.part.button({
+        text: isTouch ? `${emoji}\n${label}` : `${emoji} ${label}`,
+        style: {
+            flex: "1 1 0",
+            minWidth: "0",
+            height: isTouch ? "38px" : "30px",
+            minHeight: isTouch ? "38px" : "30px",
+            padding: isTouch ? "2px 2px" : "0 3px",
+            margin: "0",
+            borderRadius: isTouch ? "9px" : "7px",
+            border: active ? "1px solid rgba(96,165,250,0.65)" : "1px solid rgba(255,255,255,0.08)",
+            background: active ? "rgba(59,130,246,0.24)" : "rgba(255,255,255,0.04)",
+            color: active ? "#e0f2fe" : "rgba(226,232,240,0.86)",
+            fontSize: isTouch ? "10.5px" : "11px",
+            fontWeight: active ? "700" : "500",
+            textAlign: "center",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            lineHeight: isTouch ? "1.18" : "1",
+            whiteSpace: isTouch ? "pre-line" : "nowrap",
+            overflow: "hidden",
+            boxSizing: "border-box"
+        },
+        callback: cb
+    });
+    const items: UIPart[] = dockKeys.map(k => {
+        const d = appDefs[k];
+        return makeSwitchBtn(d.emoji || "📱", displayShortLabel(k, d.label), k === activeAppKey, () => {
+            if (k !== activeAppKey) void d.launch();
+        });
+    });
+    items.push(makeSwitchBtn("⊞", "Home", activeAppKey === "home", () => { void renderPhoneHome(); }));
+    return [
+        api.v1.ui.part.row({
+            id: "chat-sim-touch-switcher",
+            style: {
+                flexShrink: "0",
+                width: "100%",
+                height: isTouch ? "46px" : "38px",
+                padding: "4px 6px",
+                gap: "5px",
+                margin: "0",
+                background: "rgba(10,14,22,0.94)",
+                borderTop: "1px solid rgba(255,255,255,0.14)",
+                alignItems: "center",
+                flexWrap: "nowrap",
+                boxSizing: "border-box"
+            },
+            content: items
+        })
+    ];
+}
 async function renderPhoneHome(): Promise<void> {
     await notifyActiveExternalAppOnLeave("home");
     // 9.1.11: ensure lorebook-backed fields decode before reading chat state; auto-load runs after Home paints.
@@ -229,15 +328,16 @@ async function renderPhoneHome(): Promise<void> {
     // Styling matches v4.4.1 (gradient background per app, box-shadow glow).
     // iconBg / iconShadow let each app keep its own colour identity.
     const appIcon = (id: string, emoji: string, label: string, iconBg: string, iconShadow: string, cb: () => void, iconSize = 70, disabled = false, badge = 0): UIPart => {
+        const isMini = iconSize <= 56;
         const radius = Math.max(12, Math.round(iconSize * 0.257));
-        const labelSize = iconSize <= 64 ? "0.78em" : "0.85em";
+        const labelSize = isMini ? "0.72em" : iconSize <= 64 ? "0.78em" : "0.85em";
         // 9.1.1: red unread count on the icon's corner.
         const _badgePart: UIPart[] = badge > 0 && !disabled ? [api.v1.ui.part.text({
             text: unreadBadgeText(badge),
             style: { position: "absolute", top: "-5px", right: "-5px", zIndex: "2", minWidth: "20px", height: "20px", lineHeight: "20px", padding: "0 6px", borderRadius: "10px", background: "#ef4444", color: "#ffffff", fontSize: "0.75em", fontWeight: "bold", textAlign: "center", boxShadow: "0 1px 3px rgba(0,0,0,0.6)", pointerEvents: "none", margin: "0" }
         })] : [];
         return api.v1.ui.part.column({
-            style: { alignItems: "center", margin: "0", height: iconSize <= 64 ? "92px" : "100px", opacity: disabled ? "0.55" : "1" },
+            style: { alignItems: "center", margin: "0", height: isMini ? "74px" : iconSize <= 64 ? "92px" : "100px", opacity: disabled ? "0.55" : "1" },
             content: [
                 api.v1.ui.part.box({
                     style: { position: "relative", margin: "0", padding: "0", border: "none", background: "transparent", overflow: "visible" },
@@ -246,7 +346,7 @@ async function renderPhoneHome(): Promise<void> {
                     id,
                     text: emoji,
                     style: {
-                        fontSize: iconSize <= 64 ? "2.1em" : "2.5em",
+                        fontSize: isMini ? "1.8em" : iconSize <= 64 ? "2.1em" : "2.5em",
                         width: `${iconSize}px`, height: `${iconSize}px`, borderRadius: `${radius}px`,
                         background: iconBg,
                         border: "1px solid rgba(255,255,255,0.15)",
@@ -265,19 +365,21 @@ async function renderPhoneHome(): Promise<void> {
                 }),
                 api.v1.ui.part.text({
                     text: label,
-                    style: { color: "white", margin: "0", fontWeight: "bold", fontSize: labelSize, textShadow: "0px 1px 2px rgba(0,0,0,0.8)", textAlign: "center" }
+                    style: {
+                        color: "white", margin: isMini ? "2px 0 0" : "0", fontWeight: "bold", fontSize: labelSize,
+                        textShadow: "0px 1px 2px rgba(0,0,0,0.8)", textAlign: "center",
+                        ...(isMini ? { maxWidth: "74px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } : {})
+                    }
                 })
             ]
         });
     };
 
-    // Wrap everything in a single flex column (height:100%, display:flex, flexDirection:column)
-    // so the inner body column's flexGrow:"1" has a flex parent to fill.
-    // This mirrors the layout pattern used by renderScrollrWindow and renderChatWindow.
-    const _homeColumns = _homePrefs.app_columns === 4 ? 4 : 3;
-    const _homeColSize = _homeColumns === 4 ? 64 : 72;
-    const _homeIconSize = _homeColSize - 2;
-    const _homeGridCols = `repeat(${_homeColumns}, ${_homeColSize}px)`;
+    const _isTouchHome = _homePrefs.uiDensity === "touch";
+    const _homeColumns = _isTouchHome ? 4 : (_homePrefs.app_columns === 4 ? 4 : 3);
+    const _homeColSize = _isTouchHome ? 68 : (_homeColumns === 4 ? 64 : 72);
+    const _homeIconSize = _isTouchHome ? 54 : (_homeColSize - 2);
+    const _homeGridCols = _isTouchHome ? "repeat(4, 1fr)" : `repeat(${_homeColumns}, ${_homeColSize}px)`;
     // 9.1.1: unread counts for the icons. A failure here only hides the badges.
     const _homeBadges: Record<string, number> = {};
     try {
@@ -294,12 +396,18 @@ async function renderPhoneHome(): Promise<void> {
             }
         }
     } catch (e) { api.v1.log("[Badges] skipped:", e); }
-    const _homeAppIcons = _homeAppOrder
-        .filter(name => !_homeAppHide.has(name) && !!_homeAppDefs[name])
-        .map(name => {
-            const def = _homeAppDefs[name];
-            return appIcon(def.partId, def.emoji, def.label, def.iconBg, def.iconShadow, () => { void def.launch(); }, _homeIconSize, def.disabled === true, _homeBadges[name] || 0);
-        });
+    const _visibleHomeNames = _homeAppOrder
+        .filter(name => !_homeAppHide.has(name) && !!_homeAppDefs[name]);
+    const _makeHomeIcon = (name: string) => {
+        const def = _homeAppDefs[name];
+        return appIcon(def.partId, def.emoji, def.label, def.iconBg, def.iconShadow, () => { void def.launch(); }, _homeIconSize, def.disabled === true, _homeBadges[name] || 0);
+    };
+    const _useTouchDock = _isTouchHome && _visibleHomeNames.length > 4;
+    const _dockNames = _useTouchDock ? resolveTouchDockAppKeys(_homePrefs, _homeAppOrder, _homeAppDefs, _homeAppHide) : [];
+    const _dockSet = new Set(_dockNames);
+    const _gridNames = _useTouchDock ? _visibleHomeNames.filter(n => !_dockSet.has(n)) : _visibleHomeNames;
+    const _homeAppIcons = _gridNames.map(_makeHomeIcon);
+    const _homeDockIcons = _dockNames.map(_makeHomeIcon);
     const _modelWarningViewed = _homePrefs.modelWarningViewed === true;
     const _autoStoryInjection = _homePrefs.autoStoryInjection !== false;
     const _lastVersionAtHome = (_homePrefs.lastVersion || "").trim();
@@ -320,153 +428,214 @@ async function renderPhoneHome(): Promise<void> {
         if (pendingSync) content.push(pendingSync);
     }
 
+    const _touchCompactHeader = api.v1.ui.part.row({
+        style: {
+            position: "relative", zIndex: "3", flexShrink: "0", width: "100%", height: "52px",
+            background: "rgba(0,0,0,0.28)", borderBottom: "1px solid rgba(255,255,255,0.08)",
+            padding: "6px 10px", alignItems: "center", gap: "6px", boxSizing: "border-box"
+        },
+        content: [
+            api.v1.ui.part.image({ src: _povAvatarSrc, style: { width: "34px", height: "34px", borderRadius: "50%", objectFit: "cover", flexShrink: "0", border: "none", boxShadow: "0 2px 6px rgba(0,0,0,0.35)" } }),
+            api.v1.ui.part.button({
+                iconId: "logout", text: "",
+                style: { width: "34px", minWidth: "34px", height: "34px", padding: "0", margin: "0", border: "none", background: "transparent", display: "flex", justifyContent: "center", alignItems: "center", flexShrink: 0 },
+                callback: () => switchPersonaModal()
+            }),
+            api.v1.ui.part.text({
+                text: timeStr,
+                style: {
+                    fontSize: "1.45em", fontWeight: "600", letterSpacing: "1px", color: "#fff",
+                    fontFamily: "'Century Gothic', 'Futura', 'Trebuchet MS', 'Gill Sans', sans-serif",
+                    textShadow: "0 1px 4px rgba(0,0,0,0.5)", margin: "0"
+                }
+            }),
+            api.v1.ui.part.text({ text: "", style: { flexGrow: "1", minWidth: "4px", margin: "0" } }),
+            api.v1.ui.part.button({
+                text: _autoStoryInjection ? "Inject: AUTO" : "Inject: MAN",
+                iconId: _autoStoryInjection ? "toggle-right" : "toggle-left",
+                style: {
+                    border: "1px solid rgba(255,255,255,0.22)", background: "rgba(255,255,255,0.08)",
+                    color: "#fff", borderRadius: "999px", height: "36px", minHeight: "36px", padding: "0 10px", margin: "0",
+                    fontSize: "0.7em", fontFamily: "monospace", display: "flex", alignItems: "center", gap: "4px", flexShrink: 0, whiteSpace: "nowrap"
+                },
+                callback: async () => {
+                    const _p = await getPrefs();
+                    await savePrefs({ ..._p, autoStoryInjection: !(_p.autoStoryInjection !== false) });
+                    await renderPhoneHome();
+                }
+            }),
+            api.v1.ui.part.button({
+                iconId: "menu", text: "",
+                style: { width: "36px", minWidth: "36px", height: "36px", padding: "0", margin: "0", border: "none", background: "transparent", display: "flex", justifyContent: "center", alignItems: "center", flexShrink: 0 },
+                callback: async () => {
+                    if (clockState.currentPersonaId !== PROTAGONIST_ID) {
+                        const povContact = clockState.contacts.find(c => c.lorebookId === clockState.currentPersonaId);
+                        if (povContact) { await openCharacterPage(povContact.lorebookId); return; }
+                    }
+                    await openPlayerPage();
+                }
+            })
+        ]
+    });
+
+    const _homeBanners: UIPart[] = [
+        ...(_modelWarningViewed ? [] : [
+            api.v1.ui.part.row({
+                style: {
+                    position: "relative", zIndex: "4",
+                    alignItems: "center", gap: "4px", padding: "4px 4px 4px 8px", margin: _isTouchHome ? "0 0 6px" : "0 20px 10px",
+                    background: "rgba(0,0,0,0.42)",
+                    backdropFilter: "blur(2px)",
+                    borderRadius: "8px", border: "1px solid rgba(255,200,0,0.45)",
+                    boxShadow: "0 2px 8px rgba(0,0,0,0.35)", width: _isTouchHome ? "100%" : undefined, boxSizing: "border-box"
+                },
+                content: [
+                    api.v1.ui.part.button({
+                        iconId: "alert-triangle", text: "",
+                        style: { width: "20px", minWidth: "20px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent", color: "#f0c040", pointerEvents: "none" },
+                        callback: async () => {}
+                    }),
+                    api.v1.ui.part.text({
+                        text: "Xialong is not fully supported, switched to GLM 4.6.\nClick 📶 in status bar to open model settings.",
+                        style: { color: "#f0c040", fontSize: "0.72em", flexGrow: "1", lineHeight: "1.3", margin: "0" }
+                    }),
+                    api.v1.ui.part.button({
+                        iconId: "x", text: "",
+                        style: { width: "24px", minWidth: "24px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent", color: "#ff4d4d", flexShrink: "0" },
+                        callback: async () => {
+                            const _p = await getPrefs();
+                            await savePrefs({ ..._p, modelWarningViewed: true });
+                            await renderPhoneHome();
+                        }
+                    })
+                ]
+            })
+        ]),
+        ...(_showUpdateNote ? [
+            api.v1.ui.part.row({
+                style: {
+                    position: "relative", zIndex: "4",
+                    alignItems: "center", gap: "4px", padding: "4px 8px", margin: _isTouchHome ? "0 0 6px" : "0 20px 10px",
+                    background: "rgba(0,0,0,0.42)",
+                    backdropFilter: "blur(2px)",
+                    borderRadius: "999px", border: "1px solid rgba(96,165,250,0.45)",
+                    boxShadow: "0 2px 8px rgba(0,0,0,0.35)", width: _isTouchHome ? "100%" : undefined, boxSizing: "border-box"
+                },
+                content: [
+                    api.v1.ui.part.button({
+                        text: `\u2728  What\u2019s new in ${SCRIPT_VERSION}`,
+                        style: {
+                            flexGrow: "1", textAlign: "left", padding: "3px 0", margin: "0",
+                            border: "none", background: "transparent",
+                            color: "#ffffff", fontSize: "0.76em", fontWeight: "500"
+                        },
+                        callback: async () => { await openUpdateNoteModal(); }
+                    }),
+                    api.v1.ui.part.button({
+                        iconId: "x", text: "",
+                        style: { width: "24px", minWidth: "24px", height: "26px", padding: "0", margin: "0", border: "none", background: "transparent", color: "#ffffff", flexShrink: "0" },
+                        callback: async () => { await dismissUpdateNote(); }
+                    })
+                ]
+            })
+        ] : [])
+    ];
+
     content.push(
         api.v1.ui.part.column({
-            style: { height: "100%", display: "flex", flexDirection: "column" },
+            style: {
+                height: "100%", display: "flex", flexDirection: "column", position: "relative",
+                background: homeWallpaper ? "transparent" : "linear-gradient(to bottom, #0f2027, #203a43, #2c5364)"
+            },
             content: [
                 // Status strip — flex-shrink:0 so it doesn't compress
                 api.v1.ui.part.column({ style: { flexShrink: "0" }, content: statusBar }),
 
-                // Centred body: clock + app icons vertically centred.
-                // When wallpaper is set, UIPartImage is used as an absolutely-positioned background
-                // (CSS url(data:...) is filtered by NAI Script security — img src is not).
-                // flexGrow:"1" fills all remaining height because the parent is now a flex column.
-                api.v1.ui.part.column({
-                    // 9.1.6: in a short phone window the centered content overflowed both ways and was
-                    // clipped: the clock slid under the avatar row and the last icon row lost its labels.
-                    // Now the body scrolls, "safe center" centers only when everything fits, and the
-                    // top padding keeps the clock below the avatar row.
-                    style: {
-                        flexGrow: "1",
-                        minHeight: "0",
-                        overflowX: "hidden",
-                        overflowY: "auto",
-                        position: "relative",
-                        background: homeWallpaper ? "transparent" : "linear-gradient(to bottom, #0f2027, #203a43, #2c5364)",
-                        padding: "40px 0 10px",
-                        boxSizing: "border-box",
-                        display: "flex", flexDirection: "column", alignItems: "center",
-                        justifyContent: "safe center"
-                    },
-                    content: [
-                        // ── Wallpaper layers (absolute, behind content) ───────
-                        ...(homeWallpaper ? [
-                            api.v1.ui.part.image({
-                                src: homeWallpaper,
-                                style: { position: "absolute", top: "0", left: "0", width: "100%", height: "100%", objectFit: "cover", pointerEvents: "none", zIndex: "0" }
-                            })
-                        ] : []),
-                        // Top overlay row: avatar + logout + menu (over wallpaper/icons)
-                        homeTopRow,
-                        api.v1.ui.part.text({
-                            text: timeStr,
-                            style: {
-                                position: "relative",
-                                zIndex: "2",
-                                fontSize: "6em",
-                                fontWeight: "normal",
-                                fontFamily: "'Century Gothic', 'Futura', 'Trebuchet MS', 'Gill Sans', sans-serif",
-                                color: "white",
-                                lineHeight: "1",
-                                textShadow: "0px 2px 8px rgba(0,0,0,0.6)",
-                                letterSpacing: "4px"
-                            }
-                        }),
+                ...(homeWallpaper ? [
+                    api.v1.ui.part.image({
+                        src: homeWallpaper,
+                        style: { position: "absolute", top: "0", left: "0", width: "100%", height: "100%", objectFit: "cover", pointerEvents: "none", zIndex: "0" }
+                    })
+                ] : []),
 
-                        // ── Story injection toggle ────────────────────────────
-                        api.v1.ui.part.button({
-                            text: _autoStoryInjection ? "Story Context Injection: < AUTO >" : "Story Context Injection: <MANUAL>",
-                            iconId: _autoStoryInjection ? "toggle-right" : "toggle-left",
-                            style: {
-                                position: "relative", zIndex: "4",
-                                border: "1px solid rgba(255,255,255,0.18)",
-                                background: "transparent",
-                                color: "rgba(255,255,255,0.95)",
-                                textShadow: "0 1px 2px rgba(0,0,0,0.65)",
-                                borderRadius: "16px",
-                                backdropFilter: "blur(2px)",
-                                fontSize: "0.72em", fontFamily: "monospace", padding: "2px 8px", marginBottom: "16px"
-                            },
-                            callback: async () => {
-                                const _p = await getPrefs();
-                                await savePrefs({ ..._p, autoStoryInjection: !(_p.autoStoryInjection !== false) });
-                                await renderPhoneHome();
-                            }
-                        }),
-
-                        // ── Model warning banner (dismissed once) ─────────────
-                        ...(_modelWarningViewed ? [] : [
+                ...(_isTouchHome ? [
+                    _touchCompactHeader,
+                    api.v1.ui.part.column({
+                        style: {
+                            flexGrow: "1", minHeight: "0", overflowX: "hidden", overflowY: "auto",
+                            position: "relative", zIndex: "1", width: "100%",
+                            padding: "10px 8px 8px", boxSizing: "border-box",
+                            display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-start"
+                        },
+                        content: [
+                            ..._homeBanners,
                             api.v1.ui.part.row({
                                 style: {
-                                    position: "relative", zIndex: "4",
-                                    alignItems: "center", gap: "4px", padding: "4px 4px 4px 8px", margin: "0 20px 10px",
-                                    background: "rgba(0,0,0,0.42)",
-                                    backdropFilter: "blur(2px)",
-                                    borderRadius: "8px", border: "1px solid rgba(255,200,0,0.45)",
-                                    boxShadow: "0 2px 8px rgba(0,0,0,0.35)"
+                                    position: "relative", display: "grid", gridTemplateColumns: _homeGridCols,
+                                    rowGap: "8px", columnGap: "6px",
+                                    justifyItems: "center", alignItems: "start", width: "100%", padding: "0", boxSizing: "border-box"
                                 },
-                                content: [
-                                    api.v1.ui.part.button({
-                                        iconId: "alert-triangle", text: "",
-                                        style: { width: "20px", minWidth: "20px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent", color: "#f0c040", pointerEvents: "none" },
-                                        callback: async () => {}
-                                    }),
-                                    api.v1.ui.part.text({
-                                        text: "Xialong is not fully supported, switched to GLM 4.6.\nClick 📶 in status bar to open model settings.",
-                                        style: { color: "#f0c040", fontSize: "0.72em", flexGrow: "1", lineHeight: "1.3", margin: "0" }
-                                    }),
-                                    api.v1.ui.part.button({
-                                        iconId: "x", text: "",
-                                        style: { width: "16px", minWidth: "16px", height: "32px", padding: "0", margin: "0", border: "none", background: "transparent", color: "#ff4d4d", flexShrink: "0" },
-                                        callback: async () => {
-                                            const _p = await getPrefs();
-                                            await savePrefs({ ..._p, modelWarningViewed: true });
-                                            await renderPhoneHome();
-                                        }
-                                    })
-                                ]
+                                content: _homeAppIcons
                             })
-                        ]),
-                        ...(_showUpdateNote ? [
-                            api.v1.ui.part.row({
-                                style: {
-                                    position: "relative", zIndex: "4",
-                                    alignItems: "center", gap: "4px", padding: "4px 8px", margin: "0 20px 10px",
-                                    background: "rgba(0,0,0,0.42)",
-                                    backdropFilter: "blur(2px)",
-                                    borderRadius: "999px", border: "1px solid rgba(96,165,250,0.45)",
-                                    boxShadow: "0 2px 8px rgba(0,0,0,0.35)"
-                                },
-                                content: [
-                                    api.v1.ui.part.button({
-                                        text: `\u2728  What\u2019s new in ${SCRIPT_VERSION}`,
-                                        style: {
-                                            flexGrow: "1", textAlign: "left", padding: "3px 0", margin: "0",
-                                            border: "none", background: "transparent",
-                                            color: "#ffffff", fontSize: "0.76em", fontWeight: "500"
-                                        },
-                                        callback: async () => { await openUpdateNoteModal(); }
-                                    }),
-                                    api.v1.ui.part.button({
-                                        iconId: "x", text: "",
-                                        style: { width: "18px", minWidth: "18px", height: "26px", padding: "0", margin: "0", border: "none", background: "transparent", color: "#ffffff", flexShrink: "0" },
-                                        callback: async () => { await dismissUpdateNote(); }
-                                    })
-                                ]
-                            })
-                        ] : []),
-
-                        // App icon row — app launcher grid for home screen
+                        ]
+                    }),
+                    ...(_useTouchDock ? [
                         api.v1.ui.part.row({
                             style: {
-                                position: "relative", display: "grid", gridTemplateColumns: _homeGridCols,
-                                rowGap: "5px", columnGap: _homeColumns === 4 ? "12px" : "20px",
-                                justifyContent: "center", width: "100%", padding: "0"
+                                position: "relative", zIndex: "3", flexShrink: "0", width: "100%",
+                                display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "6px",
+                                justifyItems: "center", alignItems: "center",
+                                padding: "8px 8px 6px", boxSizing: "border-box",
+                                background: "rgba(10,14,22,0.62)", borderTop: "1px solid rgba(255,255,255,0.14)"
                             },
-                            content: _homeAppIcons
+                            content: _homeDockIcons
                         })
-                    ]
-                })
+                    ] : [])
+                ] : [
+                    api.v1.ui.part.column({
+                        style: {
+                            flexGrow: "1", minHeight: "0", overflowX: "hidden", overflowY: "auto",
+                            position: "relative", zIndex: "1", padding: "40px 0 10px", boxSizing: "border-box",
+                            display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "safe center"
+                        },
+                        content: [
+                            homeTopRow,
+                            api.v1.ui.part.text({
+                                text: timeStr,
+                                style: {
+                                    position: "relative", zIndex: "2", fontSize: "6em", fontWeight: "normal",
+                                    fontFamily: "'Century Gothic', 'Futura', 'Trebuchet MS', 'Gill Sans', sans-serif",
+                                    color: "white", lineHeight: "1", textShadow: "0px 2px 8px rgba(0,0,0,0.6)", letterSpacing: "4px"
+                                }
+                            }),
+                            api.v1.ui.part.button({
+                                text: _autoStoryInjection ? "Story Context Injection: < AUTO >" : "Story Context Injection: <MANUAL>",
+                                iconId: _autoStoryInjection ? "toggle-right" : "toggle-left",
+                                style: {
+                                    position: "relative", zIndex: "4",
+                                    border: "1px solid rgba(255,255,255,0.18)", background: "transparent",
+                                    color: "rgba(255,255,255,0.95)", textShadow: "0 1px 2px rgba(0,0,0,0.65)",
+                                    borderRadius: "16px", backdropFilter: "blur(2px)",
+                                    fontSize: "0.72em", fontFamily: "monospace", padding: "2px 8px", marginBottom: "16px"
+                                },
+                                callback: async () => {
+                                    const _p = await getPrefs();
+                                    await savePrefs({ ..._p, autoStoryInjection: !(_p.autoStoryInjection !== false) });
+                                    await renderPhoneHome();
+                                }
+                            }),
+                            ..._homeBanners,
+                            api.v1.ui.part.row({
+                                style: {
+                                    position: "relative", display: "grid", gridTemplateColumns: _homeGridCols,
+                                    rowGap: "5px", columnGap: _homeColumns === 4 ? "12px" : "20px",
+                                    justifyContent: "center", width: "100%", padding: "0"
+                                },
+                                content: _homeAppIcons
+                            })
+                        ]
+                    })
+                ])
             ]
         })
     );

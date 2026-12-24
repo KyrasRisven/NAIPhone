@@ -946,12 +946,14 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
         _lastHostReadyBroadcastAt = now;
     }
     const adult = await readAdultContentEnabled();
+    const uiDensity = (await getPrefs()).uiDensity === "touch" ? "touch" : "compact";
     const readyPayload = {
         type: "host:ready",
         hostScriptId: getNaiphoneHostScriptId(),
         hostVersion: SCRIPT_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
         adultContentEnabled: adult,
+        uiDensity,
         currentScreen: _currentScreen
     };
     const coreReadyPayload = {
@@ -959,6 +961,7 @@ async function broadcastNaiphoneHostReady(targetScriptId?: string, force: boolea
         coreScriptId: getNaiphoneHostScriptId(),
         hostVersion: SCRIPT_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
+        uiDensity,
         capabilities: ["outfit_provider", "clock_bus", "gallery_bus", "location_provider", "bus_switch", "time_hold"]
     };
     if (target) {
@@ -1027,6 +1030,7 @@ async function buildExternalHostSnapshot(callerAppId?: string): Promise<Record<s
         lorebookDataInMemory: await npdMemIsOn(),
         // 9.1.11 (API 1.11): minutes between timed Saves to the lorebook (real time), 0 = off.
         lorebookDataAutoSaveMinutes: await npdAutoSaveMinutes(),
+        uiDensity: prefs.uiDensity === "touch" ? "touch" : "compact",
         // 9.1.9: the Settings edit mode, so apps such as OurSpace can allow hand edits of any profile.
         socialEditMode: (prefs as any).socialEditMode === true,
         persona: {
@@ -1340,13 +1344,17 @@ async function renderCachedExternalAppScreen(appId: string): Promise<void> {
         content.push(pendingSync);
     const outerStyle: Record<string, any> = {
         height: "100%",
+        width: "100%",
+        minWidth: "0",
+        boxSizing: "border-box",
         display: "flex",
         flexDirection: "column",
         ...(cached.containerStyle && typeof cached.containerStyle === "object" ? cached.containerStyle : {})
     };
     const innerBodyStyle: Record<string, any> = (cached.bodyStyle && typeof cached.bodyStyle === "object")
-        ? { ...cached.bodyStyle }
-        : { flexGrow: "1", overflowY: "auto", overflowX: "hidden", display: "flex", flexDirection: "column", width: "100%" };
+        ? { width: "100%", minWidth: "0", boxSizing: "border-box", ...cached.bodyStyle }
+        : { flexGrow: "1", overflowY: "auto", overflowX: "hidden", display: "flex", flexDirection: "column", width: "100%", minWidth: "0", boxSizing: "border-box" };
+    const touchSwitcherBar = await buildTouchQuickSwitcherBar(`ext:${appId}`);
     content.push(api.v1.ui.part.column({
         style: outerStyle,
         content: [
@@ -1354,7 +1362,8 @@ async function renderCachedExternalAppScreen(appId: string): Promise<void> {
             api.v1.ui.part.column({
                 style: innerBodyStyle,
                 content: bodyParts
-            })
+            }),
+            ...touchSwitcherBar
         ]
     }));
     // 9.1.11: the player went to another screen while this one was built.

@@ -44,12 +44,85 @@ async function _settingsChatScreenPart(): Promise<UIPart> {
 }
 // 9.1.11: for NovelAI on a phone. Saves as soon as it is ticked.
 async function _settingsPhoneWindowPart(): Promise<UIPart> {
+    const p = await getPrefs();
+    const adultOn = (await getConfigValue("enable_adult_content")) === true;
+    const appDefs: Record<string, { partId: string; emoji: string; label: string; iconBg: string; iconShadow: string; launch: () => void | Promise<void>; disabled?: boolean }> = {
+        ...buildHomeAppDefs(p.currentWeather, adultOn),
+        ...buildExternalHomeAppDefs(adultOn)
+    };
+    const appOrder = mergeRegisteredExtAppOrder(p.app_order || DEFAULT_HOME_APP_ORDER);
+    const appHide = new Set(p.app_hide || []);
+    for (const n of Object.keys(appDefs)) if (isLiteMissingHomeApp(n)) appHide.add(n);
+    if (shouldHideAdultApps(p, adultOn)) {
+        for (const n of Object.keys(appDefs)) if (isAdultOnlyHomeApp(n)) appHide.add(n);
+    }
+    const pinned = resolveTouchDockAppKeys(p, appOrder, appDefs, appHide);
+    const visibleAll = appOrder.filter(n => !appHide.has(n) && !!appDefs[n]);
+    const redrawNow = async () => {
+        if (_currentScreen === "home") await renderPhoneHome();
+        else if (_currentScreen.startsWith("ext:")) await rerenderExternalPhoneApp(_currentScreen.slice(4));
+        else if (_currentScreen === "contacts") await renderChatWindow(null, false);
+        else if (_activeChatContactId) await renderChatWindow(_activeChatContactId, false);
+    };
+    const dockChips: UIPart[] = visibleAll.map(k => {
+        const d = appDefs[k];
+        const isOn = pinned.includes(k);
+        return api.v1.ui.part.button({
+            text: `${d.emoji || "📱"} ${d.label}`,
+            style: {
+                padding: "4px 8px",
+                minHeight: "30px",
+                margin: "0",
+                borderRadius: "999px",
+                fontSize: "0.74em",
+                fontWeight: isOn ? "700" : "500",
+                border: isOn ? "1px solid rgba(96,165,250,0.65)" : "1px solid rgba(255,255,255,0.14)",
+                background: isOn ? "rgba(59,130,246,0.24)" : "rgba(255,255,255,0.05)",
+                color: isOn ? "#e0f2fe" : "rgba(226,232,240,0.8)"
+            },
+            callback: async () => {
+                const cur = await getPrefs();
+                const curPinned = resolveTouchDockAppKeys(cur, appOrder, appDefs, appHide);
+                let next: string[];
+                if (curPinned.includes(k)) {
+                    next = curPinned.filter(x => x !== k);
+                    if (next.length === 0) return;
+                } else {
+                    next = curPinned.length >= 4 ? [...curPinned.slice(1), k] : [...curPinned, k];
+                }
+                await savePrefs({ ...cur, touchDockApps: next });
+                await redrawNow();
+                await openSettingsSection("look", redrawNow);
+            }
+        });
+    });
     return api.v1.ui.part.collapsibleSection({
-        id: "settings-phone-window-section", title: "Phone window", initialCollapsed: false, style: { padding: "0" },
+        id: "settings-phone-window-section", title: "Phone window & layout", initialCollapsed: false, style: { padding: "0" },
         content: [
             api.v1.ui.part.checkboxInput({
+                label: "Touch mode (larger buttons & compact Home screen)",
+                initialValue: p.uiDensity === "touch",
+                style: { background: "transparent", border: "none" },
+                onChange: async (v) => {
+                    await savePrefs({ ...(await getPrefs()), uiDensity: v ? "touch" : "compact" });
+                    try { await broadcastNaiphoneHostReady(undefined, true); } catch {}
+                    await redrawNow();
+                }
+            }),
+            api.v1.ui.part.checkboxInput({
+                label: "Quick app switcher bar (works on Desktop and Touch mode)",
+                initialValue: p.quickSwitcherBar === true,
+                style: { background: "transparent", border: "none" },
+                onChange: async (v) => {
+                    await savePrefs({ ...(await getPrefs()), quickSwitcherBar: !!v });
+                    await redrawNow();
+                }
+            }),
+            api.v1.ui.part.text({ text: "Pinned apps (4 slots — shared by Touch Home dock & Quick Switcher):", style: { fontSize: "0.74em", opacity: "0.78", margin: "6px 0 4px" } }),
+            api.v1.ui.part.row({ style: { gap: "5px", flexWrap: "wrap", margin: "0 0 8px" }, content: dockChips }),
+            api.v1.ui.part.checkboxInput({
                 label: "Fit the window around the on-screen keyboard",
-                initialValue: (await getPrefs()).fitWindowToKeyboard === true,
+                initialValue: p.fitWindowToKeyboard === true,
                 style: { background: "transparent", border: "none" },
                 onChange: async (v) => {
                     await savePrefs({ ...(await getPrefs()), fitWindowToKeyboard: !!v });

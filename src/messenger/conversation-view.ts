@@ -2610,7 +2610,16 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
 
     const footerRowContent: UIPart[] = [];
     const _isEaves = isEavesdropThread(contact);
-    const _inputPlaceholder = _isEaves ? "Direct the next message, or write a line and tap a name\u2026" : _openCall ? "Say something\u2026" : "Type a message...";
+    const _cm: ComposeMode = _composeMode.get(contactId) || "say";
+    const _inputPlaceholder = _isEaves
+        ? "Direct the next message, or write a line and tap a name\u2026"
+        : _cm === "do"
+            ? "Do an action (e.g. waves hello)..."
+            : _cm === "narrate"
+                ? "Write a story line word for word..."
+                : _openCall
+                    ? "Say something\u2026"
+                    : "Type a message...";
     // Scene bar: a listen-in thread is run from here. The player is not in it.
     const _eavesBar: UIPart[] = [];
     // 9.1.10: someone left this chat: who, and how to pick it up later.
@@ -2647,10 +2656,15 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     const inputGradientColor = _chatHasCustomBg && _chatBgColor && _chatBgAccent
         ? getInterpolatedColor(_chatBgColor, _chatBgAccent, 0.5)
         : _chatBgColor;
+    const _isTouch = renderPrefs.uiDensity === "touch";
+    const _ctlSize = _isTouch ? 44 : 38;
+    const _btnW = _isTouch ? 36 : 32;
+    const _btnH = _isTouch ? 42 : 34;
+    const _btnMinW = _isTouch ? 36 : 30;
     const inputBackground = _chatHasCustomBg && _chatBgColor && _chatBgAccent
         ? `linear-gradient(160deg, ${inputGradientColor} 0%, ${_chatBgColor} 100%)`
         : _chatBgColor;
-    const inputStyle = { flexGrow: 1, marginLeft: "0", marginRight: "0", marginTop: "2px", marginBottom: "2px", background: inputBackground, border: `2px solid ${_chatBgAccent}`, borderRadius: "16px", color: _chatFgText, caretColor: _chatFgText, placeholderColor: _chatPlaceholderText };
+    const inputStyle = { flexGrow: 1, minWidth: "0", width: "100%", fontSize: "16px", minHeight: `${_ctlSize}px`, padding: _isTouch ? "10px 12px" : "8px 10px", boxSizing: "border-box", marginLeft: "0", marginRight: "0", marginTop: "2px", marginBottom: "2px", background: inputBackground, border: `2px solid ${_chatBgAccent}`, borderRadius: "14px", color: _chatFgText, caretColor: _chatFgText, placeholderColor: _chatPlaceholderText };
     const onChangeHandler = async (text: string) => {
         const c = await getAppCache();
         c.chat_sim_draft_msg[contactId] = text;
@@ -2680,31 +2694,24 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
             }
         }
     };
-    // Emoji SVG and paperclip share the same overlay style
-    const _overlayBtnStyle = { border: "none", background: "transparent", opacity: 0.72, color: _chatHasCustomBg ? _chatMutedText : undefined, width: "24px", minWidth: "24px", height: "24px", padding: "0", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginBottom: "0", position: "relative", zIndex: "2", borderRadius: "4px" };
+    // Inline emoji and paperclip buttons (no cramped negative-margin overlays)
+    const _inlineIconStyle = { border: "1px solid rgba(255,255,255,0.14)", background: "rgba(255,255,255,0.06)", opacity: 0.92, color: _chatHasCustomBg ? _chatFgText : undefined, width: `${_btnW}px`, minWidth: `${_btnMinW}px`, height: `${_btnH}px`, flex: `0 1 ${_btnW}px`, padding: "0", margin: "0", display: "flex", alignItems: "center", justifyContent: "center", borderRadius: _isTouch ? "10px" : "8px", boxSizing: "border-box" };
     const emojiOverlayBtn = api.v1.ui.part.button({
         iconId: "smile", text: "",
-        // 9.1.12: a call has no paperclip, so the emoji button takes its place and its margins.
-        style: { ..._overlayBtnStyle, marginLeft: _openCall ? "-39px" : "-60px", marginRight: _openCall ? "6px" : "4px", marginBottom: "6px" },
+        style: _inlineIconStyle,
         callback: async () => { await showEmojiPicker(contactId); }
     });
     const paperclipBtn = api.v1.ui.part.button({
         iconId: "paperclip", text: "",
-        style: { ..._overlayBtnStyle, marginLeft: "-10px", marginRight: "6px", marginBottom: "6px" },
+        style: _inlineIconStyle,
         callback: async () => { await showMediaPicker(contactId); }
     });
-    if (renderPrefs.useMultilineInput) {
-        footerRowContent.push(api.v1.ui.part.multilineTextInput({ initialValue: draftText, placeholder: _inputPlaceholder, onChange: onChangeHandler, style: { ...inputStyle, boxShadow: "inset 0 0 6px rgba(0,0,0,0.6)", minHeight: "36px", resize: "none", paddingRight: "52px" }, onSubmit: onSubmitHandler }));
-        footerRowContent.push(emojiOverlayBtn);
-        if (!_openCall) footerRowContent.push(paperclipBtn);
-    } else {
-        footerRowContent.push(api.v1.ui.part.textInput({ initialValue: draftText, placeholder: _inputPlaceholder, onChange: onChangeHandler, style: { ...inputStyle, boxShadow: "inset 0 0 6px rgba(0,0,0,0.6)", paddingRight: "52px" }, onSubmit: onSubmitHandler }));
-        footerRowContent.push(emojiOverlayBtn);
-        if (!_openCall) footerRowContent.push(paperclipBtn);
-    }
+    const _composerInputPart = renderPrefs.useMultilineInput
+        ? api.v1.ui.part.multilineTextInput({ initialValue: draftText, placeholder: _inputPlaceholder, onChange: onChangeHandler, style: { ...inputStyle, boxShadow: "inset 0 0 6px rgba(0,0,0,0.6)", minHeight: `${_ctlSize}px`, resize: "none" }, onSubmit: onSubmitHandler })
+        : api.v1.ui.part.textInput({ initialValue: draftText, placeholder: _inputPlaceholder, onChange: onChangeHandler, style: { ...inputStyle, boxShadow: "inset 0 0 6px rgba(0,0,0,0.6)" }, onSubmit: onSubmitHandler });
 
-    // ↩️ / 🔄 / ▶️ — round action buttons right of input
-    const _actionBtnStyle = { width: "36px", height: "36px", minWidth: "36px", padding: "0", margin: "0", borderRadius: "50%", border: "1px solid rgba(255,255,255,0.15)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: "0" };
+    // ↩️ / 🔄 / ▶️ — round action buttons
+    const _actionBtnStyle = { width: `${_btnW}px`, height: `${_btnH}px`, minWidth: `${_btnMinW}px`, flex: `0 1 ${_btnW}px`, padding: "0", margin: "0", borderRadius: _isTouch ? "10px" : "50%", border: "1px solid rgba(255,255,255,0.15)", display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box" };
     const _hardcoreAttempts = Math.max(0, Math.trunc(_threadRealism.realismAttempts || 0));
     const _hardcoreGemBudget = Math.max(0, Math.trunc(_clickrHud.hardcoreGems || 0));
     const _hardcoreBudget = _hardcoreAttempts + _hardcoreGemBudget;
@@ -2881,12 +2888,33 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
         // 9.1.7: a live stream in the room shows as a pill that opens the stream app.
         try { _sceneStrip = await buildLocationChatLivePill(state.currentPersonaId); } catch { }
     }
-    const _cm: ComposeMode = _composeMode.get(contactId) || "say";
-    if (!isEavesdropThread(contact)) footerRowContent.push(api.v1.ui.part.button({
+    const _modeChipContent: UIPart[] = [];
+    const _chipStyle = {
+        height: `${_btnH}px`,
+        minHeight: `${_btnH}px`,
+        minWidth: "36px",
+        flex: "0 0 auto",
+        padding: _isTouch ? "0 8px" : "0 7px",
+        margin: "0",
+        borderRadius: _isTouch ? "10px" : "8px",
+        border: "1px solid rgba(255,255,255,0.16)",
+        background: "rgba(255,255,255,0.06)",
+        fontSize: _isTouch ? "12.5px" : "12px",
+        fontWeight: "600",
+        whiteSpace: "nowrap",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        boxSizing: "border-box"
+    };
+    if (!isEavesdropThread(contact)) _modeChipContent.push(api.v1.ui.part.button({
         text: _cm === "say" ? "Say" : _cm === "do" ? "Do" : "\u2726",
         id: "chat-sim-narrate-btn",
-        style: { ..._actionBtnStyle, width: "34px", minWidth: "34px", height: "28px", borderRadius: "14px", alignSelf: "center", fontSize: "0.72em", fontWeight: "bold",
-            background: _cm === "say" ? "transparent" : "rgba(150,150,150,0.45)", opacity: _cm === "say" ? "0.6" : "1" },
+        style: {
+            ..._chipStyle,
+            background: _cm === "say" ? "rgba(255,255,255,0.06)" : "rgba(150,150,150,0.45)",
+            opacity: _cm === "say" ? "0.9" : "1"
+        },
         callback: async () => {
             const next: ComposeMode = _cm === "say" ? "do" : _cm === "do" ? "narrate" : "say";
             if (next === "say") _composeMode.delete(contactId); else _composeMode.set(contactId, next);
@@ -2896,10 +2924,10 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     }));
     // 9.0.1: "Act": one reply where the character does something instead of texting.
     if (!contact.isGroup && !_openCall && roleplayOn(contact) && contact.lorebookId !== PROTAGONIST_ID && !isEavesdropThread(contact) && await getRpSwitch("rp_act_button")) {
-        footerRowContent.push(api.v1.ui.part.button({
+        _modeChipContent.push(api.v1.ui.part.button({
             text: "Act",
             id: "chat-sim-act-only-btn",
-            style: { ..._actionBtnStyle, width: "36px", minWidth: "36px", height: "28px", borderRadius: "14px", alignSelf: "center", fontSize: "0.68em", fontWeight: "bold", background: "transparent", opacity: "0.75" },
+            style: { ..._chipStyle, opacity: "0.9" },
             callback: async () => {
                 if (!!_altGenMsgId || anyGenerationInProgress() || _isProceduralBusy) return;
                 if (_chatActionPendingContactId === contactId) return;
@@ -2911,10 +2939,10 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
     }
     // 8.67.0: "Their move": one reply where the character starts something.
     if (!contact.isGroup && roleplayOn(contact) && contact.lorebookId !== PROTAGONIST_ID && !isEavesdropThread(contact) && await getRpSwitch("rp_their_move")) {
-        footerRowContent.push(api.v1.ui.part.button({
+        _modeChipContent.push(api.v1.ui.part.button({
             text: "Move",
             id: "chat-sim-their-move-btn",
-            style: { ..._actionBtnStyle, width: "40px", minWidth: "40px", height: "28px", borderRadius: "14px", alignSelf: "center", fontSize: "0.68em", fontWeight: "bold", background: "transparent", opacity: _sendDisabled ? "0.3" : "0.6" },
+            style: { ..._chipStyle, opacity: _sendDisabled ? "0.3" : "0.9" },
             callback: async () => {
                 if (!!_altGenMsgId || anyGenerationInProgress() || _isProceduralBusy) return;
                 if (_chatActionPendingContactId === contactId) return;
@@ -3179,8 +3207,26 @@ async function getConversationView(contactId: string, isTyping: boolean): Promis
                 api.v1.ui.part.column({ style: { flexShrink: 0 }, content: [
                     ...(_eavesBar.length ? [api.v1.ui.part.row({ style: { gap: "5px", padding: "6px 0 0", margin: "0", width: "100%" }, content: _eavesBar })] : []),
                     ...(_leftBar ? [_leftBar] : []),
-                    api.v1.ui.part.row({ id: "chat-sim-input-row", style: { paddingTop: "8px", paddingBottom: "0", margin: "0", alignItems: "center", gap: "6px" }, content: footerRowContent })
-                ]})
+                    api.v1.ui.part.column({
+                        id: "chat-sim-input-dock",
+                        style: { width: "100%", paddingTop: "6px", gap: _isTouch ? "8px" : "6px", boxSizing: "border-box" },
+                        content: [
+                            _composerInputPart,
+                            api.v1.ui.part.row({
+                                id: "chat-sim-input-row",
+                                style: { width: "100%", alignItems: "center", gap: "4px", flexWrap: "nowrap", margin: "0", boxSizing: "border-box" },
+                                content: [
+                                    emojiOverlayBtn,
+                                    ...(!_openCall ? [paperclipBtn] : []),
+                                    ..._modeChipContent,
+                                    api.v1.ui.part.text({ text: "", style: { flexGrow: "1", minWidth: "2px", margin: "0" } }),
+                                    ...footerRowContent
+                                ]
+                            })
+                        ]
+                    })
+                ]}),
+                ...(await buildTouchQuickSwitcherBar("Messenger"))
             ]
         })
     ];

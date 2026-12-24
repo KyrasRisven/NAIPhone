@@ -47,6 +47,9 @@ type UserPrefs = {
     enableSwipe?:       boolean; // Enable alternative generation swipe controls
     showSimButton?:     boolean; // Overlay CPU button on Send to ghost-write as current persona
     compactMode?:       boolean; // Compact messenger layout mode
+    uiDensity?:         "compact" | "touch"; // Cross-platform UI density (Compact = desktop, Touch = mobile)
+    quickSwitcherBar?:  boolean; // Bottom quick app switcher bar (works in both Desktop and Touch mode)
+    touchDockApps?:     string[]; // Up to 4 pinned apps for the Touch Home dock and Quick Switcher Bar
     // Scrollr preferences
     enableScrollrActivity?:   boolean;
     scrollrActivityRate?:     number;
@@ -304,6 +307,9 @@ const DEFAULT_PREFS: UserPrefs = {
     colorTheme:        DEFAULT_THEME,
     useMultilineInput: false,
     compactMode:       false,
+    uiDensity:         "compact",
+    quickSwitcherBar:  false,
+    touchDockApps:     ["Messenger", "ext:mapr", "ext:dressr", "ext:streamr"],
     showSimButton:     false,
     enableScrollrActivity:    true,
     scrollrActivityRate:      100,

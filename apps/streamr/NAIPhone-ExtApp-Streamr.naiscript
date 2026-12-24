@@ -699,6 +699,7 @@ function centerSymbolButtonStyle(text: string, style?: Record<string, any>): Rec
   return s;
 }
 
+let _uiDensity = "compact";
 const vui = {
   part: {
     column(opts: { id?: string; style?: Record<string, any>; content?: ExtUiNode[] }): ExtUiNode {
@@ -773,7 +774,7 @@ const vui = {
         initialValue: initVal,
         ...(typeof opts.placeholder === "string" ? { placeholder: opts.placeholder } : {}),
         ...(opts.disabled ? { disabled: true } : {}),
-        ...(opts.style ? { style: opts.style } : {}),
+        style: { minWidth: "0", boxSizing: "border-box", ...(opts.style || {}), ...(_uiDensity === "touch" ? { fontSize: "16px", minHeight: "42px" } : {}) },
         ...(changeActionId ? { changeActionId, immediate: true } : {}),
         ...(submitActionId ? { submitActionId } : {})
       };
@@ -17227,6 +17228,7 @@ function buildStreamVideoStage(
       display: "flex",
       justifyContent: "center",
       alignItems: "center",
+      position: "relative",
       borderBottom: "1px solid rgba(255,255,255,0.08)",
       ...(expandStage
         ? { flexGrow: "1", minHeight: "0", flexShrink: "1", containerType: "size" }
@@ -17340,9 +17342,10 @@ function buildStreamVideoStage(
             },
             content: [buildModelImageCard(modelOverlay, {}, undefined, true)]
           })] : []),
-          ...extras
+          ...(_uiDensity === "touch" ? [] : extras)
         ]
-      })
+      }),
+      ...(_uiDensity === "touch" ? extras : [])
     ]
   });
 }
@@ -17838,6 +17841,29 @@ function buildChatOverlay(stream: ActiveStreamSession, settings: StreamrSettings
     const oneLine = settings.chatOverlayLong === "ellipsis";
     const chatSize = normalizeChatTextPx(settings.chatTextSize);
     // 1.44.0: In Cinema the box takes the place of the chat feed, so it holds more lines and the player can scroll it.
+    // In Touch Mode Cinema, show a sleek non-blocking 2-line ticker along the bottom edge so portrait/square frames stay clear.
+    if (_uiDensity === "touch" && captionOn) {
+      const ticker = overlayChatLines(stream, 2);
+      if (!ticker.length) return [];
+      return [vui.part.column({
+        id: "streamr-chat-overlay",
+        style: {
+          position: "absolute", left: "8px", right: "8px", bottom: "6px",
+          padding: "6px 10px", borderRadius: "8px", gap: "2px",
+          background: "linear-gradient(to top, rgba(5,5,12,0.88), rgba(5,5,12,0.52))",
+          border: "1px solid rgba(255,255,255,0.12)",
+          zIndex: "4", boxSizing: "border-box", overflow: "hidden", pointerEvents: "none"
+        },
+        content: ticker.map((l) => vui.part.text({
+          text: overlayLineText(l, 200),
+          style: {
+            fontSize: "11.5px", lineHeight: "1.3", margin: "0",
+            whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis",
+            color: l.kind === "superchat" ? "#fda4af" : l.kind === "contact" ? "#7dd3fc" : l.kind === "player" ? "#86efac" : "#f4f4f5"
+          }
+        }))
+      })];
+    }
     const lines = overlayChatLines(stream, captionOn ? 40 : Math.max(3, Math.round(boxH / 8))).reverse();
     if (!lines.length) return [];
     // A VTuber model sits at the bottom right, so the box moves to the bottom left.
@@ -18363,8 +18389,15 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       ? [buildCinemaLayer(overlayNodes, buildCinemaCaption(stream, textSizePx, true))]
       : [...overlayNodes, ...(captionOn ? buildCinemaCaption(stream, textSizePx) : [])])
   ];
+  const isTouchWatch = _uiDensity === "touch";
+  const isWideSplitTouch = isTouchWatch && layout === "split" && stream.aspect === "H";
+  const watchStageStyle: Record<string, any> = isWideSplitTouch
+    ? { flexGrow: "0", flexShrink: "0", aspectRatio: "16 / 9", minHeight: "0" }
+    : (isTouchWatch && layout === "split")
+    ? { flexGrow: "1", flexShrink: "1", minHeight: "0" }
+    : stageLayoutStyle(layout);
   // 1.14.0: The player's paused camera shows the BRB screen.
-  const videoStage = brb ? buildBrbStage(stageExtras, stageLayoutStyle(layout)) : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay, stageExtras, stageLayoutStyle(layout));
+  const videoStage = brb ? buildBrbStage(stageExtras, watchStageStyle) : buildStreamVideoStage(stream, frameMeta, chatBoxHeight, modelOverlay, stageExtras, watchStageStyle);
   // 1.11.3: The time scopes use the Lobby's cached clock when it has one, so the watch screen makes no clock call.
   const watchTags = mergeStreamrScopes(await getStreamrTags(stream.streamerId), streamrScopesFor({
     category: stream.category, baseStyle: stream.locationPlan?.baseStyle || null, clock: _lobbyDataCache?.clock || null
@@ -18549,6 +18582,10 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
       ? { height: "58px", minHeight: "58px", maxHeight: "58px", flexGrow: "0", flexShrink: "0" }
       : layout === "chat"
       ? { minHeight: "120px", flexGrow: "1", flexShrink: "1" }
+      : isWideSplitTouch
+      ? { flexGrow: "1", minHeight: "100px", flexShrink: "1" }
+      : (isTouchWatch && chatBoxHeight !== "short")
+      ? { height: "110px", minHeight: "96px", maxHeight: "110px", flexGrow: "0", flexShrink: "0" }
       : chatBoxHeight === "short"
       ? { height: "72px", minHeight: "64px", maxHeight: "72px", flexGrow: "0", flexShrink: "0" }
       : chatBoxHeight === "medium"
@@ -18611,6 +18648,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
     ]
   });
 
+  const dockBtnH = isTouchWatch ? "40px" : "30px";
   const bottomDock = stream.isPlayerHost ? buildHostDock(stream, watchTheme) : stream.endedByStreamer ? endedDock : vui.part.column({
     style: {
       width: "100%",
@@ -18631,7 +18669,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             text: _streamrBusy ? (_streamrBusyKind === "image" ? "\u{1F5BC}\u{FE0F} Frame..." : "⏳ Live...") : "▶ Next",
             disabled: _streamrBusy,
             style: {
-              flex: "1.4", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
+              flex: "1.4", minWidth: "0", height: dockBtnH, padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
               background: watchTheme ? watchTheme.softBg : "rgba(145,70,255,0.34)", border: watchTheme ? `1px solid ${watchTheme.border}` : "1px solid rgba(168,85,247,0.6)", borderRadius: "6px", color: "#fff"
             },
             callback: async () => {
@@ -18642,7 +18680,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             text: "💸 Tip",
             disabled: _streamrBusy,
             style: {
-              flex: "1", minWidth: "0", height: "30px", padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
+              flex: "1", minWidth: "0", height: dockBtnH, padding: "0 5px", margin: "0", fontSize: "0.76em", fontWeight: "bold",
               background: "linear-gradient(135deg, rgba(217,119,6,0.45), rgba(225,29,72,0.45))",
               border: "1px solid #f59e0b", borderRadius: "6px", color: "#fef08a"
             },
@@ -18652,10 +18690,10 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
           }),
           // 1.18.0: The tip menu (a stream with no menu offers to make one).
           dockToolButton("\u{1F4CB} Menu", async () => { await openTipMenuDrawer(); },
-            { height: "30px", fontSize: "0.72em", background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.55)" }),
-          ...(stream.lastUndo ? [dockToolButton("↩", async () => { await rewindLastBeat(); }, { flex: "0 0 30px", height: "30px", fontSize: "0.8em" })] : []),
+            { height: dockBtnH, fontSize: "0.72em", background: "rgba(245,158,11,0.18)", border: "1px solid rgba(245,158,11,0.55)" }),
+          ...(stream.lastUndo ? [dockToolButton("↩", async () => { await rewindLastBeat(); }, { flex: `0 0 ${dockBtnH}`, height: dockBtnH, fontSize: "0.8em" })] : []),
           dockToolButton("\u{1F9F0} Tools", async () => { _toolsSheetOpen = !_toolsSheetOpen; await renderStreamr(); },
-            { flex: "0.9 1 0", height: "30px", fontSize: "0.72em", ...(_toolsSheetOpen ? { background: watchTheme ? watchTheme.chipBg : "rgba(124,58,237,0.45)", border: watchTheme ? `1px solid ${watchTheme.border}` : "1px solid #a855f7" } : {}) })
+            { flex: "0.9 1 0", height: dockBtnH, fontSize: "0.72em", ...(_toolsSheetOpen ? { background: watchTheme ? watchTheme.chipBg : "rgba(124,58,237,0.45)", border: watchTheme ? `1px solid ${watchTheme.border}` : "1px solid #a855f7" } : {}) })
         ]
       }),
       vui.part.row({
@@ -18667,9 +18705,9 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             placeholder: `Chat as ${state.settings.playerHandle || rosterInfo.currentPersonaName}...`,
             disabled: _streamrBusy,
             style: {
-              flexGrow: "1", height: "28px", margin: "0", padding: "4px 8px",
-              fontSize: "0.8em", borderRadius: "6px", background: "rgba(0,0,0,0.4)",
-              border: "1px solid rgba(255,255,255,0.16)", color: "#fff"
+              flexGrow: "1", minWidth: "0", height: isTouchWatch ? "42px" : "30px", margin: "0", padding: "4px 8px",
+              fontSize: "16px", borderRadius: "6px", background: "rgba(0,0,0,0.4)",
+              border: "1px solid rgba(255,255,255,0.16)", color: "#fff", boxSizing: "border-box"
             },
             onChange: (v) => { _chatInputDraft = v; },
             onSubmit: async (v) => { await sendPlayerLiveComment(v); }
@@ -18678,7 +18716,7 @@ async function renderStreamrWatchView(state: StreamrStorageData, stream: ActiveS
             text: "Send",
             disabled: _streamrBusy,
             style: {
-              height: "28px", padding: "0 10px", margin: "0", fontSize: "0.78em", fontWeight: "bold",
+              height: isTouchWatch ? "42px" : "30px", minWidth: isTouchWatch ? "52px" : "44px", padding: "0 10px", margin: "0", fontSize: "0.78em", fontWeight: "bold",
               background: watchTheme ? watchTheme.solid : "#7c3aed", border: "none", borderRadius: "6px", color: "#fff", flexShrink: "0"
             },
             callback: async () => { await sendPlayerLiveComment(); }
@@ -21820,7 +21858,8 @@ async function syncStreamrManifestConfig(): Promise<void> {
 // 1.13.0: The host's stream bus and outfit updates (see handleStreamrHook).
 extClient.onHook(handleStreamrHook);
 
-extClient.onHostConnected(async () => {
+extClient.onHostConnected(async (info: any) => {
+  if (info && (info.uiDensity === "touch" || info.uiDensity === "compact")) _uiDensity = info.uiDensity;
   await syncStreamrManifestConfig();
   await registerStreamrInstructionsWithHost();
   const st = await loadStreamrState();
@@ -21829,6 +21868,7 @@ extClient.onHostConnected(async () => {
 
 extClient.onOpen(async (reason, _hostCtx, openParams) => {
   _isStreamrOpen = true;
+  if (_hostCtx && (_hostCtx.uiDensity === "touch" || _hostCtx.uiDensity === "compact")) _uiDensity = _hostCtx.uiDensity;
   // 1.11.3: A new open reads the roster and the clock again.
   _lobbyDataCache = null;
   _streamrOpenCount += 1;

@@ -108,8 +108,11 @@ async function buildPhoneStatusBar(cfg: PhoneStatusBarConfig): Promise<UIPart[]>
 
     // Base styles — identical to the existing _stripBtnBase / _stripIconBtn pattern.
     // border-radius omitted per design spec (status bar icons have no rounded corners).
-    const _base    = { padding: "0", border: "none", background: "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: "0", marginTop: "0", marginBottom: "0" };
-    const _iconBtn = { ..._base, width: "16px", minWidth: "16px", height: "20px", margin: "0" };
+    const _sbPrefs = await getPrefs();
+    const _isTouch = _sbPrefs.uiDensity === "touch";
+    const _btnSize = _isTouch ? 40 : 30;
+    const _base    = { padding: "0 4px", border: "none", background: "transparent", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: "0", marginTop: "0", marginBottom: "0", minHeight: `${_btnSize}px` };
+    const _iconBtn = { ..._base, width: `${_btnSize}px`, minWidth: `${_btnSize}px`, height: `${_btnSize}px`, padding: "0", margin: "0" };
 
     const _clamp01 = (n: number): number => Math.max(0, Math.min(1, n));
     const _batteryDataUri = (percentRaw: number): string => {
@@ -222,9 +225,10 @@ async function buildPhoneStatusBar(cfg: PhoneStatusBarConfig): Promise<UIPart[]>
     return [
         api.v1.ui.part.row({
             style: {
-                alignItems: "center", width: "100%", height: "20px",
-                background: "#000", gap: "4px", overflow: "hidden",
-                padding: "4px", margin: "0", flexShrink: "0"
+                alignItems: "center", width: "100%", height: _isTouch ? "44px" : "34px",
+                background: "#000", gap: _isTouch ? "4px" : "2px", overflow: "hidden",
+                padding: _isTouch ? "2px 6px" : "2px 4px", margin: "0", flexShrink: "0",
+                boxSizing: "border-box"
             },
             content: statusBarItems
         })

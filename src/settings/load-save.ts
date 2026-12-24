@@ -48,6 +48,8 @@ async function getPrefs(): Promise<UserPrefs> {
         const rawChatFontSize = typeof merged.chatFontSize === "number" ? merged.chatFontSize : 14;
         merged.chatFontSize = Math.max(8, Math.min(20, Math.round(rawChatFontSize)));
         merged.scrollrVisibility = merged.scrollrVisibility === true;
+        merged.uiDensity = (merged as any).uiDensity === "touch" ? "touch" : "compact";
+        merged.quickSwitcherBar = (merged as any).quickSwitcherBar === true;
         const storedAny = stored as Record<string, unknown> | null;
         if (merged.modelTemperatureOverride === undefined && typeof storedAny?.modelOverride === "boolean") {
             merged.modelTemperatureOverride = storedAny.modelOverride;

@@ -6134,6 +6134,7 @@ function unwrapEnvelope(arg0, arg1) {
     return null;
 }
 
+let _uiDensity = "compact";
 let _hostSupportsBusSwitch = false;
 async function sendToHost(payload, preferDirect) {
     const msgApi = api && api.v1 ? api.v1.messaging : null;
@@ -14586,14 +14587,12 @@ function buildTopBarAndTabs(state) {
         return uiButton(t.label, "tab:select", {
             payload: { tab: t.id },
             style: {
-                // 1.0.45: was "1 1 0" (five equal tabs). The longer "Settings"
-                // label needs a tab that grows from the width of its text.
                 flex: "1 1 auto",
                 minWidth: "0",
-                height: "28px",
-                padding: "0 2px",
+                height: _uiDensity === "touch" ? "42px" : "36px",
+                padding: "0 4px",
                 margin: "0",
-                fontSize: "0.7em",
+                fontSize: _uiDensity === "touch" ? "0.74em" : "0.72em",
                 fontWeight: active ? "700" : "500",
                 borderRadius: "8px",
                 border: active ? "1px solid rgba(56,189,248,0.65)" : "1px solid rgba(255,255,255,0.08)",
@@ -15586,21 +15585,21 @@ function buildRadarScreen(state) {
                 initialValue: _radarSearch,
                 placeholder: "Search people or places",
                 submitActionId: "radar:search",
-                style: { flex: "1", minWidth: "0", margin: "0", fontSize: "0.76em" }
+                style: { flex: "1", minWidth: "0", margin: "0", fontSize: "16px", minHeight: _uiDensity === "touch" ? "44px" : "38px", padding: "6px 10px", boxSizing: "border-box" }
             },
             uiButton("🔍", "radar:search", {
                 style: {
-                    width: "30px", minWidth: "30px", padding: "6px 0", margin: "0", fontSize: "0.72em",
-                    background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe"
+                    width: _uiDensity === "touch" ? "44px" : "36px", minWidth: _uiDensity === "touch" ? "44px" : "36px", height: _uiDensity === "touch" ? "44px" : "38px", padding: "0", margin: "0", fontSize: "0.85em",
+                    background: "rgba(14,165,233,0.2)", border: "1px solid rgba(56,189,248,0.45)", color: "#e0f2fe", borderRadius: "8px"
                 }
             }),
             ...(_radarSearch ? [uiButton("✕", "radar:clear_search", {
                 style: {
-                    width: "30px", minWidth: "30px", padding: "6px 0", margin: "0", fontSize: "0.72em",
-                    background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.16)", color: "#e2e8f0"
+                    width: _uiDensity === "touch" ? "44px" : "36px", minWidth: _uiDensity === "touch" ? "44px" : "36px", height: _uiDensity === "touch" ? "44px" : "38px", padding: "0", margin: "0", fontSize: "0.85em",
+                    background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.16)", color: "#e2e8f0", borderRadius: "8px"
                 }
             })] : [])
-        ], { alignItems: "center", gap: "4px", width: "100%", margin: "0" })
+        ], { alignItems: "center", gap: "6px", width: "100%", margin: "0" })
     ], { width: "100%", margin: "0" });
 
     // 1.0.44: the order of the cards. People with the player come first, then
@@ -15751,13 +15750,15 @@ function buildRadarScreen(state) {
         // a card held up to 10 buttons.
         const isExpanded = _expandedScheduleCharId === cid;
         const setupOpen = _radarSetupCharId === cid || isExpanded;
+        const isTouch = _uiDensity === "touch";
         const btnSm = {
-            flex: "1", padding: "4px 2px", margin: "0", fontSize: "0.68em",
+            flex: "1", minWidth: "0", minHeight: isTouch ? "44px" : "36px", padding: "4px 6px", margin: "0",
+            fontSize: isTouch ? "0.78em" : "0.73em", borderRadius: "8px",
             background: "rgba(255,255,255,0.06)", border: "1px solid rgba(255,255,255,0.12)", color: "#e2e8f0",
-            whiteSpace: "nowrap"
+            whiteSpace: "nowrap", display: "flex", alignItems: "center", justifyContent: "center"
         };
+        // 3 primary actions + overflow "⋯" toggle (Move lives inside setupOpen)
         cardItems.push(uiRow([
-            // 1.0.45: was "📍 Go To". 📍 now marks only the place of the player.
             uiButton("🚶 Go To", "radar:goto_char", {
                 payload: { characterId: cid },
                 disabled: !loc || isHidden,
@@ -15771,18 +15772,12 @@ function buildRadarScreen(state) {
                 payload: { characterId: cid, locationId: state.protagonistLocationId },
                 style: Object.assign({}, btnSm, { background: "rgba(168,85,247,0.18)", border: "1px solid rgba(192,132,252,0.4)", color: "#f3e8ff" })
             }),
-            // 1.0.45: "↔️ Move" here and on the Here screen. Before, the button was
-            // "↔️" here and "📍" there.
-            uiButton("↔️ Move", "modal:open_move_char", {
+            uiButton("⋯", "radar:toggle_setup", {
                 payload: { characterId: cid },
-                style: btnSm
-            }),
-            uiButton("⚙️ Setup", "radar:toggle_setup", {
-                payload: { characterId: cid },
-                style: Object.assign({}, btnSm, { flex: "0 0 auto", padding: "4px 7px" },
+                style: Object.assign({}, btnSm, { flex: "0 0 auto", width: isTouch ? "44px" : "36px", minWidth: isTouch ? "44px" : "36px", fontSize: "1em", padding: "0" },
                     setupOpen ? { background: "rgba(14,165,233,0.24)", border: "1px solid rgba(56,189,248,0.6)", color: "#f0f9ff", fontWeight: "700" } : {})
             })
-        ], { gap: "4px", width: "100%", margin: "6px 0 0" }));
+        ], { gap: "6px", width: "100%", margin: "6px 0 0", flexWrap: "wrap" }));
 
         // Compact Home / School-or-Work summary strip
         const charHomeId = findHomeLocationForCharacter(state, cid);
@@ -15821,9 +15816,10 @@ function buildRadarScreen(state) {
 
         if (setupOpen) {
             cardItems.push(uiRow([
-                // 1.0.45: was "📌 Pin" / "📌 Unpin". On the Map, "pin" means a place
-                // marker, so this action is now "Hold Here". The stored fields keep
-                // their names (pinnedUntilTs, pinnedAtTs).
+                uiButton("↔️ Move", "modal:open_move_char", {
+                    payload: { characterId: cid },
+                    style: btnSm
+                }),
                 uiToggle("Hold Here", isPinned, "radar:toggle_pin", {
                     payload: { characterId: cid },
                     color: "245,158,11",
@@ -21877,6 +21873,7 @@ async function handleIncomingMessage(arg0, arg1) {
     // ── Host Ready / Registration Handshake ─────────────────────────────────
     if (msgType === "host:ready" || msgType === "naiphone:core:ready") {
         _hostScriptId = String(data.hostScriptId || data.coreScriptId || fromId || _hostScriptId);
+        if (data.uiDensity === "touch" || data.uiDensity === "compact") _uiDensity = data.uiDensity;
         if (Array.isArray(data.capabilities) && data.capabilities.indexOf("bus_switch") !== -1) _hostSupportsBusSwitch = true;
         else if (parseFloat(String(data.extHooksVersion || "0")) >= 1.9) _hostSupportsBusSwitch = true;
         if (typeof data.adultContentEnabled === "boolean") {
@@ -22077,6 +22074,9 @@ async function handleIncomingMessage(arg0, arg1) {
     if (msgType === "app:open" && data.appId === APP_ID) {
         _isOpen = true;
         _hostConnected = true;
+        if (data.context && (data.context.uiDensity === "touch" || data.context.uiDensity === "compact")) {
+            _uiDensity = data.context.uiDensity;
+        }
         if (data.context && typeof data.context.adultContentEnabled === "boolean") {
             _adultContentEnabled = data.context.adultContentEnabled;
         }
