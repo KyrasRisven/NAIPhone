@@ -137,7 +137,7 @@ function createHarness(opts = {}) {
         onMessage: fn => { appListener = fn; },
         broadcast: async msg => { await dispatchToHost(msg); },
         send: async (target, msg) => {
-          if (msg && (msg.type === "naiphone:tonic:result" || msg.type === "naiphone:tonic:registerItemAck" || msg.type === "naiphone:tonic:unregisterItemAck" || msg.type === "naiphone:tonic:setSignalCadenceAck" || msg.type === "naiphone:tonic:itemSignal")) {
+          if (msg && (msg.type === "naiphone:tonic:result" || msg.type === "naiphone:tonic:registerItemAck" || msg.type === "naiphone:tonic:unregisterItemAck" || msg.type === "naiphone:tonic:linkItemAck" || msg.type === "naiphone:tonic:unlinkItemAck" || msg.type === "naiphone:tonic:setSignalCadenceAck" || msg.type === "naiphone:tonic:itemSignal")) {
             host.directSends.push({ target, msg });
           }
           await dispatchToHost(msg);
@@ -790,7 +790,87 @@ async function runTests() {
     console.log("PASS 14: Topical zone picker modal, adult-gated spots, custom zone & defaultZone preservation");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (14/14)");
+  // 15. Linking external apps to EXISTING items: multi-app signals with independent cadences, 🔗 usage sentence in description, setSignalCadence & unlinkItem
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+
+    // App A links to coffee (15m cadence) + unknown item check
+    await h.sendToApp({
+      type: "naiphone:tonic:linkItems",
+      requestId: "lnk_a",
+      senderScriptId: "naiphone-ext-drift",
+      sourceAppId: "drift",
+      sourceAppName: "Drift",
+      links: [
+        { itemId: "coffee", signalIntervalMin: 15, description: "Raises trance resistance while caffeinated." },
+        { itemId: "no_such_tonic", signalIntervalMin: 15, description: "Missing" }
+      ]
+    });
+    const ackA = h.host.directSends.find(s => s.msg.type === "naiphone:tonic:linkItemAck" && s.msg.requestId === "lnk_a");
+    assert.ok(ackA && ackA.msg.ok === true && ackA.msg.linkedIds.includes("coffee") && ackA.msg.missingIds.includes("no_such_tonic"));
+
+    // App B links to coffee (30m cadence)
+    await h.sendToApp({
+      type: "naiphone:tonic:linkItem",
+      requestId: "lnk_b",
+      senderScriptId: "naiphone-ext-needr-plus",
+      sourceAppId: "needr_plus",
+      sourceAppName: "NeedrPlus",
+      itemId: "coffee",
+      signalIntervalMin: 30,
+      description: "Tracks caffeine alertness bonus."
+    });
+
+    // Cabinet Grounded tab renders 🔗 sentence for both apps
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "grounded" });
+    const cabTxt = collectText(h.host.lastRender.root);
+    assert.ok(cabTxt.some(t => t.includes("🔗 Raises trance resistance while caffeinated. (Drift)")));
+    assert.ok(cabTxt.some(t => t.includes("🔗 Tracks caffeine alertness bonus. (NeedrPlus)")));
+
+    const sigsFor = (target) => h.host.directSends.filter(s => s.target === target && s.msg.type === "naiphone:tonic:itemSignal").map(s => s.msg);
+
+    // Apply coffee -> BOTH apps receive immediate "applied"
+    await h.act("cabinet:apply", { itemId: "coffee", contactId: "char_mira" });
+    assert.equal(sigsFor("naiphone-ext-drift").length, 1);
+    assert.equal(sigsFor("naiphone-ext-needr-plus").length, 1);
+    assert.equal(sigsFor("naiphone-ext-drift")[0].event, "applied");
+
+    // Advance 10m (coffee hits peak) -> BOTH receive "peak"
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1010, deltaMinutes: 10, clock: { enabled: true, hour: 16, minute: 50, formatted: "16:50" } });
+    assert.ok(sigsFor("naiphone-ext-drift").some(s => s.event === "peak"));
+    assert.ok(sigsFor("naiphone-ext-needr-plus").some(s => s.event === "peak"));
+
+    // Advance 15m -> App A (15m cadence) gets "tick", App B (30m cadence) does NOT
+    const aBefore = sigsFor("naiphone-ext-drift").length;
+    const bBefore = sigsFor("naiphone-ext-needr-plus").length;
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1025, deltaMinutes: 15, clock: { enabled: true, hour: 17, minute: 5, formatted: "17:05" } });
+    assert.equal(sigsFor("naiphone-ext-drift").length, aBefore + 1, "App A must tick at 15m");
+    assert.equal(sigsFor("naiphone-ext-needr-plus").length, bBefore, "App B must wait for 30m");
+
+    // Advance 15m more -> App B now gets "tick"
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1040, deltaMinutes: 15, clock: { enabled: true, hour: 17, minute: 20, formatted: "17:20" } });
+    assert.equal(sigsFor("naiphone-ext-needr-plus").length, bBefore + 1, "App B must tick at 30m");
+
+    // Update App A cadence via setSignalCadence
+    await h.sendToApp({ type: "naiphone:tonic:setSignalCadence", requestId: "cad_lnk", senderScriptId: "naiphone-ext-drift", sourceAppId: "drift", itemId: "coffee", signalIntervalMin: 45 });
+    assert.equal(h.getState().itemLinks.coffee.find(x => x.appId === "drift").signalIntervalMin, 45);
+
+    // Unlink App A -> sentence removed from Cabinet, and only App B receives "expired"
+    await h.sendToApp({ type: "naiphone:tonic:unlinkItem", requestId: "unl_a", senderScriptId: "naiphone-ext-drift", sourceAppId: "drift", itemId: "coffee" });
+    const cabAfter = collectText(h.host.lastRender.root);
+    assert.ok(!cabAfter.some(t => t.includes("Raises trance resistance")));
+    assert.ok(cabAfter.some(t => t.includes("Tracks caffeine alertness bonus")));
+
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1200, deltaMinutes: 160, clock: { enabled: true, hour: 20, minute: 0, formatted: "20:00" } });
+    assert.ok(!sigsFor("naiphone-ext-drift").some(s => s.event === "expired"), "Unlinked App A must not receive expired signal");
+    assert.ok(sigsFor("naiphone-ext-needr-plus").some(s => s.event === "expired" && s.strength === 0), "Still-linked App B must receive expired signal");
+    console.log("PASS 15: Existing item links, multi-app cadences, 🔗 description sentences & unlink");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (15/15)");
 }
 
 runTests().catch(err => {
