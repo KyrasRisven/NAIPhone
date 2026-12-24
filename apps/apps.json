@@ -14,7 +14,7 @@
       "id": "mapr",
       "name": "Mapr",
       "emoji": "🗺️",
-      "version": "1.0.63",
+      "version": "1.0.64",
       "file": "apps/mapr/NAIPhone-ExtApp-Mapr.naiscript",
       "lorebookDoc": "apps/mapr/Mapr-Lorebook-Data-Format.md",
       "about": "Places: characters have locations and schedules, move around, and can turn down your invites because they're busy."

@@ -4,7 +4,7 @@ id: naiphone-ext-mapr
 name: NAIPhone ExtApp — Mapr
 createdAt: 1796834000000
 updatedAt: 1797897600000
-version: 1.0.63
+version: 1.0.64
 author: Kyras
 description: Persistent world-mapping, location directory, travel, and live character-presence external app for NAIPhone. Extracts canonical places and character routines from the Lorebook, tracks real-time locations against the World Clock and weather, publishes Hook D location snapshots, and generates anti-bleed NovelAI Diffusion V5 establishing shots and co-located scene photos.
 memoryLimit: 16
@@ -16,7 +16,7 @@ memoryLimit: 16
 // ============================================================================
 
 const APP_ID = "mapr";
-const APP_VERSION = "1.0.63";
+const APP_VERSION = "1.0.64";
 const MAPR_DATA_START = "<<<MAPR_DATA>>>";
 const MAPR_DATA_END = "<<<END_MAPR_DATA>>>";
 const APP_PROTOCOL = "naiphone-ext/1.0";
@@ -161,6 +161,11 @@ const PROMPT_META = [
         key: "invite_response",
         label: "Meet-Up Invitation Evaluation",
         vars: "{{CHAR_NAME}}, {{DEST_NAME}}, {{CURRENT_LOC}}, {{DAY_STATUS}}, {{UPCOMING_SCHEDULE}}, {{TIME_WEATHER}}, {{INVITE_NOTE}}, {{REPLY_LANGUAGE}}"
+    },
+    {
+        key: "follow_request",
+        label: "Ask Character to Follow You",
+        vars: "{{CHAR_NAME}}, {{PLAYER_NAME}}, {{CURRENT_LOC}}, {{PLAYER_LOC}}, {{DURATION_TEXT}}, {{DAY_STATUS}}, {{UPCOMING_SCHEDULE}}, {{TIME_WEATHER}}, {{FOLLOW_NOTE}}, {{REPLY_LANGUAGE}}"
     },
     {
         key: "ambient_activity",
@@ -549,6 +554,31 @@ const DEFAULT_PROMPTS = {
         "  \"etaMinutes\": 15,",
         "  \"reply\": \"1-2 short natural in-character text sentences\",",
         "  \"arrivalActivity\": \"short present-participle activity upon arriving\"",
+        "}"
+    ].join("\n"),
+
+    follow_request: [
+        "Evaluate whether {{CHAR_NAME}} agrees to follow {{PLAYER_NAME}} around for {{DURATION_TEXT}}.",
+        "Current location & activity of {{CHAR_NAME}}: {{CURRENT_LOC}}.",
+        "Current location of {{PLAYER_NAME}}: {{PLAYER_LOC}}.",
+        "Day / health status: {{DAY_STATUS}}",
+        "Upcoming schedule today: {{UPCOMING_SCHEDULE}}",
+        "Current time, weather & venue status: {{TIME_WEATHER}}.",
+        "Request message: {{FOLLOW_NOTE}}.",
+        "Preferred language/style: {{REPLY_LANGUAGE}}.",
+        "",
+        "Rules:",
+        "- Consider personality, relationship, current & upcoming [School]/[Work] commitments, and whether {{CHAR_NAME}} is already at {{PLAYER_LOC}}.",
+        "- If {{CHAR_NAME}} is OUT SICK today, they must DECLINE.",
+        "- If a [School] or [Work] commitment starts before {{DURATION_TEXT}} ends, they may decline or accept for a shorter durationMinutes that ends before the commitment.",
+        "- If already at {{PLAYER_LOC}}, set etaMinutes to 0.",
+        "Return ONLY valid JSON with no markdown fences:",
+        "{",
+        "  \"decision\": \"accepted\" | \"declined\",",
+        "  \"durationMinutes\": 120,",
+        "  \"etaMinutes\": 10,",
+        "  \"reply\": \"1-2 short natural in-character text sentences\",",
+        "  \"followActivity\": \"short present-participle activity while tagging along\"",
         "}"
     ].join("\n"),
 
@@ -989,6 +1019,8 @@ let _layoutJobRunning = false;
 let _modalInviteLocationId = "";
 let _modalInviteSubZoneId = "";
 let _modalInviteSelectedIds = [];
+let _modalFollowSelectedIds = [];
+let _modalFollowDurationMin = 120;
 let _modalSceneLocationId = "";
 let _modalSceneSubZoneId = "";
 let _modalSceneSelectedIds = [];
@@ -1361,6 +1393,9 @@ function getTimeBlockForHour(hour) {
 
 // 1.0.22: the longest pin (invite travel plus stay) is well under this.
 const PIN_MAX_AHEAD_MINUTES = 720;
+// 1.0.64: follow-you timers use the same horizon as pins.
+const FOLLOW_MAX_AHEAD_MINUTES = 720;
+const FOLLOW_DURATION_PRESETS = [30, 60, 120, 240, 360, 480];
 
 function isWeekendFromClock(clockObj) {
     let d;
@@ -1935,6 +1970,8 @@ function createDefaultPresenceRecord(charId, locId, subZoneId, activityText, pre
         activityText: String(activityText || p.activityText || "Hanging out").trim(),
         pinnedUntilTs: typeof p.pinnedUntilTs === "number" && isFinite(p.pinnedUntilTs) ? p.pinnedUntilTs : null,
         pinnedAtTs: typeof p.pinnedAtTs === "number" && isFinite(p.pinnedAtTs) ? p.pinnedAtTs : null,
+        followingProtagonistUntilTs: typeof p.followingProtagonistUntilTs === "number" && isFinite(p.followingProtagonistUntilTs) ? p.followingProtagonistUntilTs : null,
+        followingProtagonistAtTs: typeof p.followingProtagonistAtTs === "number" && isFinite(p.followingProtagonistAtTs) ? p.followingProtagonistAtTs : null,
         sharingLocation: p.sharingLocation !== false,
         travelTargetLocationId: null,
         travelFinalLocationId: null,
@@ -5522,6 +5559,7 @@ function createStarterState() {
         mapBackdropPrompt: null,
         protagonistLocationId: locHome.id,
         protagonistSubZoneId: "living_room",
+        protagonistFollowTargetId: null,
         protagonistUniformLocationId: null,
         protagonistUniformRole: null,
         districts: {
@@ -5565,6 +5603,7 @@ function normalizeState(raw) {
         mapBackdropPrompt: typeof raw.mapBackdropPrompt === "string" && raw.mapBackdropPrompt.trim() ? raw.mapBackdropPrompt.trim() : null,
         protagonistLocationId: typeof raw.protagonistLocationId === "string" ? raw.protagonistLocationId.trim() : "",
         protagonistSubZoneId: typeof raw.protagonistSubZoneId === "string" && raw.protagonistSubZoneId.trim() ? raw.protagonistSubZoneId.trim() : null,
+        protagonistFollowTargetId: typeof raw.protagonistFollowTargetId === "string" && raw.protagonistFollowTargetId.trim() ? raw.protagonistFollowTargetId.trim() : null,
         protagonistUniformLocationId: typeof raw.protagonistUniformLocationId === "string" && raw.protagonistUniformLocationId.trim() ? raw.protagonistUniformLocationId.trim() : null,
         protagonistUniformRole: typeof raw.protagonistUniformRole === "string" && raw.protagonistUniformRole.trim() ? raw.protagonistUniformRole.trim() : null,
         districts: {},
@@ -5745,6 +5784,8 @@ function normalizeState(raw) {
                 activityText: String(pr.activityText || "Hanging out").trim(),
                 pinnedUntilTs: typeof pr.pinnedUntilTs === "number" && isFinite(pr.pinnedUntilTs) ? pr.pinnedUntilTs : null,
                 pinnedAtTs: typeof pr.pinnedAtTs === "number" && isFinite(pr.pinnedAtTs) ? pr.pinnedAtTs : null,
+                followingProtagonistUntilTs: typeof pr.followingProtagonistUntilTs === "number" && isFinite(pr.followingProtagonistUntilTs) ? pr.followingProtagonistUntilTs : null,
+                followingProtagonistAtTs: typeof pr.followingProtagonistAtTs === "number" && isFinite(pr.followingProtagonistAtTs) ? pr.followingProtagonistAtTs : null,
                 sharingLocation: pr.sharingLocation !== false,
                 travelTargetLocationId: pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId] ? pr.travelTargetLocationId : null,
                 travelFinalLocationId: pr.travelFinalLocationId && state.locations[pr.travelFinalLocationId] ? pr.travelFinalLocationId : null,
@@ -6747,6 +6788,7 @@ async function pruneRemovedContacts(state) {
         const cid = missing[i];
         if (full.has(cid)) continue;
         await clearUniformForCharacter(state, cid, "", "", "clear");
+        if (state.protagonistFollowTargetId === cid) state.protagonistFollowTargetId = null;
         delete state.presence[cid];
         changed = true;
     }
@@ -6886,6 +6928,9 @@ function buildContextParts(state) {
         playerName + " is at " + wherePhrase + distPhrase + protagUniBit +
         " (" + envKind + ", " + openText + ", " + timeStr + ", " + wLabel + ")."
     );
+    if (state.protagonistFollowTargetId && state.presence[state.protagonistFollowTargetId]) {
+        lines.push(playerName + " is following " + getContactDisplayName(state.protagonistFollowTargetId) + ".");
+    }
     if (protagLoc.description) {
         lines.push("Atmosphere: " + protagLoc.description);
     }
@@ -6897,10 +6942,14 @@ function buildContextParts(state) {
     const playerSubId = protagSub ? protagSub.id : null;
     const elsewhere = [];
     const contacts = getPersonalContacts();
+    const ctxCurrTs = _clockInfo.currTimestamp || 0;
     for (let i = 0; i < contacts.length; i++) {
         const c = contacts[i];
         const pr = state.presence[c.lorebookId];
         if (!pr || pr.status === "unknown") continue;
+        const followTag = isFollowingProtagonist(pr, ctxCurrTs)
+            ? (", following " + playerName + " until " + laterTimeText(pr.followingProtagonistUntilTs))
+            : "";
         if (pr.status === "present" && pr.locationId === protagLoc.id) {
             const sub = pr.subZoneId
                 ? protagLoc.subZones.find(function (s) { return s.id === pr.subZoneId; })
@@ -6908,8 +6957,8 @@ function buildContextParts(state) {
             const spot = sub ? (" in " + sub.name) : "";
             const uniTxt = pr.activeUniformLocationId ? (", " + (pr.activeUniformProse || ("wearing " + pr.activeUniformName))) : "";
             const act = pr.activityText ? (" (" + pr.activityText + ")") : "";
-            if (playerSubId && sub && sub.id !== playerSubId) otherRooms.push(c.displayName + spot + uniTxt + act);
-            else coLocated.push(c.displayName + (playerSubId ? "" : spot) + uniTxt + act);
+            if (playerSubId && sub && sub.id !== playerSubId) otherRooms.push(c.displayName + spot + uniTxt + followTag + act);
+            else coLocated.push(c.displayName + (playerSubId ? "" : spot) + uniTxt + followTag + act);
         } else {
             // 1.0.27: GPS Off hides a character from the player's screens only.
             // The AI still learns where they are, so it does not put them into
@@ -6925,14 +6974,14 @@ function buildContextParts(state) {
                     const finalDest = state.locations[pr.travelFinalLocationId];
                     const resDetour = resolveLocationUniformForCharacter(state, c.lorebookId, finalDest);
                     const detourUniName = resDetour ? resDetour.name : getLocationUniformLabel(finalDest);
-                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (" + etaText + " away)" + hiddenTag);
+                    elsewhere.push(c.displayName + " is heading to " + dest.name + " to change into " + detourUniName + " before going to " + finalDest.name + " (" + etaText + " away)" + followTag + hiddenTag);
                 } else {
-                    elsewhere.push(c.displayName + " is on the way to " + dest.name + " (" + etaText + " away)" + hiddenTag);
+                    elsewhere.push(c.displayName + " is on the way to " + dest.name + " (" + etaText + " away)" + followTag + hiddenTag);
                 }
             } else {
                 const uniTxt = pr.activeUniformLocationId ? (", " + (pr.activeUniformProse || ("wearing " + pr.activeUniformName))) : "";
                 const act = pr.activityText ? (" (" + pr.activityText + ")") : "";
-                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + act + hiddenTag);
+                elsewhere.push(c.displayName + " is at " + otherLoc.name + uniTxt + followTag + act + hiddenTag);
             }
         }
     }
@@ -7068,6 +7117,16 @@ async function refreshHostContactsAndClock(state) {
     }
 
     if (state) {
+        if (_personaInfo && _personaInfo.personaId) {
+            if (state.protagonistFollowTargetId === _personaInfo.personaId) {
+                state.protagonistFollowTargetId = null;
+            }
+            const selfPr = state.presence && state.presence[_personaInfo.personaId];
+            if (selfPr) {
+                selfPr.followingProtagonistUntilTs = null;
+                selfPr.followingProtagonistAtTs = null;
+            }
+        }
         ensurePresenceForContacts(state);
     }
 }
@@ -8162,6 +8221,69 @@ function commitmentBreaksPin(state, cid) {
     if (isCharacterSickToday(state, cid) && cur.slot._planHost !== true) return false;
     const pinnedAt = typeof pr.pinnedAtTs === "number" ? pr.pinnedAtTs : (pr.pinnedUntilTs - 120);
     return cur.startTs > pinnedAt;
+}
+
+// ── Following helpers (1.0.64) ──────────────────────────────────────────────
+function formatDurationShort(minutes) {
+    const m = Math.max(1, Math.round(Number(minutes) || 0));
+    if (m < 60) return m + "m";
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    return rem > 0 ? (h + "h " + rem + "m") : (h + "h");
+}
+
+function formatDurationLong(minutes) {
+    const m = Math.max(1, Math.round(Number(minutes) || 0));
+    if (m < 60) return m + " minute" + (m === 1 ? "" : "s");
+    const h = Math.floor(m / 60);
+    const rem = m % 60;
+    const hText = h + " hour" + (h === 1 ? "" : "s");
+    return rem > 0 ? (hText + " " + rem + " minute" + (rem === 1 ? "" : "s")) : hText;
+}
+
+function isFollowingProtagonist(pr, currTs) {
+    if (!pr || typeof pr.followingProtagonistUntilTs !== "number" || !isFinite(pr.followingProtagonistUntilTs)) {
+        return false;
+    }
+    const now = typeof currTs === "number" && isFinite(currTs) ? currTs : (_clockInfo.currTimestamp || 0);
+    return pr.followingProtagonistUntilTs > now && (pr.followingProtagonistUntilTs - now) <= FOLLOW_MAX_AHEAD_MINUTES;
+}
+
+function clearCharacterFollow(pr) {
+    if (!pr) return;
+    pr.followingProtagonistUntilTs = null;
+    pr.followingProtagonistAtTs = null;
+}
+
+function getActiveFollowers(state, currTs) {
+    const out = [];
+    if (!state || !state.presence) return out;
+    const now = typeof currTs === "number" && isFinite(currTs) ? currTs : (_clockInfo.currTimestamp || 0);
+    const cids = Object.keys(state.presence);
+    for (let i = 0; i < cids.length; i++) {
+        const cid = cids[i];
+        const pr = state.presence[cid];
+        if (isFollowingProtagonist(pr, now)) {
+            out.push({
+                cid: cid,
+                name: getContactDisplayName(cid),
+                pr: pr,
+                untilTs: pr.followingProtagonistUntilTs
+            });
+        }
+    }
+    out.sort(function (a, b) { return a.name.localeCompare(b.name); });
+    return out;
+}
+
+function commitmentBreaksFollow(state, cid) {
+    const pr = state.presence[cid];
+    if (!pr || !pr.followingProtagonistUntilTs) return false;
+    const cur = getCurrentBlockPlan(state, cid);
+    if (!cur || !cur.isCommitment || pr.locationId === cur.loc.id) return false;
+    if (isCharacterSickToday(state, cid) && cur.slot._planHost !== true) return false;
+    const startedAt = typeof pr.followingProtagonistAtTs === "number" ? pr.followingProtagonistAtTs : (pr.followingProtagonistUntilTs - 120);
+    return cur.startTs > startedAt;
 }
 
 function describeSlotPlan(plan) {
@@ -9422,6 +9544,7 @@ async function processClockTick(payload) {
         refreshMaprRules(false);
     }
 
+    const prevProtagLocId = state.protagonistLocationId;
     const cids = Object.keys(state.presence || {});
     for (let i = 0; i < cids.length; i++) {
         const cid = cids[i];
@@ -9545,6 +9668,43 @@ async function processClockTick(payload) {
             dirty = true;
         }
 
+        // 1.0.64: active follow-you timers take priority over schedules/detours/weather.
+        if (pr.followingProtagonistUntilTs && pr.followingProtagonistUntilTs - currTs > FOLLOW_MAX_AHEAD_MINUTES) {
+            clearCharacterFollow(pr);
+            dirty = true;
+        }
+        if (pr.followingProtagonistUntilTs && currTs < pr.followingProtagonistUntilTs && commitmentBreaksFollow(state, cid)) {
+            clearCharacterFollow(pr);
+            appendTravelLog(state, cid, pr.locationId, pr.locationId, "walk", "Stopped following (work/school started)");
+            dirty = true;
+        }
+        if (pr.followingProtagonistUntilTs && currTs >= pr.followingProtagonistUntilTs) {
+            clearCharacterFollow(pr);
+            appendTravelLog(state, cid, pr.locationId, pr.locationId, "walk", "Stopped following (time ended)");
+            dirty = true;
+        }
+        if (isFollowingProtagonist(pr, currTs)) {
+            if (jumpedTravelFallback && canActInTime(cid)) {
+                const pLoc = state.locations[state.protagonistLocationId];
+                if (pLoc && adultPlaceAllowedFor(cid, pLoc)) {
+                    await initiateCharacterTravel(state, cid, pLoc, state.protagonistSubZoneId, "Following " + (_personaInfo.displayName || "you"), {
+                        instant: true,
+                        skipClothingStep: true,
+                        allowPrivate: true
+                    });
+                    if (state.settings.notifyOnMeetupArrival) {
+                        arrivedNotifications.push({ cid: cid, destName: pLoc.name });
+                    }
+                    dirty = true;
+                } else if (pLoc) {
+                    clearCharacterFollow(pr);
+                    appendTravelLog(state, cid, pr.locationId, pr.locationId, "walk", "Stopped following (cannot enter " + pLoc.name + ")");
+                    dirty = true;
+                }
+            }
+            continue;
+        }
+
         let handledBySchedule = false;
         if (shouldEvalSchedules) {
             const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
@@ -9616,6 +9776,12 @@ async function processClockTick(payload) {
         }
     }
 
+    // 1.0.64: sync player to follow target, then sync followers to player.
+    const fTargetRes = await syncProtagonistToFollowTarget(state, { silent: true });
+    if (fTargetRes.moved) dirty = true;
+    const followersRes = await syncFollowersToProtagonist(state, { prevLocId: prevProtagLocId, silent: true });
+    if (followersRes.movedNames.length || followersRes.redirectedNames.length || followersRes.blockedNames.length) dirty = true;
+
     // 1.0.55: start the AI rolls for empty slots, up to the cap.
     flushEmptySlotRolls(state);
 
@@ -9660,6 +9826,107 @@ function appendTravelLog(state, actorId, fromId, toId, mode, note) {
     }
 }
 
+async function updateProtagonistUniformForLocation(state, prevLoc, dest) {
+    let uniToastNote = "";
+    if (prevLoc && state.protagonistUniformLocationId === prevLoc.id && locHasChangeSpot(prevLoc) && prevLoc.id !== dest.id) {
+        state.protagonistUniformLocationId = null;
+        state.protagonistUniformRole = null;
+        await clearProtagonistUniformHook("travel");
+    }
+    const protagResolved = resolveLocationUniformForCharacter(state, _personaInfo.personaId || "__PROTAGONIST__", dest);
+    if (protagResolved) {
+        const uName = protagResolved.name;
+        if (locHasChangeSpot(dest)) {
+            state.protagonistUniformLocationId = dest.id;
+            state.protagonistUniformRole = protagResolved.role;
+            uniToastNote = " • Changed into " + uName + " on arrival";
+        } else if (state.protagonistUniformLocationId !== dest.id || state.protagonistUniformRole !== protagResolved.role) {
+            state.protagonistUniformLocationId = dest.id;
+            state.protagonistUniformRole = protagResolved.role;
+            uniToastNote = " • Changed into " + uName + " before heading over";
+        }
+    } else if (state.protagonistUniformLocationId && (dest.category === "home" || locHasChangeSpot(dest))) {
+        state.protagonistUniformLocationId = null;
+        state.protagonistUniformRole = null;
+        await clearProtagonistUniformHook("travel");
+    }
+    return uniToastNote;
+}
+
+async function syncProtagonistToFollowTarget(state, opts) {
+    if (!state || !state.protagonistFollowTargetId) return { moved: false };
+    const cid = state.protagonistFollowTargetId;
+    const pr = state.presence && state.presence[cid];
+    if (!pr || pr.status !== "present") return { moved: false };
+    const dest = pr.locationId && state.locations[pr.locationId] ? state.locations[pr.locationId] : null;
+    if (!dest) return { moved: false };
+    if (dest.adultOnly && !adultVenuesAllowed()) return { moved: false };
+    const targetSub = pr.subZoneId && dest.subZones.some(function (s) { return s.id === pr.subZoneId; })
+        ? pr.subZoneId
+        : (dest.subZones.length > 0 ? dest.subZones[0].id : null);
+    if (state.protagonistLocationId === dest.id && (state.protagonistSubZoneId || null) === (targetSub || null)) {
+        return { moved: false };
+    }
+    const prevId = state.protagonistLocationId;
+    const prevLoc = state.locations[prevId];
+    state.protagonistLocationId = dest.id;
+    state.protagonistSubZoneId = targetSub;
+    if (_inspectedLocationId === prevId || !_inspectedLocationId || (opts && opts.focusMap)) {
+        _inspectedLocationId = dest.id;
+        _selectedPinId = dest.id;
+    }
+    const uniToastNote = await updateProtagonistUniformForLocation(state, prevLoc, dest);
+    const subObj = targetSub ? dest.subZones.find(function (s) { return s.id === targetSub; }) : null;
+    const targetName = getContactDisplayName(cid);
+    appendTravelLog(
+        state,
+        "protagonist",
+        prevId,
+        dest.id,
+        "walk",
+        "Followed " + targetName + (subObj ? (" to " + subObj.name) : "") + uniToastNote
+    );
+    return { moved: true, prevLocId: prevId, dest: dest, targetName: targetName, uniToastNote: uniToastNote };
+}
+
+async function syncFollowersToProtagonist(state, opts) {
+    const movedNames = [];
+    const redirectedNames = [];
+    const blockedNames = [];
+    if (!state || !state.presence) return { movedNames: movedNames, redirectedNames: redirectedNames, blockedNames: blockedNames };
+    const dest = state.locations[state.protagonistLocationId];
+    if (!dest) return { movedNames: movedNames, redirectedNames: redirectedNames, blockedNames: blockedNames };
+    const destSub = state.protagonistSubZoneId || null;
+    const currTs = _clockInfo.currTimestamp || 0;
+    const prevLocId = opts && opts.prevLocId ? opts.prevLocId : "";
+    const forceInstant = !!(opts && opts.instant);
+    const cids = Object.keys(state.presence);
+    for (let i = 0; i < cids.length; i++) {
+        const cid = cids[i];
+        if (cid === state.protagonistFollowTargetId) continue;
+        const pr = state.presence[cid];
+        if (!isFollowingProtagonist(pr, currTs)) continue;
+        if (_timeHeld && !canActInTime(cid)) continue;
+        if (!adultPlaceAllowedFor(cid, dest)) {
+            clearCharacterFollow(pr);
+            appendTravelLog(state, cid, pr.locationId, pr.locationId, "walk", "Stopped following (cannot enter " + dest.name + ")");
+            blockedNames.push(getContactDisplayName(cid));
+            continue;
+        }
+        if (pr.status === "present" && pr.locationId === dest.id && (pr.subZoneId || null) === (destSub || null)) continue;
+        const act = "Following " + (_personaInfo.displayName || "you");
+        const wasWithPlayer = pr.status === "present" && (pr.locationId === prevLocId || pr.locationId === dest.id);
+        if (wasWithPlayer || forceInstant) {
+            await initiateCharacterTravel(state, cid, dest, destSub, act, { instant: true, allowPrivate: true });
+            movedNames.push(getContactDisplayName(cid));
+        } else if (pr.status !== "traveling" || pr.travelTargetLocationId !== dest.id || (pr.subZoneId || null) !== (destSub || null)) {
+            await initiateCharacterTravel(state, cid, dest, destSub, act, { deltaMinutes: 0, allowImmediateShortTrip: true, allowPrivate: true });
+            redirectedNames.push(getContactDisplayName(cid));
+        }
+    }
+    return { movedNames: movedNames, redirectedNames: redirectedNames, blockedNames: blockedNames };
+}
+
 async function travelProtagonistTo(destLocationId, mode, subZoneId) {
     const state = await loadState();
     const dest = state.locations[destLocationId];
@@ -9684,29 +9951,16 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
     _inspectedLocationId = dest.id;
     _selectedPinId = dest.id;
 
-    let uniToastNote = "";
-    if (prevLoc && state.protagonistUniformLocationId === prevLoc.id && locHasChangeSpot(prevLoc) && prevLoc.id !== dest.id) {
-        state.protagonistUniformLocationId = null;
-        state.protagonistUniformRole = null;
-        await clearProtagonistUniformHook("travel");
-    }
-    const protagResolved = resolveLocationUniformForCharacter(state, _personaInfo.personaId || "__PROTAGONIST__", dest);
-    if (protagResolved) {
-        const uName = protagResolved.name;
-        if (locHasChangeSpot(dest)) {
-            state.protagonistUniformLocationId = dest.id;
-            state.protagonistUniformRole = protagResolved.role;
-            uniToastNote = " • Changed into " + uName + " on arrival";
-        } else if (state.protagonistUniformLocationId !== dest.id || state.protagonistUniformRole !== protagResolved.role) {
-            state.protagonistUniformLocationId = dest.id;
-            state.protagonistUniformRole = protagResolved.role;
-            uniToastNote = " • Changed into " + uName + " before heading over";
+    let stopFollowNote = "";
+    if (state.protagonistFollowTargetId) {
+        const targetPr = state.presence && state.presence[state.protagonistFollowTargetId];
+        if (!targetPr || targetPr.status !== "present" || targetPr.locationId !== dest.id) {
+            stopFollowNote = " • Stopped following " + getContactDisplayName(state.protagonistFollowTargetId);
+            state.protagonistFollowTargetId = null;
         }
-    } else if (state.protagonistUniformLocationId && (dest.category === "home" || locHasChangeSpot(dest))) {
-        state.protagonistUniformLocationId = null;
-        state.protagonistUniformRole = null;
-        await clearProtagonistUniformHook("travel");
     }
+
+    const uniToastNote = await updateProtagonistUniformForLocation(state, prevLoc, dest);
 
     let loggedMinutes = (eta > 0 && useMode !== "instant" && state.settings.advanceClockOnProtagonistTravel) ? eta : 0;
     if (eta > 0 && useMode !== "instant" && state.settings.advanceClockOnProtagonistTravel) {
@@ -9725,19 +9979,25 @@ async function travelProtagonistTo(destLocationId, mode, subZoneId) {
         }
     }
 
+    const folRes = await syncFollowersToProtagonist(state, { prevLocId: prevId, mode: useMode });
+    const withNote = folRes.movedNames.length > 0 ? (" • With " + folRes.movedNames.join(", ")) : "";
+
     appendTravelLog(
         state,
         "protagonist",
         prevId,
         dest.id,
         useMode,
-        (loggedMinutes > 0 ? ("Traveled " + loggedMinutes + "m (" + useMode + ")") : "Arrived instantly") + uniToastNote
+        (loggedMinutes > 0 ? ("Traveled " + loggedMinutes + "m (" + useMode + ")") : "Arrived instantly") + uniToastNote + withNote + stopFollowNote
     );
     await saveState(state);
 
     await syncHostContextAndHooks(state);
     try { await rpcCall("playCue", { cue: "notify" }, 5000); } catch (e) {}
-    toast("Arrived at " + dest.name + (loggedMinutes > 0 ? " (+" + loggedMinutes + "m)" : "") + uniToastNote, "success");
+    toast("Arrived at " + dest.name + (loggedMinutes > 0 ? " (+" + loggedMinutes + "m)" : "") + uniToastNote + withNote + stopFollowNote, "success");
+    if (folRes.blockedNames.length > 0) {
+        toast(folRes.blockedNames.join(", ") + " stayed behind (cannot enter " + dest.name + ").", "warning");
+    }
     if (state.settings.autoGeneratePostcards && !dest.postcardImageId) {
         generateLocationPostcard(dest.id).catch(function () {});
     }
@@ -9750,6 +10010,7 @@ async function arriveCharacterNow(charId) {
     if (!pr || pr.status !== "traveling" || !pr.travelTargetLocationId) return;
     const legDest = state.locations[pr.travelTargetLocationId];
     if (!legDest) return;
+    const prevProtagLocId = state.protagonistLocationId;
 
     let finalName = legDest.name;
     if (pr.travelPurpose === "change_at_home_for_uniform" && pr.travelFinalLocationId && state.locations[pr.travelFinalLocationId]) {
@@ -9772,6 +10033,11 @@ async function arriveCharacterNow(charId) {
     } else {
         const finalAct = pr.travelFinalActivity || ("Just arrived at " + legDest.name);
         await handleCharacterArriveAtLocation(state, charId, legDest, pr.subZoneId, finalAct);
+    }
+
+    if (state.protagonistFollowTargetId === charId) {
+        await syncProtagonistToFollowTarget(state);
+        await syncFollowersToProtagonist(state, { prevLocId: prevProtagLocId });
     }
 
     await saveState(state);
@@ -12359,6 +12625,8 @@ async function syncCharactersToSchedules() {
     let eligibleCount = 0;
     let pinnedCount = 0;
 
+    const prevProtagLocId = state.protagonistLocationId;
+    const currTs = _clockInfo.currTimestamp || 0;
     for (let i = 0; i < scheduledIds.length; i++) {
         const cid = scheduledIds[i];
         const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
@@ -12370,8 +12638,16 @@ async function syncCharactersToSchedules() {
             prNow.pinnedUntilTs = null;
             prNow.pinnedAtTs = null;
         }
-        if (prNow && prNow.pinnedUntilTs && prNow.pinnedUntilTs > (_clockInfo.currTimestamp || 0)
-            && prNow.pinnedUntilTs - (_clockInfo.currTimestamp || 0) <= PIN_MAX_AHEAD_MINUTES) {
+        if (prNow && prNow.followingProtagonistUntilTs && commitmentBreaksFollow(state, cid)) {
+            clearCharacterFollow(prNow);
+            appendTravelLog(state, cid, prNow.locationId, prNow.locationId, "walk", "Stopped following (work/school started)");
+        }
+        if (prNow && isFollowingProtagonist(prNow, currTs)) {
+            pinnedCount++;
+            continue;
+        }
+        if (prNow && prNow.pinnedUntilTs && prNow.pinnedUntilTs > currTs
+            && prNow.pinnedUntilTs - currTs <= PIN_MAX_AHEAD_MINUTES) {
             pinnedCount++;
             continue;
         }
@@ -12409,6 +12685,8 @@ async function syncCharactersToSchedules() {
                 status: "present",
                 activityText: targetActivity,
                 pinnedUntilTs: null,
+                followingProtagonistUntilTs: null,
+                followingProtagonistAtTs: null,
                 sharingLocation: true,
                 travelTargetLocationId: null,
                 travelFinalLocationId: null,
@@ -12435,22 +12713,30 @@ async function syncCharactersToSchedules() {
         movedCount++;
     }
 
-    if (eligibleCount === 0) {
+    const followTargetRes = await syncProtagonistToFollowTarget(state);
+    const followSyncRes = await syncFollowersToProtagonist(state, { prevLocId: prevProtagLocId });
+    const followChanged = followTargetRes.moved || followSyncRes.movedNames.length > 0 || followSyncRes.redirectedNames.length > 0 || followSyncRes.blockedNames.length > 0;
+
+    if (eligibleCount === 0 && !followChanged) {
         toast(pinnedCount > 0
-            ? "Everyone with a schedule is on hold (a meetup or Hold Here) and stays in place."
+            ? "Everyone with a schedule is on hold (a meetup, Hold Here, or following you) and stays in place."
             : "No characters have a scheduled location for this time block.", pinnedCount > 0 ? "info" : "warning");
         return;
     }
     const pinNote = pinnedCount > 0 ? (" " + pinnedCount + " character" + (pinnedCount === 1 ? " is on hold and stays" : "s are on hold and stay") + " in place.") : "";
 
-    if (movedCount > 0) {
+    if (movedCount > 0 || followChanged) {
         await saveState(state);
         await syncHostContextAndHooks(state);
-        toast(
-            "Synced " + movedCount + " character" + (movedCount === 1 ? "" : "s") + " to scheduled locations" +
-            (alreadyCount > 0 ? (" (" + alreadyCount + " already there)") : "") + "." + pinNote,
-            "success"
-        );
+        if (movedCount > 0) {
+            toast(
+                "Synced " + movedCount + " character" + (movedCount === 1 ? "" : "s") + " to scheduled locations" +
+                (alreadyCount > 0 ? (" (" + alreadyCount + " already there)") : "") + "." + pinNote,
+                "success"
+            );
+        } else {
+            toast("Updated follow positions." + pinNote, "info");
+        }
     } else {
         toast("All " + alreadyCount + " scheduled character" + (alreadyCount === 1 ? " is" : "s are") + " already at their scheduled location." + pinNote, "info");
     }
@@ -12758,6 +13044,224 @@ async function evaluateMeetupInvitations(charIds, destLocationId, destSubZoneId,
     }
 }
 
+async function evaluateFollowRequests(charIds, durationMinutes, followNote) {
+    if (_isBusy) {
+        toast("Mapr is busy right now.", "info");
+        return;
+    }
+    const state = await loadState();
+    const protagLoc = state.locations[state.protagonistLocationId];
+    if (!protagLoc) {
+        toast("Your current location was not found.", "error");
+        return;
+    }
+    if (!Array.isArray(charIds) || charIds.length === 0) {
+        toast("Pick at least one contact to ask.", "warning");
+        return;
+    }
+    const reqDuration = Math.round(clampNum(durationMinutes, 10, FOLLOW_MAX_AHEAD_MINUTES, 120));
+    const kept = charIds.filter(function (id) { return adultPlaceAllowedFor(id, protagLoc); });
+    if (kept.length < charIds.length) {
+        const left = charIds.filter(function (id) { return kept.indexOf(id) === -1; });
+        const tooYoung = left.filter(function (id) { return placeAgeBlock(id, protagLoc) === "adult"; }).map(getContactDisplayName);
+        const noDrink = left.filter(function (id) { return placeAgeBlock(id, protagLoc) === "alcohol"; }).map(getContactDisplayName);
+        if (tooYoung.length) toast("Cannot ask to follow to an 18+ place: " + tooYoung.join(", ") + ".", "warning");
+        if (noDrink.length) toast("Cannot ask to follow to a place that serves alcohol (under the drinking age of " + drinkingAgeSetting() + ", or age unknown): " + noDrink.join(", ") + ".", "warning");
+    }
+    const movable = kept.filter(function (id) { return !_timeHeld || canActInTime(id); });
+    if (movable.length < kept.length) {
+        const frozenNames = kept.filter(function (id) { return movable.indexOf(id) === -1; }).map(getContactDisplayName);
+        toast("Frozen in time and cannot follow: " + frozenNames.join(", ") + ".", "warning");
+    }
+    if (!movable.length) return;
+    charIds = movable;
+
+    _isBusy = true;
+    const results = [];
+    const playerName = _personaInfo.displayName || "Player";
+    const protagSub = state.protagonistSubZoneId
+        ? protagLoc.subZones.find(function (s) { return s.id === state.protagonistSubZoneId; })
+        : null;
+    const playerLocLabel = protagLoc.name + (protagSub ? (" (" + protagSub.name + ")") : "");
+    try {
+        const hour = (_clockInfo && _clockInfo.clock) ? _clockInfo.clock.hour : 9;
+        const minute = (_clockInfo && _clockInfo.clock) ? _clockInfo.clock.minute : 0;
+        const timeStr = formatHour12(hour, minute);
+        const wText = weatherLabel(_clockInfo.weather && _clockInfo.weather.condition);
+        const openStatus = isLocationOpenNow(protagLoc, hour) ? "currently open" : "currently closed";
+        const hazardous = !!(_clockInfo.weather && _clockInfo.weather.isOutdoorHazardous);
+        const currTs = _clockInfo.currTimestamp || 0;
+
+        for (let i = 0; i < charIds.length; i++) {
+            const cid = charIds[i];
+            const cname = getContactDisplayName(cid);
+            _busyMessage = "Asking " + cname + " to follow you...";
+            if (_isOpen) await renderApp();
+
+            const pr = state.presence[cid];
+            const curLoc = pr && state.locations[pr.locationId] ? state.locations[pr.locationId] : null;
+            const curDesc = curLoc
+                ? (curLoc.name + " (" + (pr.activityText || "hanging out") + ")")
+                : "Unknown";
+
+            let contactObj = null;
+            for (let k = 0; k < _contactsCache.length; k++) {
+                if (_contactsCache[k].lorebookId === cid) { contactObj = _contactsCache[k]; break; }
+            }
+
+            let sysCtx = "";
+            try {
+                const bundle = await rpcCall("getRoleplayContextBundle", {
+                    participantIds: [cid],
+                    includeLore: true,
+                    includeEnvironment: true,
+                    includePersonaPrompt: false,
+                    includeBloomr: false,
+                    includeRelationships: true,
+                    includeStory: true,
+                    storyMaxTokens: 350,
+                    includeHex: true,
+                    includeLocations: false,
+                    appId: APP_ID
+                }, 25000);
+                if (bundle) {
+                    const bits = [
+                        bundle.loreContext ? String(bundle.loreContext).slice(0, 2600) : "",
+                        Array.isArray(bundle.relationshipLines) ? bundle.relationshipLines.join("\n") : "",
+                        bundle.storyContext ? "[Recent Story]\n" + String(bundle.storyContext).slice(0, 1000) : ""
+                    ].filter(Boolean);
+                    sysCtx = bits.join("\n\n");
+                }
+            } catch (e) {}
+
+            const dayStatus = getInviteDayStatus(state, cid, protagLoc, _clockInfo.clock, currTs);
+            const upcomingInfo = buildUpcomingScheduleForInvite(state, cid, _clockInfo.clock);
+            const durText = formatDurationLong(reqDuration);
+
+            const promptText = renderTemplate(getPromptTemplate(state, "follow_request"), {
+                CHAR_NAME: cname,
+                PLAYER_NAME: playerName,
+                CURRENT_LOC: curDesc,
+                PLAYER_LOC: playerLocLabel,
+                DURATION_TEXT: durText,
+                DAY_STATUS: dayStatus.text,
+                UPCOMING_SCHEDULE: upcomingInfo.summary,
+                TIME_WEATHER: timeStr + ", " + wText + " (" + protagLoc.name + " is " + openStatus + ")",
+                FOLLOW_NOTE: followNote || ("Want to come along with me for " + durText + "?"),
+                REPLY_LANGUAGE: (contactObj && contactObj.replyLanguage) ? contactObj.replyLanguage : "Natural English"
+            });
+
+            try {
+                const rawOut = await runLlmPrompt(
+                    sysCtx || ("Roleplay decision evaluator for " + cname + "."),
+                    promptText,
+                    400,
+                    "Mapr Follow Request"
+                );
+                const parsed = extractJsonObject(rawOut);
+                let decision = parsed && (parsed.decision === "accepted" || parsed.decision === "declined")
+                    ? parsed.decision
+                    : (dayStatus.isSick ? "declined" : "accepted");
+                let reply = parsed && typeof parsed.reply === "string" && parsed.reply.trim()
+                    ? parsed.reply.trim()
+                    : (decision === "accepted" ? "Sure, I'll come along with you!" : "Sorry, I can't tag along right now.");
+
+                if (dayStatus.isSick && decision === "accepted") {
+                    decision = "declined";
+                    if (!/sick|ill|rest|fever|cold|under the weather|home/i.test(reply)) {
+                        reply = "Sorry, I'm out sick resting at home today — maybe another time!";
+                    }
+                }
+
+                const alreadyHere = !!(pr && pr.status === "present" && pr.locationId === protagLoc.id);
+                const defaultEta = alreadyHere ? 0 : Math.max(5, computeTravelMinutes(curLoc, protagLoc, "walk", state.settings, hazardous));
+                const eta = alreadyHere
+                    ? 0
+                    : (parsed && typeof parsed.etaMinutes === "number" && isFinite(parsed.etaMinutes)
+                        ? clampNum(parsed.etaMinutes, 2, 120, defaultEta)
+                        : defaultEta);
+                const followAct = parsed && typeof parsed.followActivity === "string" && parsed.followActivity.trim()
+                    ? parsed.followActivity.trim().slice(0, 90)
+                    : ("Following " + playerName);
+
+                if (decision === "accepted") {
+                    if (!state.presence[cid]) {
+                        state.presence[cid] = createDefaultPresenceRecord(
+                            cid,
+                            curLoc ? curLoc.id : protagLoc.id,
+                            null,
+                            followAct
+                        );
+                    }
+                    const targetPr = state.presence[cid];
+                    if (state.protagonistFollowTargetId === cid) {
+                        state.protagonistFollowTargetId = null;
+                    }
+                    const agreedMin = Math.round(clampNum(parsed && parsed.durationMinutes, 10, reqDuration, reqDuration));
+                    let etaShown = 0;
+                    if (alreadyHere) {
+                        await initiateCharacterTravel(state, cid, protagLoc, state.protagonistSubZoneId, followAct, {
+                            instant: true,
+                            allowPrivate: true
+                        });
+                        etaShown = 0;
+                    } else {
+                        const tripRes = await initiateCharacterTravel(state, cid, protagLoc, state.protagonistSubZoneId, followAct, {
+                            overrideEta: eta,
+                            deltaMinutes: 0,
+                            allowImmediateShortTrip: true,
+                            allowPrivate: true
+                        });
+                        etaShown = tripRes.arrived ? 0 : (tripRes.totalEta || eta);
+                    }
+                    targetPr.followingProtagonistAtTs = currTs;
+                    targetPr.followingProtagonistUntilTs = computePinUntilTs(state, cid, etaShown + agreedMin);
+                    targetPr.lastUpdatedTs = Date.now();
+                    const actualMin = Math.max(10, targetPr.followingProtagonistUntilTs - currTs - etaShown);
+                    appendTravelLog(
+                        state,
+                        cid,
+                        curLoc ? curLoc.id : null,
+                        protagLoc.id,
+                        "walk",
+                        "Following " + playerName + " until " + laterTimeText(targetPr.followingProtagonistUntilTs) +
+                        (etaShown > 0 ? (" (~" + etaShown + "m ETA)") : "")
+                    );
+                    const untilLabel = laterTimeText(targetPr.followingProtagonistUntilTs);
+                    results.push("🤝 " + cname + " (until " + untilLabel + (etaShown > 0 ? (", ~" + etaShown + "m ETA") : "") + (actualMin < reqDuration - 5 ? (", " + formatDurationShort(actualMin)) : "") + "): \"" + reply + "\"");
+                } else {
+                    results.push((dayStatus.isSick ? "🤒 " : "❌ ") + cname + (dayStatus.isSick ? " (out sick)" : " (declined)") + ": \"" + reply + "\"");
+                }
+
+                try {
+                    const ask = followNote ? followNote : ("Want to come along with me for " + durText + "?");
+                    await rpcCall("appendThreadMessages", {
+                        contactId: cid,
+                        messages: [{ from: "persona", text: ask }, { from: "contact", text: reply }]
+                    }, 8000);
+                } catch (e) {}
+            } catch (e) {
+                logError("Follow request failed for " + cname, e);
+                results.push("⚠️ " + cname + ": No answer.");
+            }
+        }
+
+        await saveState(state);
+        await syncHostContextAndHooks(state);
+        _lastInviteBanner = results.join("\n");
+        _lastInviteTravelerIds = charIds.filter(function (id) {
+            const p = state.presence[id];
+            return p && p.status === "traveling";
+        });
+        try { await rpcCall("playCue", { cue: "in" }, 5000); } catch (e) {}
+        toast("Follow responses received.", "success");
+    } finally {
+        _isBusy = false;
+        _busyMessage = "";
+        if (_isOpen) await renderApp();
+    }
+}
+
 async function runAmbientBackgroundTick(probabilityFactor) {
     if (_isBusy) return;
     try {
@@ -12774,9 +13278,11 @@ async function runAmbientBackgroundTick(probabilityFactor) {
     // setting, and never take someone away from the player in the middle of a
     // scene. With moves off, the tick only refreshes activity text.
     const allowMoves = state.settings.autoAdvanceScheduleOnTick !== false;
+    const currTs = _clockInfo.currTimestamp || 0;
+    const prevProtagLocId = state.protagonistLocationId;
     const candidates = contacts.filter(function (c) {
         const pr = state.presence[c.lorebookId];
-        return pr && pr.status === "present" && (!pr.pinnedUntilTs || pr.pinnedUntilTs <= (_clockInfo.currTimestamp || 0));
+        return pr && pr.status === "present" && !isFollowingProtagonist(pr, currTs) && (!pr.pinnedUntilTs || pr.pinnedUntilTs <= currTs);
     });
     if (candidates.length === 0) return;
     const pick = candidates[randInt(0, candidates.length - 1)];
@@ -12861,6 +13367,10 @@ async function runAmbientBackgroundTick(probabilityFactor) {
 
     // 1.0.22: save the move now. The model call below takes seconds, and a clock
     // tick can save in that time, so the text goes onto a fresh copy afterward.
+    if (cid === state.protagonistFollowTargetId) {
+        await syncProtagonistToFollowTarget(state);
+        await syncFollowersToProtagonist(state, { prevLocId: prevProtagLocId });
+    }
     await saveState(state);
     const activeLocId = activeLoc.id;
 
@@ -12923,7 +13433,7 @@ function emptySlotRollWanted(state, cid, key) {
     if (!state || !state.settings || state.settings.aiRollEmptySlots !== true) return false;
     if (!state.schedules || !state.schedules[cid]) return false;
     const pr = state.presence ? state.presence[cid] : null;
-    if (!pr) return false;
+    if (!pr || isFollowingProtagonist(pr, _clockInfo.currTimestamp || 0)) return false;
     if (isCharacterSickToday(state, cid)) return false;
     const now = currentEmptySlotKey();
     if (now.dayKey !== key.dayKey || now.blockId !== key.blockId) return false;
@@ -13160,6 +13670,7 @@ async function applyRolledSlotNow(state, cid) {
     const pr = state.presence[cid];
     if (!pr || pr.status === "traveling") return false;
     const currTs = _clockInfo.currTimestamp || 0;
+    if (isFollowingProtagonist(pr, currTs)) return false;
     if (pr.pinnedUntilTs && currTs < pr.pinnedUntilTs) return false;
     const slot = getCurrentScheduledSlot(state, cid, _clockInfo.clock);
     if (!slot || !slot._rolled) return false;
@@ -13180,10 +13691,15 @@ async function applyRolledSlotNow(state, cid) {
     }
     pr.appliedSlotKey = getScheduleDayKey(_clockInfo.clock, currTs) + ":" + (slot._key || "");
     if (pr.locationId === targetLoc.id && (!targetSubId || pr.subZoneId === targetSubId) && pr.activityText === targetActivity) return false;
+    const prevProtagLocId = state.protagonistLocationId;
     await initiateCharacterTravel(state, cid, targetLoc, targetSubId, targetActivity, {
         deltaMinutes: 0,
         allowImmediateShortTrip: true
     });
+    if (cid === state.protagonistFollowTargetId) {
+        await syncProtagonistToFollowTarget(state);
+        await syncFollowersToProtagonist(state, { prevLocId: prevProtagLocId });
+    }
     return true;
 }
 
@@ -13385,6 +13901,9 @@ async function runNarrativeMoveScan(data) {
         const pr = fresh.presence[cid];
         const subId = sub ? sub.id : (pr.locationId === loc.id ? pr.subZoneId : null);
         if (pr.status === "present" && pr.locationId === loc.id && (pr.subZoneId || null) === (subId || null)) continue;
+        if (loc.id !== fresh.protagonistLocationId && !(playerMove && loc.id === playerMove.loc.id)) {
+            clearCharacterFollow(pr);
+        }
         const act = activity || (pr.locationId === loc.id ? (pr.activityText || ("At " + loc.name)) : ("At " + loc.name));
         if (passageHeld && passageMovable.indexOf(cid) === -1) {
             pr.locationId = loc.id;
@@ -13400,16 +13919,24 @@ async function runNarrativeMoveScan(data) {
         moved.push(getContactDisplayName(cid) + " → " + loc.name + (sub ? (" (" + sub.name + ")") : ""));
     }
 
+    const prevProtagLocId = fresh.protagonistLocationId;
     if (playerMove) {
         const sameLoc = fresh.protagonistLocationId === playerMove.loc.id;
         if (sameLoc) {
             const nextSub = playerMove.sub ? playerMove.sub.id : fresh.protagonistSubZoneId;
             if (nextSub !== fresh.protagonistSubZoneId) {
                 fresh.protagonistSubZoneId = nextSub;
+                await syncFollowersToProtagonist(fresh, { prevLocId: prevProtagLocId });
                 moved.push(playerName + " → " + (playerMove.sub ? playerMove.sub.name : playerMove.loc.name));
             }
         }
         if (!sameLoc) moved.push(playerName + " → " + playerMove.loc.name + (playerMove.sub ? (" (" + playerMove.sub.name + ")") : ""));
+    } else if (fresh.protagonistFollowTargetId) {
+        const fRes = await syncProtagonistToFollowTarget(fresh);
+        if (fRes.moved) {
+            await syncFollowersToProtagonist(fresh, { prevLocId: prevProtagLocId });
+            moved.push(playerName + " → " + fRes.dest.name + " (following " + fRes.targetName + ")");
+        }
     }
 
     if (moved.length === 0) return;
@@ -13505,6 +14032,8 @@ async function runSceneSwitch(data) {
         if (!next) return;
         pr.pinnedUntilTs = null;
         pr.pinnedAtTs = null;
+        clearCharacterFollow(pr);
+        if (state.protagonistFollowTargetId === cid) state.protagonistFollowTargetId = null;
         if (next.slotKey) pr.appliedSlotKey = next.slotKey;
         await initiateCharacterTravel(state, cid, next.loc, next.subId, next.activity, { instant: next.loc.id === here.id, allowImmediateShortTrip: true });
         // The schedule can still want them here. Hold them away, or the next tick sends them back.
@@ -13882,6 +14411,7 @@ async function clearAllMapData() {
     state.mapBackdropPrompt = null;
     state.protagonistLocationId = "";
     state.protagonistSubZoneId = null;
+    state.protagonistFollowTargetId = null;
     state.protagonistUniformLocationId = null;
     state.protagonistUniformRole = null;
     state.lastScheduleEvalTs = null;
@@ -13904,6 +14434,8 @@ async function clearAllMapData() {
     _movePinMode = false;
     _moveDistrictMode = false;
     _lastInviteBanner = "";
+    _modalFollowSelectedIds = [];
+    _modalFollowDurationMin = 120;
 
     // 1.0.51: Live Sync goes off. If it stayed on, the next pass would take the
     // cleared places out of the Lorebook too.
@@ -14649,6 +15181,56 @@ function buildTopBarAndTabs(state) {
             alignItems: "flex-start", gap: "6px", width: "100%", padding: "6px 8px", margin: "0",
             background: "rgba(14,165,233,0.14)",
             borderBottom: "1px solid rgba(56,189,248,0.3)",
+            boxSizing: "border-box"
+        }));
+    }
+    if (state && state.protagonistFollowTargetId) {
+        const fTid = state.protagonistFollowTargetId;
+        const fTpr = state.presence && state.presence[fTid];
+        const fTname = getContactDisplayName(fTid);
+        const fTdest = fTpr && fTpr.status === "traveling" && fTpr.travelTargetLocationId && state.locations[fTpr.travelTargetLocationId]
+            ? (" (en route to " + state.locations[fTpr.travelTargetLocationId].name + ")")
+            : "";
+        out.push(uiRow([
+            uiText("👣 Following " + fTname + fTdest, {
+                fontSize: "0.71em", color: "#bae6fd", margin: "0", flex: "1",
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
+            }),
+            uiButton("Stop", "follow:stop_target", {
+                style: {
+                    padding: "1px 8px", height: "20px", minHeight: "20px", margin: "0",
+                    fontSize: "0.66em", fontWeight: "700", borderRadius: "6px",
+                    background: "rgba(14,165,233,0.22)", border: "1px solid rgba(56,189,248,0.5)", color: "#e0f2fe"
+                }
+            })
+        ], {
+            alignItems: "center", gap: "6px", width: "100%", padding: "4px 8px", margin: "0",
+            background: "rgba(14,165,233,0.12)",
+            borderBottom: "1px solid rgba(56,189,248,0.28)",
+            boxSizing: "border-box"
+        }));
+    }
+    const activeFollowers = getActiveFollowers(state, _clockInfo.currTimestamp || 0);
+    if (activeFollowers.length > 0) {
+        const fList = activeFollowers.map(function (f) {
+            return f.name + " (until " + laterTimeText(f.untilTs) + ")";
+        }).join(", ");
+        out.push(uiRow([
+            uiText("🤝 Following you: " + fList, {
+                fontSize: "0.71em", color: "#a7f3d0", margin: "0", flex: "1",
+                overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap"
+            }),
+            uiButton(activeFollowers.length > 1 ? "Stop All" : "Stop", "follow:stop_all_followers", {
+                style: {
+                    padding: "1px 8px", height: "20px", minHeight: "20px", margin: "0",
+                    fontSize: "0.66em", fontWeight: "700", borderRadius: "6px",
+                    background: "rgba(16,185,129,0.22)", border: "1px solid rgba(52,211,153,0.5)", color: "#d1fae5"
+                }
+            })
+        ], {
+            alignItems: "center", gap: "6px", width: "100%", padding: "4px 8px", margin: "0",
+            background: "rgba(16,185,129,0.12)",
+            borderBottom: "1px solid rgba(52,211,153,0.28)",
             boxSizing: "border-box"
         }));
     }
@@ -15645,6 +16227,8 @@ function buildRadarScreen(state) {
             ? loc.subZones.find(function (s) { return s.id === pr.subZoneId; })
             : null;
         const isPinned = !!(pr && pr.pinnedUntilTs && pr.pinnedUntilTs > currTs);
+        const isFollowTarget = state.protagonistFollowTargetId === cid;
+        const isFollower = isFollowingProtagonist(pr, currTs);
         const isTraveling = !!(pr && pr.status === "traveling" && pr.travelTargetLocationId && state.locations[pr.travelTargetLocationId]);
         const isSameAsYou = !!(loc && loc.id === state.protagonistLocationId && !isTraveling);
 
@@ -15704,6 +16288,12 @@ function buildRadarScreen(state) {
                                 const pinEnd = pr.pinnedUntilTs;
                                 const pinEndMin = ((pinEnd % 1440) + 1440) % 1440;
                                 badges.push(uiText("⏸ Held until " + formatHour12(Math.floor(pinEndMin / 60), pinEndMin % 60), { fontSize: "0.66em", color: "#fbbf24", margin: "0" }));
+                            }
+                            if (isFollowTarget) {
+                                badges.push(uiText("👣 Following", { fontSize: "0.64em", color: "#38bdf8", margin: "0" }));
+                            }
+                            if (isFollower) {
+                                badges.push(uiText("🤝 Following You until " + laterTimeText(pr.followingProtagonistUntilTs), { fontSize: "0.64em", color: "#34d399", margin: "0" }));
                             }
                             return badges;
                         })())
@@ -15778,6 +16368,19 @@ function buildRadarScreen(state) {
                     setupOpen ? { background: "rgba(14,165,233,0.24)", border: "1px solid rgba(56,189,248,0.6)", color: "#f0f9ff", fontWeight: "700" } : {})
             })
         ], { gap: "6px", width: "100%", margin: "6px 0 0", flexWrap: "wrap" }));
+        cardItems.push(uiRow([
+            uiButton(isFollowTarget ? "👣 Following (Stop)" : "👣 Follow", "radar:toggle_follow_target", {
+                payload: { characterId: cid },
+                disabled: !isFollowTarget && (!loc || isHidden),
+                style: Object.assign({}, btnSm, { minHeight: isTouch ? "40px" : "30px" },
+                    isFollowTarget ? { background: "rgba(14,165,233,0.28)", border: "1px solid rgba(56,189,248,0.65)", color: "#f0f9ff", fontWeight: "700" } : {})
+            }),
+            uiButton(isFollower ? "🤝 Following You (Stop)" : "🤝 Ask to Follow", isFollower ? "follow:stop_follower" : "modal:open_ask_follow", {
+                payload: { characterId: cid },
+                style: Object.assign({}, btnSm, { minHeight: isTouch ? "40px" : "30px" },
+                    isFollower ? { background: "rgba(16,185,129,0.26)", border: "1px solid rgba(52,211,153,0.65)", color: "#ecfdf5", fontWeight: "700" } : {})
+            })
+        ], { gap: "6px", width: "100%", margin: "5px 0 0" }));
 
         // Compact Home / School-or-Work summary strip
         const charHomeId = findHomeLocationForCharacter(state, cid);
@@ -16150,6 +16753,12 @@ function buildHereScreen(state) {
     } else {
         for (let i = 0; i < occupants.length; i++) {
             const oc = occupants[i];
+            const ocId = oc.contact.lorebookId;
+            const ocFollowTarget = state.protagonistFollowTargetId === ocId;
+            const ocFollower = isFollowingProtagonist(oc.presence, _clockInfo.currTimestamp || 0);
+            const ocFollowNote = ocFollowTarget
+                ? " • 👣 Following"
+                : (ocFollower ? (" • 🤝 Following you until " + laterTimeText(oc.presence.followingProtagonistUntilTs)) : "");
             const oSub = oc.presence.subZoneId
                 ? loc.subZones.find(function (s) { return s.id === oc.presence.subZoneId; })
                 : null;
@@ -16163,20 +16772,38 @@ function buildHereScreen(state) {
                     uiText(oc.contact.displayName + (oSub ? (" · " + oSub.name) : ""), {
                         fontSize: "0.76em", fontWeight: "700", color: "#f8fafc", margin: "0"
                     }),
-                    uiText(oc.presence.activityText || "Present", {
-                        fontSize: "0.68em", color: "#94a3b8", margin: "0"
+                    uiText((oc.presence.activityText || "Present") + ocFollowNote, {
+                        fontSize: "0.68em", color: ocFollowTarget ? "#7dd3fc" : (ocFollower ? "#6ee7b7" : "#94a3b8"), margin: "0"
                     })
                 ], { flex: "1", minWidth: "0", gap: "0", margin: "0" }),
+                uiButton("👣", "radar:toggle_follow_target", {
+                    payload: { characterId: ocId },
+                    style: {
+                        width: "26px", minWidth: "26px", height: "24px", padding: "0", margin: "0", fontSize: "0.74em",
+                        background: ocFollowTarget ? "rgba(14,165,233,0.3)" : "rgba(255,255,255,0.06)",
+                        border: ocFollowTarget ? "1px solid rgba(56,189,248,0.65)" : "1px solid rgba(255,255,255,0.16)",
+                        color: ocFollowTarget ? "#f0f9ff" : "#cbd5e1"
+                    }
+                }),
+                uiButton("🤝", ocFollower ? "follow:stop_follower" : "modal:open_ask_follow", {
+                    payload: { characterId: ocId },
+                    style: {
+                        width: "26px", minWidth: "26px", height: "24px", padding: "0", margin: "0", fontSize: "0.74em",
+                        background: ocFollower ? "rgba(16,185,129,0.3)" : "rgba(255,255,255,0.06)",
+                        border: ocFollower ? "1px solid rgba(52,211,153,0.65)" : "1px solid rgba(255,255,255,0.16)",
+                        color: ocFollower ? "#ecfdf5" : "#cbd5e1"
+                    }
+                }),
                 // 1.0.23: move them to another sub-zone (or place) from here.
                 uiButton("↔️ Move", "modal:open_move_char", {
-                    payload: { characterId: oc.contact.lorebookId },
+                    payload: { characterId: ocId },
                     style: { height: "24px", padding: "0 7px", margin: "0", fontSize: "0.68em", whiteSpace: "nowrap", flexShrink: "0", background: "rgba(16,185,129,0.18)", border: "1px solid rgba(52,211,153,0.4)", color: "#d1fae5" }
                 }),
                 uiButton("💬", "nav:chat", {
-                    payload: { contactId: oc.contact.lorebookId },
+                    payload: { contactId: ocId },
                     style: { width: "26px", minWidth: "26px", height: "24px", padding: "0", margin: "0", fontSize: "0.74em", background: "rgba(14,165,233,0.18)", border: "1px solid rgba(56,189,248,0.4)", color: "#e0f2fe" }
                 })
-            ], { alignItems: "center", gap: "6px", width: "100%", padding: "3px 0" }));
+            ], { alignItems: "center", gap: "4px", width: "100%", padding: "3px 0" }));
         }
     }
 
@@ -17582,6 +18209,71 @@ async function openInviteMeetupModal(locationId, preselectedCharId, preserveDraf
                     closeModalId: "invite_meetup",
                     disabled: _modalInviteSelectedIds.length === 0 || !destLoc,
                     style: { flex: "2", padding: "6px", margin: "0", fontWeight: "700", background: "rgba(168,85,247,0.28)", border: "1px solid #c084fc", color: "#f3e8ff" }
+                })
+            ], { gap: "6px", width: "100%" })
+        ]
+    }, false);
+}
+
+async function openAskFollowModal(preselectedCharId, preserveDrafts) {
+    const state = await loadState();
+    if (!preserveDrafts) {
+        _modalFollowSelectedIds = preselectedCharId ? [preselectedCharId] : [];
+        _modalFollowDurationMin = clampNum(_modalFollowDurationMin, 10, FOLLOW_MAX_AHEAD_MINUTES, 120);
+    }
+    const contacts = getPersonalContacts();
+    const charPills = contacts.map(function (c) {
+        const picked = _modalFollowSelectedIds.indexOf(c.lorebookId) !== -1;
+        const pr = state.presence && state.presence[c.lorebookId];
+        const here = !!(pr && pr.status === "present" && pr.locationId === state.protagonistLocationId);
+        return uiButton((picked ? "✓ " : "") + c.displayName + (here ? " (here)" : ""), "modal:follow_toggle_char", {
+            payload: { characterId: c.lorebookId },
+            style: pillStyle(picked, "#10b981")
+        });
+    });
+
+    const durPills = FOLLOW_DURATION_PRESETS.map(function (m) {
+        const active = _modalFollowDurationMin === m;
+        return uiButton(formatDurationShort(m), "modal:follow_pick_duration", {
+            payload: { minutes: m },
+            style: pillStyle(active, "#0ea5e9")
+        });
+    });
+
+    await sendToHost({
+        type: "app:open-modal",
+        appId: APP_ID,
+        modalId: "ask_follow",
+        title: "🤝 Ask to Follow You",
+        size: "small",
+        replaceExisting: true,
+        initialDrafts: preserveDrafts ? undefined : { follow_custom_minutes: "", follow_note: "" },
+        content: [
+            uiText("1. Who do you want to ask?", { fontSize: "0.74em", color: "#94a3b8", margin: "0 0 4px" }),
+            charPills.length > 0
+                ? uiRow(charPills, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 8px" })
+                : uiText("No contacts found.", { fontSize: "0.74em", color: "#64748b", margin: "0 0 8px" }),
+            uiText("2. For how long?", { fontSize: "0.74em", color: "#94a3b8", margin: "0 0 4px" }),
+            uiRow(durPills, { gap: "4px", flexWrap: "wrap", width: "100%", margin: "0 0 6px" }),
+            {
+                kind: "textInput",
+                fieldKey: "follow_custom_minutes",
+                placeholder: "Or custom minutes (10–720)",
+                style: { width: "100%", margin: "0 0 8px" }
+            },
+            uiText("3. Optional message", { fontSize: "0.74em", color: "#94a3b8", margin: "2px 0" }),
+            {
+                kind: "textInput",
+                fieldKey: "follow_note",
+                placeholder: "e.g. Want to tag along with me for a couple hours?",
+                style: { width: "100%", margin: "0 0 10px" }
+            },
+            uiRow([
+                uiButton("Cancel", "noop", { closeModalId: "ask_follow", style: { flex: "1", padding: "6px", margin: "0" } }),
+                uiButton("🤝 Ask to Follow (" + _modalFollowSelectedIds.length + ")", "modal:follow_submit", {
+                    closeModalId: "ask_follow",
+                    disabled: _modalFollowSelectedIds.length === 0,
+                    style: { flex: "2", padding: "6px", margin: "0", fontWeight: "700", background: "rgba(16,185,129,0.28)", border: "1px solid #34d399", color: "#ecfdf5" }
                 })
             ], { gap: "6px", width: "100%" })
         ]
@@ -19828,6 +20520,82 @@ async function handleUiEvent(data) {
         return;
     }
 
+    if (actionId === "radar:toggle_follow_target") {
+        const cid = String(payload.characterId || "");
+        if (!cid) return;
+        const cname = getContactDisplayName(cid);
+        if (state.protagonistFollowTargetId === cid) {
+            state.protagonistFollowTargetId = null;
+            await saveState(state);
+            await syncHostContextAndHooks(state);
+            toast("Stopped following " + cname + ".", "info");
+            await renderApp();
+            return;
+        }
+        const pr = state.presence && state.presence[cid];
+        const isHidden = pr && !pr.sharingLocation && !state.settings.showUnsharedCharactersOnMap;
+        if (!pr || isHidden || !pr.locationId || !state.locations[pr.locationId]) {
+            toast("Cannot follow " + cname + " right now (location unknown).", "warning");
+            return;
+        }
+        const prevProtagLocId = state.protagonistLocationId;
+        state.protagonistFollowTargetId = cid;
+        clearCharacterFollow(pr);
+        const fRes = await syncProtagonistToFollowTarget(state, { focusMap: true });
+        if (fRes.moved) {
+            await syncFollowersToProtagonist(state, { prevLocId: prevProtagLocId });
+        }
+        await saveState(state);
+        await syncHostContextAndHooks(state);
+        toast(fRes.moved
+            ? ("Following " + cname + " — moved to " + fRes.dest.name + ".")
+            : ("Now following " + cname + "."), "success");
+        await renderApp();
+        return;
+    }
+
+    if (actionId === "follow:stop_target") {
+        const prevId = state.protagonistFollowTargetId;
+        state.protagonistFollowTargetId = null;
+        await saveState(state);
+        await syncHostContextAndHooks(state);
+        toast(prevId ? ("Stopped following " + getContactDisplayName(prevId) + ".") : "Stopped following.", "info");
+        await renderApp();
+        return;
+    }
+
+    if (actionId === "follow:stop_follower") {
+        const cid = String(payload.characterId || "");
+        const pr = cid && state.presence ? state.presence[cid] : null;
+        if (pr) {
+            clearCharacterFollow(pr);
+            appendTravelLog(state, cid, pr.locationId, pr.locationId, "walk", "Stopped following (ended by player)");
+            await saveState(state);
+            await syncHostContextAndHooks(state);
+            toast(getContactDisplayName(cid) + " stopped following you.", "info");
+            await renderApp();
+        }
+        return;
+    }
+
+    if (actionId === "follow:stop_all_followers") {
+        const followers = getActiveFollowers(state, _clockInfo.currTimestamp || 0);
+        for (let i = 0; i < followers.length; i++) {
+            const f = followers[i];
+            clearCharacterFollow(f.pr);
+            appendTravelLog(state, f.cid, f.pr.locationId, f.pr.locationId, "walk", "Stopped following (ended by player)");
+        }
+        if (followers.length > 0) {
+            await saveState(state);
+            await syncHostContextAndHooks(state);
+            toast(followers.length === 1
+                ? (followers[0].name + " stopped following you.")
+                : ("Stopped " + followers.length + " followers."), "info");
+            await renderApp();
+        }
+        return;
+    }
+
     if (actionId === "radar:arrive_now") {
         await arriveCharacterNow(String(payload.characterId || ""));
         return;
@@ -19938,6 +20706,7 @@ async function handleUiEvent(data) {
         const loc = state.locations[payload.locationId];
         if (loc && loc.id === state.protagonistLocationId) {
             state.protagonistSubZoneId = String(payload.subZoneId || "");
+            await syncFollowersToProtagonist(state, { prevLocId: loc.id, mode: "walk" });
             await saveState(state);
             await syncHostContextAndHooks(state);
             await renderApp();
@@ -20865,6 +21634,37 @@ async function handleUiEvent(data) {
         return;
     }
 
+    if (actionId === "modal:open_ask_follow") {
+        await openAskFollowModal(payload.characterId, false);
+        return;
+    }
+
+    if (actionId === "modal:follow_toggle_char") {
+        const cid = String(payload.characterId || "");
+        const idx = _modalFollowSelectedIds.indexOf(cid);
+        if (idx >= 0) _modalFollowSelectedIds.splice(idx, 1);
+        else if (cid) _modalFollowSelectedIds.push(cid);
+        await openAskFollowModal("", true);
+        return;
+    }
+
+    if (actionId === "modal:follow_pick_duration") {
+        _modalFollowDurationMin = Math.round(clampNum(payload.minutes, 10, FOLLOW_MAX_AHEAD_MINUTES, 120));
+        await openAskFollowModal("", true);
+        return;
+    }
+
+    if (actionId === "modal:follow_submit") {
+        const rawCustom = String(drafts.follow_custom_minutes || "").trim();
+        const parsedCustom = rawCustom ? parseInt(rawCustom, 10) : NaN;
+        const dur = (isFinite(parsedCustom) && parsedCustom > 0)
+            ? Math.round(clampNum(parsedCustom, 10, FOLLOW_MAX_AHEAD_MINUTES, _modalFollowDurationMin))
+            : _modalFollowDurationMin;
+        const note = String(drafts.follow_note || "").trim();
+        await evaluateFollowRequests(_modalFollowSelectedIds.slice(), dur, note);
+        return;
+    }
+
     if (actionId === "modal:open_scene_photo") {
         await openScenePhotoModal(payload.locationId, false);
         return;
@@ -20935,6 +21735,8 @@ async function handleUiEvent(data) {
                     status: "present",
                     activityText: act,
                     pinnedUntilTs: null,
+                    followingProtagonistUntilTs: null,
+                    followingProtagonistAtTs: null,
                     sharingLocation: true,
                     travelTargetLocationId: null,
                     travelFinalLocationId: null,
@@ -20956,6 +21758,9 @@ async function handleUiEvent(data) {
             }
             // 1.0.23: the chosen sub-zone. Before, it was always the first one.
             const subId = pickValidSubZoneId(dest, _modalMoveSubZoneId);
+            if (dest.id !== state.protagonistLocationId) {
+                clearCharacterFollow(state.presence[cid]);
+            }
             if (_timeHeld && !canActInTime(cid)) {
                 const pr = state.presence[cid];
                 pr.locationId = dest.id;
@@ -20969,6 +21774,11 @@ async function handleUiEvent(data) {
                 await initiateCharacterTravel(state, cid, dest, subId, act, { instant: true, allowPrivate: true });
             }
             setCharacterPin(state, cid, 120);
+            if (state.protagonistFollowTargetId === cid) {
+                const prevProtagLocId = state.protagonistLocationId;
+                await syncProtagonistToFollowTarget(state);
+                await syncFollowersToProtagonist(state, { prevLocId: prevProtagLocId });
+            }
             await saveState(state);
             await syncHostContextAndHooks(state);
             const subObj = subId ? dest.subZones.find(function (z) { return z.id === subId; }) : null;
