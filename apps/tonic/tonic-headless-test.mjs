@@ -468,7 +468,76 @@ async function runTests() {
     console.log("PASS 10: Audit fixes (visible buttons, 16px inputs, direct query, Pulse query, ZWRD guards, thaw stacking/cap/Needr)");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (10/10)");
+  // 11. Expanded catalog (39 items), negative intoxDelta, mild_hangover, fae_wine drinking-age gate, new Pulse fields (setStimulus/clearStimulus, traitsSuppress, triggerWordsAdd, linkConfig, negative excitationBurst) & limits
+  {
+    // Verify 39 unique built-in items across 4 tiers
+    const ids = Array.from(scriptBody.matchAll(/id:\s*"([a-z0-9_]+)",\s*name:/g)).map(m => m[1]);
+    assert.equal(ids.length, 39, `Expected 39 built-in catalog items, got ${ids.length}`);
+    assert.equal(new Set(ids).size, 39, "Built-in catalog item IDs must be unique");
+
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    // Enable fantasy tier
+    await h.act("nav:settings");
+    await h.act("settings:toggle", { key: "fantasyEnabled" }, {}, true);
+
+    // Alcoholic fantasy drink (fae_wine) respects drinking age for underage char_young
+    await h.act("cabinet:apply", { itemId: "fae_wine", contactId: "char_young" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_young?.intox || 0, 0, "fae_wine must be blocked for underage contact");
+
+    // Get Mira drunk, then sober up with clarity_draught (negative intoxDelta)
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" });
+    const drunkVal = h.getState().personas.__PROTAGONIST__.chars.char_mira.intox;
+    assert.ok(drunkVal >= 50, `Expected Mira drunk, got ${drunkVal}`);
+    await h.act("cabinet:apply", { itemId: "clarity_draught", contactId: "char_mira" });
+    const soberVal = h.getState().personas.__PROTAGONIST__.chars.char_mira.intox;
+    assert.ok(soberVal < drunkVal, `clarity_draught must reduce intox (${drunkVal} -> ${soberVal})`);
+
+    // sleep_aid triggers afterEffect: "mild_hangover" on fade
+    await h.act("cabinet:apply", { itemId: "sleep_aid", contactId: "char_nora" });
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 250, deltaMinutes: 250, clock: { enabled: true, hour: 21, minute: 0, formatted: "21:00" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_nora.hangoverLevel, "mild", "sleep_aid must trigger mild_hangover on fade");
+
+    // New 18+ Pulse bus extensions: edging_elixir (setStimulus/clearStimulus), sensation_oil (traitsSuppress), siren_perfume (triggerWordsAdd), resonance_draught (linkConfig), composure_mist (negative burst)
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "intimate" });
+    await h.act("cabinet:apply", { itemId: "edging_elixir", contactId: "char_mira" });
+    await h.act("cabinet:apply", { itemId: "sensation_oil", contactId: "char_mira" });
+    await h.act("cabinet:apply", { itemId: "siren_perfume", contactId: "char_mira" });
+    await h.act("cabinet:apply", { itemId: "resonance_draught", contactId: "char_mira" });
+    // Advance 15m so all 4 reach peak
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 265, deltaMinutes: 15, clock: { enabled: true, hour: 21, minute: 15, formatted: "21:15" } });
+    const stim = h.host.busPackets.find(p => p.topic === "naiphone:intimacy:setStimulus" && p.payload?.edgingCap === true);
+    assert.ok(stim && stim.payload.intensity > 0, "edging_elixir must emit setStimulus with edgingCap: true");
+    const mod = h.host.busPackets.filter(p => p.topic === "naiphone:intimacy:setModifier").pop();
+    assert.ok(mod && Array.isArray(mod.payload.traitsSuppress) && mod.payload.traitsSuppress.includes("stoic"), "sensation_oil must send traitsSuppress");
+    assert.ok(mod && Array.isArray(mod.payload.triggerWordsAdd) && mod.payload.triggerWordsAdd.includes("closer"), "siren_perfume must send triggerWordsAdd");
+    const lnk = h.host.busPackets.filter(p => p.topic === "naiphone:intimacy:setLink").pop();
+    assert.ok(lnk && lnk.payload.direction === "one_way" && lnk.payload.resonance === true && lnk.payload.strength === "amplified", "resonance_draught must send one_way resonance linkConfig");
+
+    // composure_mist emits negative excitationBurst at peak
+    await h.act("cabinet:apply", { itemId: "composure_mist", contactId: "char_nora" });
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 270, deltaMinutes: 5, clock: { enabled: true, hour: 21, minute: 20, formatted: "21:20" } });
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:applyEvent" && p.payload?.characterId === "char_nora" && p.payload?.delta < 0), "composure_mist must emit negative excitation_delta");
+
+    // Adult OFF clears pushed stimuli cleanly without tease_cut reason
+    await h.sendToApp({ type: "host:adult-changed", adultContentEnabled: false });
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:clearStimulus" && !("reason" in p.payload)), "adult-off must emit clearStimulus with no tease_cut reason");
+
+    // Hard limit blocking on edging_elixir (denial) and haze_incense (hypnosis)
+    const h2 = createHarness();
+    await h2.boot();
+    await h2.open();
+    await h2.sendToApp({ type: "naiphone:intimacy:pushSnapshot", characterId: "char_mira", profileSummary: { limits: ["denial", "hypnosis"] } });
+    await h2.act("cabinet:apply", { itemId: "edging_elixir", contactId: "char_mira" });
+    await h2.act("cabinet:apply", { itemId: "haze_incense", contactId: "char_mira" });
+    assert.equal(h2.getState()?.personas?.__PROTAGONIST__?.chars?.char_mira?.activeEffects?.length || 0, 0, "Limits must block edging_elixir and haze_incense");
+    console.log("PASS 11: Expanded 39-item catalog, negative intoxDelta, mild_hangover, new Pulse bus extensions & limits");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (11/11)");
 }
 
 runTests().catch(err => {

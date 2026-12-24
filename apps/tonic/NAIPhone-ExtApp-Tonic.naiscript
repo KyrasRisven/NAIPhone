@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.1.1
+version: 1.2.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.1.1";
+const APP_VERSION = "1.2.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -77,10 +77,22 @@ type TonicCatalogItem = {
   pulse?: {
     scaleMods?: { drive?: number; focus?: number; risk?: number; sensitivity?: number; toyResponse?: number };
     traitsAdd?: string[];
+    traitsSuppress?: string[];
     erogenousAdd?: string[];
+    triggerWordsAdd?: string[];
     excitationBurst?: number;
     brakeRelease?: { kind: "focus" | "risk"; delta: number };
+    stimulus?: { intensity: number; pattern?: string; edgingCap?: boolean; label?: string };
     empathyLink?: boolean;
+    linkConfig?: {
+      direction?: "one_way" | "two_way";
+      transfer?: string;
+      strength?: string;
+      feel?: string;
+      climaxMode?: string;
+      resonance?: boolean;
+      note?: string;
+    };
   };
   afterEffect?: "crash" | "mild_hangover" | "none";
   isCustom?: boolean;
@@ -238,7 +250,7 @@ type ExtUiNode = {
 };
 
 // ============================================================================
-// Built-In Catalog (15 items across 4 tiers)
+// Built-In Catalog (39 items across 4 tiers)
 // ============================================================================
 
 const BUILTIN_CATALOG: TonicCatalogItem[] = [
@@ -257,6 +269,16 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
     id: "drink_strong", name: "Neat Spirit / Shot", emoji: "🥃", tier: "drink", delivery: "drink",
     price: 40, onsetMin: 10, peakMin: 55, fadeMin: 55, intoxDelta: 34,
     cueText: "hit by a strong wave of alcohol", visualTags: ["drunk", "blush"]
+  },
+  {
+    id: "drink_bubbly", name: "Champagne / Bubbly", emoji: "🍾", tier: "drink", delivery: "drink",
+    price: 30, onsetMin: 5, peakMin: 30, fadeMin: 30, intoxDelta: 16,
+    cueText: "light-headed and bubbly from sparkling wine", visualTags: ["light blush"]
+  },
+  {
+    id: "drink_spiked_warm", name: "Hot Toddy / Spiked Cocoa", emoji: "🍵", tier: "drink", delivery: "drink",
+    price: 28, onsetMin: 15, peakMin: 45, fadeMin: 40, intoxDelta: 15, sleepDepthDelta: 18, hungerDelta: -10,
+    cueText: "cozily warmed and drowsy from a spiked hot drink", visualTags: ["blush", "relaxed"]
   },
   // Grounded (all-ages)
   {
@@ -294,6 +316,31 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
     price: 25, onsetMin: 10, peakMin: 120, fadeMin: 30,
     cueText: "soothed by warm scented candlelight in the room", visualTags: []
   },
+  {
+    id: "sleep_aid", name: "Sleep Aid / Melatonin", emoji: "💊", tier: "grounded", delivery: "consume",
+    price: 20, onsetMin: 20, peakMin: 120, fadeMin: 60, sleepDepthDelta: 38, tirednessDelta: 22, afterEffect: "mild_hangover",
+    cueText: "heavy-lidded and drifting steadily toward sleep", visualTags: ["sleepy"]
+  },
+  {
+    id: "ginger_tea", name: "Ginger Mint Tea", emoji: "🫚", tier: "grounded", delivery: "consume",
+    price: 12, onsetMin: 10, peakMin: 40, fadeMin: 30, hangoverReliefMin: 90, hungerDelta: -8,
+    cueText: "settled stomach and fresh, clear breath", visualTags: []
+  },
+  {
+    id: "cool_compress", name: "Cool Compress / Ice Pack", emoji: "🧊", tier: "grounded", delivery: "topical",
+    price: 10, onsetMin: 3, peakMin: 25, fadeMin: 20, defaultZone: "forehead", sleepDepthDelta: -25, hangoverReliefMin: 60,
+    cueText: "cooled and sharpened by a cold compress on the skin", visualTags: []
+  },
+  {
+    id: "hearty_meal", name: "Hearty Meal", emoji: "🍳", tier: "grounded", delivery: "consume",
+    price: 35, onsetMin: 15, peakMin: 60, fadeMin: 45, hungerDelta: -55, hangoverReliefMin: 90, sleepDepthDelta: 12, tirednessDelta: -10,
+    cueText: "full, content, and comfortably slowed by a hearty meal", visualTags: ["relaxed"]
+  },
+  {
+    id: "citrus_diffuser", name: "Crisp Citrus Diffuser", emoji: "🍊", tier: "grounded", delivery: "aura",
+    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 30, sleepDepthDelta: -15, tirednessDelta: -10,
+    cueText: "refreshed and perked up by bright citrus scent in the room", visualTags: []
+  },
   // Fantasy (opt-in toggle)
   {
     id: "stamina_tonic", name: "Stamina Tonic", emoji: "✨", tier: "fantasy", delivery: "consume",
@@ -304,6 +351,46 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
     id: "slumber_mist", name: "Slumber Mist", emoji: "🌫️", tier: "fantasy", delivery: "aura",
     price: 75, onsetMin: 10, peakMin: 90, fadeMin: 45, sleepDepthDelta: 45,
     cueText: "heavy dreamy mist tugging eyelids shut", visualTags: ["sleepy", "half-closed eyes"]
+  },
+  {
+    id: "fae_wine", name: "Fae / Ambrosia Wine", emoji: "🍷", tier: "fantasy", delivery: "drink",
+    price: 85, onsetMin: 10, peakMin: 75, fadeMin: 50, intoxDelta: 30, afterEffect: "mild_hangover",
+    cueText: "floating in honeyed magical euphoria from fae wine", visualTags: ["flushed cheeks", "dreamy eyes"]
+  },
+  {
+    id: "clarity_draught", name: "Clarity / Sobriety Draught", emoji: "💧", tier: "fantasy", delivery: "consume",
+    price: 65, onsetMin: 3, peakMin: 45, fadeMin: 30, intoxDelta: -60, sleepDepthDelta: -40, hangoverReliefMin: 360, tirednessDelta: -20,
+    cueText: "snapped into razor-sharp, sober clarity", visualTags: []
+  },
+  {
+    id: "candor_elixir", name: "Truth / Candor Elixir", emoji: "🔮", tier: "fantasy", delivery: "consume",
+    price: 95, onsetMin: 15, peakMin: 60, fadeMin: 30,
+    cueText: "unguarded and compelled to answer honestly without deflecting", visualTags: []
+  },
+  {
+    id: "dreamweaver_incense", name: "Dreamweaver Incense", emoji: "🌙", tier: "fantasy", delivery: "aura",
+    price: 70, onsetMin: 10, peakMin: 90, fadeMin: 45, sleepDepthDelta: 25,
+    cueText: "drifting into vivid, suggestible half-sleep from dreamy incense", visualTags: ["sleepy", "dreamy eyes"]
+  },
+  {
+    id: "alchemical_balm", name: "Alchemical Soothing Balm", emoji: "🍃", tier: "fantasy", delivery: "topical",
+    price: 55, onsetMin: 5, peakMin: 60, fadeMin: 40, defaultZone: "shoulders", tirednessDelta: -25, sleepDepthDelta: -15,
+    cueText: "muscle tension melting away under cool alchemical balm", visualTags: ["relaxed"]
+  },
+  {
+    id: "bravado_vial", name: "Liquid Courage / Bravado Vial", emoji: "🫧", tier: "fantasy", delivery: "consume",
+    price: 60, onsetMin: 5, peakMin: 45, fadeMin: 30, afterEffect: "crash",
+    cueText: "bold, outspoken, and unbothered by hesitation", visualTags: []
+  },
+  {
+    id: "chrono_anchor", name: "Chrono-Anchor Tincture", emoji: "⏳", tier: "fantasy", delivery: "consume",
+    price: 110, onsetMin: 5, peakMin: 120, fadeMin: 60, sleepDepthDelta: -30, tirednessDelta: -30,
+    cueText: "anchored against fatigue with an eerie sense of time's flow", visualTags: []
+  },
+  {
+    id: "satiety_lozenge", name: "Satiety Lozenge", emoji: "🍬", tier: "fantasy", delivery: "consume",
+    price: 40, onsetMin: 5, peakMin: 60, fadeMin: 30, hungerDelta: -60, tirednessDelta: -15,
+    cueText: "magically nourished as if after a full feast", visualTags: []
   },
   // Intimate (3-check adult gate + adultItemsEnabled)
   {
@@ -351,6 +438,103 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
     pulse: {
       scaleMods: { sensitivity: 1.25, focus: 0.85 },
       empathyLink: true
+    }
+  },
+  {
+    id: "conductive_serum", name: "Conductive Tingle Serum", emoji: "⚡", tier: "intimate", delivery: "topical",
+    price: 65, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "inner_thighs",
+    cueText: "electrifying tingle amplifying every vibration and touch",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["glossy skin", "trembling"],
+    pulse: {
+      scaleMods: { toyResponse: 1.85, sensitivity: 1.40 },
+      erogenousAdd: ["inner_thighs", "hips"],
+      excitationBurst: 10
+    }
+  },
+  {
+    id: "velvet_nectar", name: "Velvet Honey Nectar", emoji: "🍯", tier: "intimate", delivery: "consume",
+    price: 85, onsetMin: 15, peakMin: 65, fadeMin: 45, intoxDelta: 12,
+    cueText: "warm, syrupy flush melting caution and heightening touch",
+    visualTags: ["flushed cheeks", "blush"],
+    adultVisualTags: ["sweat sheen"],
+    pulse: {
+      scaleMods: { sensitivity: 1.55, focus: 0.75, risk: 0.80 },
+      brakeRelease: { kind: "risk", delta: 18 }
+    }
+  },
+  {
+    id: "composure_mist", name: "Cooling Composure Mist", emoji: "❄️", tier: "intimate", delivery: "topical",
+    price: 50, onsetMin: 3, peakMin: 45, fadeMin: 30, defaultZone: "neck",
+    cueText: "cool, crisp relief steadying racing nerves and breath",
+    visualTags: [],
+    adultVisualTags: [],
+    pulse: {
+      scaleMods: { drive: 0.60, focus: 1.45, sensitivity: 0.70 },
+      excitationBurst: -20
+    }
+  },
+  {
+    id: "haze_incense", name: "Haze / Trance Incense", emoji: "🌀", tier: "intimate", delivery: "aura",
+    price: 95, onsetMin: 15, peakMin: 90, fadeMin: 45, sleepDepthDelta: 15,
+    cueText: "heavy, velvety haze softening focus into dreamy suggestibility",
+    visualTags: ["flushed cheeks", "half-closed eyes"],
+    adultVisualTags: ["glazed eyes"],
+    pulse: {
+      scaleMods: { focus: 0.55, risk: 0.70, drive: 1.20 }
+    }
+  },
+  {
+    id: "edging_elixir", name: "Edge / Frustration Elixir", emoji: "🔒", tier: "intimate", delivery: "consume",
+    price: 100, onsetMin: 15, peakMin: 75, fadeMin: 45,
+    cueText: "simmering right below the edge with aching, denied sensitivity",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["sweat sheen", "heavy breathing"],
+    pulse: {
+      scaleMods: { sensitivity: 1.50, drive: 1.40 },
+      stimulus: { intensity: 45, pattern: "tease", edgingCap: true, label: "Edge Elixir simmer" }
+    }
+  },
+  {
+    id: "sensation_oil", name: "Wax / Sensation Oil", emoji: "🕯️", tier: "intimate", delivery: "topical",
+    price: 70, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "chest",
+    cueText: "heightened heat-and-sting contrast across oiled skin",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["glossy skin", "sweat sheen"],
+    pulse: {
+      scaleMods: { sensitivity: 1.60 },
+      erogenousAdd: ["back", "collarbone", "chest"],
+      traitsSuppress: ["stoic", "numb"]
+    }
+  },
+  {
+    id: "resonance_draught", name: "Resonance Draught", emoji: "⛓️", tier: "intimate", delivery: "consume",
+    price: 130, onsetMin: 15, peakMin: 60, fadeMin: 45,
+    cueText: "one-way sympathetic resonance echoing intense sensations",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["glowing markings"],
+    pulse: {
+      scaleMods: { sensitivity: 1.30, focus: 0.80 },
+      empathyLink: true,
+      linkConfig: {
+        direction: "one_way",
+        strength: "amplified",
+        resonance: true,
+        climaxMode: "mirror",
+        feel: "vivid_sensation",
+        note: "Alchemical Resonance Draught"
+      }
+    }
+  },
+  {
+    id: "siren_perfume", name: "Siren Whisper Perfume", emoji: "🌹", tier: "intimate", delivery: "topical",
+    price: 75, onsetMin: 5, peakMin: 75, fadeMin: 45, defaultZone: "neck",
+    cueText: "heady floral perfume heightening response to close whispers",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["blush"],
+    pulse: {
+      scaleMods: { drive: 1.25, focus: 0.85 },
+      triggerWordsAdd: ["good", "closer", "listen"]
     }
   }
 ];
@@ -404,6 +588,7 @@ let _pulseLimitsById: Record<string, string[]> = {};
 let _loreTagsById: Record<string, Partial<TonicProfile>> = {};
 let _pushedPulseModIds: Set<string> = new Set();
 let _pushedPulseLinkIds: Set<string> = new Set();
+let _pushedPulseStimIds: Set<string> = new Set();
 let _lastThawEntries: Array<{ characterId: string; summary: string }> = [];
 
 let _screen: ScreenId = "dashboard";
@@ -881,6 +1066,8 @@ function isItemBlockedByLimits(state: TonicState, cid: string, item: TonicCatalo
     if (lim === "alcohol" && item.tier === "drink") return true;
     if (lim === "aphrodisiacs" && item.id === "aphrodisiac_tea") return true;
     if (lim === "sedatives" && (item.sleepDepthDelta || 0) >= 20) return true;
+    if ((lim === "edging" || lim === "denial") && item.pulse?.stimulus?.edgingCap === true) return true;
+    if (lim === "hypnosis" && item.id === "haze_incense") return true;
     if (lim && (itemName.indexOf(lim) !== -1 || itemId.indexOf(lim) !== -1)) return true;
   }
   return false;
@@ -1057,7 +1244,7 @@ async function applyTonicItem(
   if (!item) return { ok: false, reason: "Unknown item" };
   if (item.tier === "fantasy" && !state.settings.fantasyEnabled) return { ok: false, reason: "Fantasy tonics are disabled" };
   if (item.tier === "intimate" && !isAdultAllowedForEntity(state, cid)) return { ok: false, reason: "Blocked by adult gate" };
-  if (item.tier === "drink" && !canDrinkAlcohol(state, cid)) return { ok: false, reason: "Cannot drink (age or non-drinker)" };
+  if ((item.tier === "drink" || (item.intoxDelta || 0) > 0) && !canDrinkAlcohol(state, cid)) return { ok: false, reason: "Cannot drink (age or non-drinker)" };
   if (isItemBlockedByLimits(state, cid, item)) return { ok: false, reason: `Blocked by ${getDisplayName(cid)}'s limits` };
 
   // Opt-in Clickr Credit economy check (free sandbox when false)
@@ -1093,6 +1280,9 @@ async function applyTonicItem(
   // Immediate physiological deltas
   if (item.intoxDelta && item.intoxDelta > 0) {
     applyIntoxGain(state, cid, rec, item.intoxDelta, nowTs);
+  } else if (item.intoxDelta && item.intoxDelta < 0) {
+    rec.intox = clamp(rec.intox + item.intoxDelta, 0, 100);
+    if (rec.intox < 20) rec.peakIntox = Math.min(rec.peakIntox, rec.intox);
   }
   if (item.hangoverReliefMin && rec.hangoverUntilTs !== null) {
     rec.hangoverUntilTs -= item.hangoverReliefMin;
@@ -1251,6 +1441,7 @@ function disturbCharacter(state: TonicState, cid: string, intensity: "quiet" | "
 async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonicRecord, nowTs: number): Promise<void> {
   const modId = `tonic:${cid}`;
   const linkId = `tonic_link:${cid}`;
+  const stimId = `tonic_stim:${cid}`;
   const canUsePulse = state.settings.integrations.pulse && isAdultAllowedForEntity(state, cid);
   const band = intoxicBand(rec.intox);
 
@@ -1264,16 +1455,24 @@ async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonic
       _pushedPulseLinkIds.delete(linkId);
       await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
     }
+    if (_pushedPulseStimIds.has(stimId)) {
+      _pushedPulseStimIds.delete(stimId);
+      await emitBusEvent("naiphone:intimacy:clearStimulus", { stimulusId: stimId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+    }
     return;
   }
 
   const sens = SENSITIVITY_MULT[ensureProfile(state, cid).drugSensitivity] || 1.0;
   const scales: Record<string, number> = { drive: 1, focus: 1, risk: 1, sensitivity: 1, toyResponse: 1 };
   const traitsAdd: string[] = [];
+  const traitsSuppress: string[] = [];
   const erogenousAdd: string[] = [];
+  const triggerWordsAdd: string[] = [];
   let hasPulseEffect = false;
   let wantsLinkFrom = "";
   let linkTtl = 60;
+  let linkCfg: NonNullable<NonNullable<TonicCatalogItem["pulse"]>["linkConfig"]> | null = null;
+  let bestStim: { intensity: number; pattern: string; edgingCap: boolean; label: string; ttl: number } | null = null;
 
   // Alcohol brake scaling (focus < 1.0 relaxes Focus brake; risk < 1.0 relaxes Risk brake)
   if (band === "buzzed") { scales.focus *= 0.85; scales.risk *= 0.90; hasPulseEffect = true; }
@@ -1306,9 +1505,32 @@ async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonic
         if (traitsAdd.indexOf(item.pulse.traitsAdd[t]) === -1) traitsAdd.push(item.pulse.traitsAdd[t]);
       }
     }
+    if (Array.isArray(item.pulse.traitsSuppress)) {
+      for (let t = 0; t < item.pulse.traitsSuppress.length; t++) {
+        if (traitsSuppress.indexOf(item.pulse.traitsSuppress[t]) === -1) traitsSuppress.push(item.pulse.traitsSuppress[t]);
+      }
+    }
     if (Array.isArray(item.pulse.erogenousAdd)) {
       for (let z = 0; z < item.pulse.erogenousAdd.length; z++) {
         if (erogenousAdd.indexOf(item.pulse.erogenousAdd[z]) === -1) erogenousAdd.push(item.pulse.erogenousAdd[z]);
+      }
+    }
+    if (Array.isArray(item.pulse.triggerWordsAdd)) {
+      for (let z = 0; z < item.pulse.triggerWordsAdd.length; z++) {
+        if (triggerWordsAdd.indexOf(item.pulse.triggerWordsAdd[z]) === -1) triggerWordsAdd.push(item.pulse.triggerWordsAdd[z]);
+      }
+    }
+    if (item.pulse.stimulus) {
+      const sInt = clamp(Math.round(item.pulse.stimulus.intensity * w), 1, 100);
+      const sTtl = clamp(Math.ceil(eff.fadeEndTs - nowTs), 5, 720);
+      if (!bestStim || sInt > bestStim.intensity) {
+        bestStim = {
+          intensity: sInt,
+          pattern: item.pulse.stimulus.pattern || "steady",
+          edgingCap: item.pulse.stimulus.edgingCap === true,
+          label: item.pulse.stimulus.label || item.name,
+          ttl: sTtl
+        };
       }
     }
     if (st.phase === "peak" && !eff.peakEventFired) {
@@ -1338,6 +1560,7 @@ async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonic
     if (item.pulse.empathyLink && eff.appliedById && eff.appliedById !== cid && isEntityAdult(eff.appliedById)) {
       wantsLinkFrom = eff.appliedById;
       linkTtl = clamp(Math.ceil(eff.fadeEndTs - nowTs), 5, 2880);
+      linkCfg = item.pulse.linkConfig || null;
     }
   }
 
@@ -1354,7 +1577,9 @@ async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonic
       personaId: _persona.personaId,
       scaleMods: clampedScales,
       traitsAdd: traitsAdd.slice(0, 6),
+      traitsSuppress: traitsSuppress.slice(0, 6),
       erogenousAdd: erogenousAdd.slice(0, 5),
+      triggerWordsAdd: triggerWordsAdd.slice(0, 6),
       note: band !== "sober" ? `Tonic (${band})` : "Tonic active effect",
       ttlMinutes: 240
     });
@@ -1371,16 +1596,37 @@ async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonic
       personaId: _persona.personaId,
       fromId: wantsLinkFrom,
       toId: cid,
-      direction: "two_way",
-      transfer: "mirror",
-      strength: "equal",
-      feel: "vague_arousal",
+      direction: linkCfg?.direction || "two_way",
+      transfer: linkCfg?.transfer || "mirror",
+      strength: linkCfg?.strength || "equal",
+      feel: linkCfg?.feel || "vague_arousal",
+      ...(linkCfg?.climaxMode ? { climaxMode: linkCfg.climaxMode } : {}),
+      ...(linkCfg?.resonance === true ? { resonance: true } : {}),
       ttlMinutes: linkTtl,
-      note: "Alchemical Empathy Draught"
+      note: linkCfg?.note || "Alchemical Empathy Draught"
     });
   } else if (_pushedPulseLinkIds.has(linkId)) {
     _pushedPulseLinkIds.delete(linkId);
     await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
+  }
+
+  if (bestStim) {
+    _pushedPulseStimIds.add(stimId);
+    await emitBusEvent("naiphone:intimacy:setStimulus", {
+      stimulusId: stimId,
+      source: APP_ID,
+      characterId: cid,
+      personaId: _persona.personaId,
+      intensity: bestStim.intensity,
+      pattern: bestStim.pattern,
+      audibleRisk: "silent",
+      edgingCap: bestStim.edgingCap,
+      label: bestStim.label,
+      ttlMinutes: bestStim.ttl
+    });
+  } else if (_pushedPulseStimIds.has(stimId)) {
+    _pushedPulseStimIds.delete(stimId);
+    await emitBusEvent("naiphone:intimacy:clearStimulus", { stimulusId: stimId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
   }
 }
 
@@ -1684,6 +1930,9 @@ async function handleClockTick(data: any): Promise<void> {
         const item = getCatalogItem(state, eff.itemId);
         if (item && item.afterEffect === "crash" && rec.sleepState === "awake") {
           rec.sleepState = "drowsy";
+        } else if (item && item.afterEffect === "mild_hangover" && rec.hangoverLevel === "none") {
+          rec.hangoverLevel = "mild";
+          rec.hangoverUntilTs = nowTs + 120;
         }
       } else {
         kept.push(eff);
@@ -1958,6 +2207,11 @@ async function handlePersonaChanged(data: any): Promise<void> {
     await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
   }
   _pushedPulseLinkIds.clear();
+  for (const stimId of _pushedPulseStimIds) {
+    const cid = stimId.replace(/^tonic_stim:/, "");
+    await emitBusEvent("naiphone:intimacy:clearStimulus", { stimulusId: stimId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+  }
+  _pushedPulseStimIds.clear();
 
   // Switch & restore new persona
   _persona = { personaId: newPid, displayName: String(data?.displayName || "Player") };
@@ -2009,6 +2263,11 @@ async function handleAdultChanged(enabled: boolean): Promise<void> {
       await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
     }
     _pushedPulseLinkIds.clear();
+    for (const stimId of _pushedPulseStimIds) {
+      const cid = stimId.replace(/^tonic_stim:/, "");
+      await emitBusEvent("naiphone:intimacy:clearStimulus", { stimulusId: stimId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+    }
+    _pushedPulseStimIds.clear();
   }
   await saveState(state);
   await pushAllContexts(state);
@@ -2043,6 +2302,10 @@ async function handleContactsChanged(): Promise<void> {
         _pushedPulseLinkIds.delete(`tonic_link:${oldId}`);
         await emitBusEvent("naiphone:intimacy:clearLink", { linkId: `tonic_link:${oldId}`, source: APP_ID, personaId: _persona.personaId });
       }
+      if (_pushedPulseStimIds.has(`tonic_stim:${oldId}`)) {
+        _pushedPulseStimIds.delete(`tonic_stim:${oldId}`);
+        await emitBusEvent("naiphone:intimacy:clearStimulus", { stimulusId: `tonic_stim:${oldId}`, source: APP_ID, characterId: oldId, personaId: _persona.personaId });
+      }
     }
   }
   if (changed) {
@@ -2069,7 +2332,12 @@ async function handleTimeThawCollect(data: any): Promise<void> {
       const item = getCatalogItem(state, fb.itemId);
       if (!item) continue;
       names.push(item.name);
-      if (fb.intoxDelta > 0) applyIntoxGain(state, cid, rec, fb.intoxDelta, nowTs);
+      if (fb.intoxDelta > 0) {
+        applyIntoxGain(state, cid, rec, fb.intoxDelta, nowTs);
+      } else if (fb.intoxDelta < 0) {
+        rec.intox = clamp(rec.intox + fb.intoxDelta, 0, 100);
+        if (rec.intox < 20) rec.peakIntox = Math.min(rec.peakIntox, rec.intox);
+      }
       if (item.hangoverReliefMin && rec.hangoverUntilTs !== null) {
         rec.hangoverUntilTs -= item.hangoverReliefMin;
         if (rec.hangoverUntilTs <= nowTs) {
@@ -2194,6 +2462,11 @@ async function clearAllTonics(state: TonicState): Promise<void> {
     await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
   }
   _pushedPulseLinkIds.clear();
+  for (const stimId of _pushedPulseStimIds) {
+    const cid = stimId.replace(/^tonic_stim:/, "");
+    await emitBusEvent("naiphone:intimacy:clearStimulus", { stimulusId: stimId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+  }
+  _pushedPulseStimIds.clear();
   await saveState(state);
   await pushAllContexts(state);
   await pushVisualTags(state);
@@ -2453,16 +2726,19 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
     ], { padding: "0 10px 4px" }),
 
     ui.col([
-      ...items.map(it => ui.row([
-        ui.col([
-          ui.text(`${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
-          ui.text(`${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "9px", color: "#94a3b8", margin: "2px 0 0" })
-        ], { flex: "1", gap: "0px" }),
-        ui.btn(it.delivery === "aura" ? "Deploy" : "Apply", "cabinet:apply", {
-          payload: { itemId: it.id, contactId: targetCid },
-          style: { background: it.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "10px", fontWeight: "600" }
-        })
-      ], { alignItems: "center", gap: "8px", padding: "8px", background: "rgba(30,41,59,0.92)", borderRadius: "8px" })),
+      ...items.map(it => {
+        const dIcon = it.delivery === "drink" ? "🥤" : it.delivery === "topical" ? "🧴" : it.delivery === "aura" ? "🌫️" : "🧪";
+        return ui.row([
+          ui.col([
+            ui.text(`${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+            ui.text(`${dIcon} ${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "9px", color: "#94a3b8", margin: "2px 0 0" })
+          ], { flex: "1", gap: "0px" }),
+          ui.btn(it.delivery === "aura" ? "Deploy" : "Apply", "cabinet:apply", {
+            payload: { itemId: it.id, contactId: targetCid },
+            style: { background: it.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "10px", fontWeight: "600" }
+          })
+        ], { alignItems: "center", gap: "8px", padding: "8px", background: "rgba(30,41,59,0.92)", borderRadius: "8px" });
+      }),
       ...(items.length === 0 ? [ui.text("No items in this category yet.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "12px" })] : [])
     ], { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })
   ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
