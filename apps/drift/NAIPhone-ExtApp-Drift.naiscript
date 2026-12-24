@@ -4,7 +4,7 @@ id: naiphone-ext-drift
 name: NAIPhone ExtApp — Drift
 createdAt: 1797620000000
 updatedAt: 1797620000000
-version: 1.1.0
+version: 1.2.0
 author: NAIPhone
 description: Erotic hypnosis, trance depth, planted triggers, audio loops, and conditioning simulator for NAIPhone (18+ adult-only). Defaults to Sandbox mode with opt-in Game Rolls (opposed willpower rolls, eyewitness checks, and progression).
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "drift";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "drift_state_v1";
@@ -656,6 +656,7 @@ function getBusRoutes() {
       "naiphone:vibes:ready",
       "naiphone:vibes:result",
       "naiphone:vibes:commandAck",
+      "naiphone:vibes:stateChanged",
       "naiphone:time:holdChanged",
       "naiphone:tonic:pushSnapshot",
       "naiphone:drift:*"
@@ -2252,6 +2253,24 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
         sleepState: String(msg.sleepState || "awake")
       };
     }
+    return;
+  }
+
+  if (type === "naiphone:vibes:stateChanged") {
+    if (!isGateOpen() || msg.active !== true) return;
+    const state = await loadState();
+    if (!state.settings.integrations.vibes) return;
+    const cid = String(msg.wearerId || "");
+    if (!cid || !isContactEligible(cid)) return;
+    const pat = String(msg.pattern || "").trim().toLowerCase();
+    if (!pat) return;
+    const nowTs = getNowTs(state);
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    const match = sub.triggers.find(t =>
+      t.patternAnchor && t.patternAnchor !== "none" && t.patternAnchor.toLowerCase() === pat &&
+      (t.lastFiredTs === null || (nowTs - t.lastFiredTs) >= t.cooldownMin)
+    );
+    if (match) await fireTrigger(state, cid, match, threadIdFor(_persona.personaId, cid), false);
     return;
   }
 

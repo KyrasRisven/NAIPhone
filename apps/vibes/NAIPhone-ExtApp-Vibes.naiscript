@@ -4,7 +4,7 @@ id: naiphone-ext-vibes
 name: NAIPhone ExtApp — Vibes
 createdAt: 1797600000000
 updatedAt: 1797864688104
-version: 1.8.1
+version: 1.8.2
 author: Kai
 description: Remote vibrator controller external app for NAIPhone. Tracks paired virtual devices, zones, contact consent, intensity, patterns, programs, Auto-Edge, Public Stealth, synced twin toys, two-way AI control, background contact mischief, live-scene visual cue tags, Pulse/Dressr/Mapr/Streamr integrations, <<<VIBES_DATA>>> Save/Load, and naiphone:vibes:* bus.
 memoryLimit: 12
@@ -16,7 +16,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "vibes";
-const APP_VERSION = "1.8.1";
+const APP_VERSION = "1.8.2";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -1187,6 +1187,39 @@ async function loadState(): Promise<void> {
     }
   } catch {
     state = defaultState();
+  }
+}
+
+const _lastBroadcastVibesSig: Record<string, string> = {};
+
+async function broadcastVibesStateChanges(): Promise<void> {
+  if (!adultContentEnabled) return;
+  const personas = (state as any)?.personas || {};
+  const pid = activePersonaId || PROTAGONIST_ID;
+  const p = personas[pid];
+  const devs: Record<string, any> = (p && p.devices && typeof p.devices === "object") ? p.devices : {};
+  for (const key of Object.keys(devs)) {
+    const d = devs[key];
+    if (!d) continue;
+    const devId = String(d.deviceId || key);
+    const active = Number(d.intensity) > 0;
+    const pattern = String(d.pattern || "steady");
+    const intensity = Math.round(Number(d.intensity) || 0);
+    const wearerId = String(d.wearerId || d.contactId || "");
+    const sig = `${active ? 1 : 0}|${pattern}|${intensity}|${wearerId}`;
+    if (_lastBroadcastVibesSig[devId] === sig) continue;
+    _lastBroadcastVibesSig[devId] = sig;
+    try {
+      await extClient.broadcastHook({
+        type: "naiphone:vibes:stateChanged",
+        deviceId: devId,
+        wearerId,
+        active,
+        pattern,
+        intensity,
+        mode: String(d.mode || "")
+      });
+    } catch {}
   }
 }
 
@@ -4967,6 +5000,7 @@ async function handleBackgroundTick(probabilityFactor: number, hostCtx: any): Pr
 async function pushContext(): Promise<void> {
   await extClient.setContext(buildContextMessage());
   await syncVisualTags();
+  void broadcastVibesStateChanges();
 }
 
 function buildContextMessage() {

@@ -389,7 +389,40 @@ async function runTests() {
     console.log("PASS 7: Opt-in dress_habit (Dressr) & two-way reverse hypnosis");
   }
 
-  console.log("ALL DRIFT HEADLESS TESTS PASSED (7/7)");
+  // 8. Real-time Vibes stateChanged instant pattern anchor + cooldown
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("trig:cycle-anchor"); // cycle from "none" -> first pattern (e.g., "pulse")
+    await h.act("trig:add", { contactId: "char_mira" }, { trig_phrase: "quiet bell" });
+    const trig = h.getState().personas.__PROTAGONIST__.subjects.char_mira.triggers[0];
+    assert.ok(trig && trig.patternAnchor && trig.patternAnchor !== "none");
+
+    await h.sendToApp({
+      type: "naiphone:vibes:stateChanged",
+      deviceId: "v_1",
+      wearerId: "char_mira",
+      active: true,
+      pattern: trig.patternAnchor.toUpperCase(),
+      intensity: 60
+    });
+    assert.equal(h.getState().personas.__PROTAGONIST__.subjects.char_mira.triggers[0].reinforceCount, 1);
+
+    // Cooldown prevents immediate re-fire
+    await h.sendToApp({
+      type: "naiphone:vibes:stateChanged",
+      deviceId: "v_1",
+      wearerId: "char_mira",
+      active: true,
+      pattern: trig.patternAnchor,
+      intensity: 80
+    });
+    assert.equal(h.getState().personas.__PROTAGONIST__.subjects.char_mira.triggers[0].reinforceCount, 1);
+    console.log("PASS 8: Vibes stateChanged instant pattern anchor & cooldown");
+  }
+
+  console.log("ALL DRIFT HEADLESS TESTS PASSED (8/8)");
 }
 
 runTests().catch(err => {
