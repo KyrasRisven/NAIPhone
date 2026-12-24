@@ -676,15 +676,35 @@ async function reconcileBranchUndo(state: HackMeState): Promise<boolean> {
 // Messaging, RPC, and Bus Helpers
 // ============================================================================
 
+function unwrapEnvelope(arg0: any, arg1?: any): { fromScriptId: string; data: any } | null {
+  if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
+    return { fromScriptId: arg0, data: arg1 };
+  }
+  if (arg0 && typeof arg0 === "object") {
+    const payload = (arg0.data && typeof arg0.data === "object")
+      ? arg0.data
+      : ((arg0.payload && typeof arg0.payload === "object") ? arg0.payload : arg0);
+    return {
+      fromScriptId: String(arg0.fromScriptId || arg0.senderScriptId || arg0.senderId || payload.senderScriptId || ""),
+      data: payload
+    };
+  }
+  return null;
+}
+
 async function sendToHost(payload: any): Promise<void> {
   if (!api || !api.v1 || !api.v1.messaging) return;
+  const target = payload && payload.type === "host:discover" ? "" : _hostScriptId;
   const envelope = Object.assign({
     protocol: NAIPHONE_EXT_PROTOCOL,
-    senderScriptId: getOwnScriptId()
+    apiVersion: "1.19",
+    extHooksVersion: "1.9",
+    senderScriptId: getOwnScriptId(),
+    ...(target ? { targetScriptId: target } : {})
   }, payload);
   try {
-    if (_hostScriptId) {
-      await api.v1.messaging.send(_hostScriptId, Object.assign({ targetScriptId: _hostScriptId }, envelope));
+    if (target) {
+      await api.v1.messaging.send(target, envelope);
     } else if (typeof api.v1.messaging.broadcast === "function") {
       await api.v1.messaging.broadcast(envelope);
     }
@@ -703,7 +723,7 @@ function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: numbe
       type: "rpc:request",
       requestId: reqId,
       method,
-      params
+      params: Object.assign({ appId: APP_ID }, params || {})
     });
   });
 }
@@ -766,26 +786,27 @@ async function registerApp(): Promise<void> {
   });
 }
 
+async function discoverHost(): Promise<void> {
+  await sendToHost({ type: "host:discover" });
+  await registerApp();
+}
+
 async function registerInstructions(): Promise<void> {
   try {
     await callHostRpc("registerLlmInstructions", {
-      categoryFilters: ["hackme"],
-      instructions: [
-        {
-          key: INSTR_DAILY_KEY,
+      categoryFilters: [{ id: "hackme", emoji: "🔓" }],
+      instructions: {
+        [INSTR_DAILY_KEY]: {
+          description: "HackMe: Daily Smartphone Bundle",
           category: "hackme",
-          label: "HackMe: Daily Smartphone Bundle",
-          description: "Generates a character's daily Note, Unsent Drafts, Search History, and optional Hidden Vault entry as JSON.",
-          defaultText: INSTR_DAILY_DEFAULT
+          default: INSTR_DAILY_DEFAULT
         },
-        {
-          key: INSTR_VAULT_KEY,
+        [INSTR_VAULT_KEY]: {
+          description: "HackMe: Hidden Vault Photo",
           category: "hackme",
-          label: "HackMe: Hidden Vault Photo",
-          description: "Generates one private hidden vault photo prompt and caption as JSON.",
-          defaultText: INSTR_VAULT_DEFAULT
+          default: INSTR_VAULT_DEFAULT
         }
-      ]
+      }
     }, 8000);
   } catch {}
 }
@@ -809,6 +830,12 @@ function getContactName(cid: string): string {
 }
 
 async function refreshContactsAndAdult(): Promise<void> {
+  try {
+    const info = await callHostRpc<any>("getHostInfo", {}, 5000);
+    if (info && typeof info.adultContentEnabled === "boolean") {
+      _adultContent = info.adultContentEnabled;
+    }
+  } catch {}
   try {
     const res = await callHostRpc<any>("getContacts", { includeHidden: false, includeAvatars: false }, 8000);
     if (res && Array.isArray(res.contacts)) {
@@ -2685,20 +2712,20 @@ function buildSettingsScreen(state: HackMeState): ExtUiNode {
 
       ui.box([
         ui.text("Features", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
-        ui.check("opt_slipup", "Slip-Up Detector (\"How did you know?\")", s.slipUpDetector, "settings:toggle", { changePayload: { key: "slipUpDetector" } }),
-        ui.check("opt_vault", "Hidden Vault Photos", s.vaultPhotos, "settings:toggle", { changePayload: { key: "vaultPhotos" } }),
-        ui.check("opt_adult", "Adult Vault Content (18+ gated)", s.adultVaultContent, "settings:toggle", { changePayload: { key: "adultVaultContent" } }),
-        ui.check("opt_auto_mid", "Auto-generate at midnight (experimental)", s.autoGenerateMidnight, "settings:toggle", { changePayload: { key: "autoGenerateMidnight" } })
+        ui.check("opt_slipup", "Slip-Up Detector (\"How did you know?\")", s.slipUpDetector, "settings:toggle", { payload: { key: "slipUpDetector" } }),
+        ui.check("opt_vault", "Hidden Vault Photos", s.vaultPhotos, "settings:toggle", { payload: { key: "vaultPhotos" } }),
+        ui.check("opt_adult", "Adult Vault Content (18+ gated)", s.adultVaultContent, "settings:toggle", { payload: { key: "adultVaultContent" } }),
+        ui.check("opt_auto_mid", "Auto-generate at midnight (experimental)", s.autoGenerateMidnight, "settings:toggle", { payload: { key: "autoGenerateMidnight" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
         ui.text("Integrations", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
-        ui.check("ig_mapr", "Mapr (Locations & Trail)", ig.mapr, "settings:ig", { changePayload: { key: "mapr" } }),
-        ui.check("ig_planr", "Planr (Birthday PIN Clues & Plans)", ig.planr, "settings:ig", { changePayload: { key: "planr" } }),
-        ui.check("ig_needr", "Needr (Mood & Search Flavor)", ig.needr, "settings:ig", { changePayload: { key: "needr" } }),
-        ui.check("ig_pulse", "Pulse (18+ Flavor)", ig.pulse, "settings:ig", { changePayload: { key: "pulse" } }),
-        ui.check("ig_zwrd", "ZWRD (Zero-Risk Time Hold)", ig.zwrd, "settings:ig", { changePayload: { key: "zwrd" } }),
-        ui.check("ig_tonic", "Tonic (Sleep / Intox Windows)", ig.tonic, "settings:ig", { changePayload: { key: "tonic" } })
+        ui.check("ig_mapr", "Mapr (Locations & Trail)", ig.mapr, "settings:ig", { payload: { key: "mapr" } }),
+        ui.check("ig_planr", "Planr (Birthday PIN Clues & Plans)", ig.planr, "settings:ig", { payload: { key: "planr" } }),
+        ui.check("ig_needr", "Needr (Mood & Search Flavor)", ig.needr, "settings:ig", { payload: { key: "needr" } }),
+        ui.check("ig_pulse", "Pulse (18+ Flavor)", ig.pulse, "settings:ig", { payload: { key: "pulse" } }),
+        ui.check("ig_zwrd", "ZWRD (Zero-Risk Time Hold)", ig.zwrd, "settings:ig", { payload: { key: "zwrd" } }),
+        ui.check("ig_tonic", "Tonic (Sleep / Intox Windows)", ig.tonic, "settings:ig", { payload: { key: "tonic" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
@@ -3099,12 +3126,18 @@ async function handleAppEvent(data: any): Promise<void> {
 // Incoming Message Router & Initialization
 // ============================================================================
 
-async function onMessage(msg: any): Promise<void> {
-  if (!msg || typeof msg !== "object") return;
+async function onMessage(arg0: any, arg1?: any): Promise<void> {
+  const env = unwrapEnvelope(arg0, arg1);
+  if (!env || !env.data || typeof env.data !== "object") return;
+  const msg = env.data;
   const type = String(msg.type || "");
+  const selfId = getOwnScriptId();
+  if (env.fromScriptId && env.fromScriptId === selfId) return;
+  if (typeof msg.targetScriptId === "string" && msg.targetScriptId && msg.targetScriptId !== selfId) return;
+  if (msg.protocol !== NAIPHONE_EXT_PROTOCOL && type.indexOf("naiphone:") !== 0) return;
 
   if (type === "host:ready" || type === "naiphone:core:ready") {
-    _hostScriptId = String(msg.coreScriptId || msg.senderScriptId || _hostScriptId);
+    _hostScriptId = String(msg.hostScriptId || msg.coreScriptId || msg.senderScriptId || env.fromScriptId || _hostScriptId);
     _hostConnected = true;
     if (typeof msg.adultContentEnabled === "boolean") _adultContent = msg.adultContentEnabled;
     await registerApp();
@@ -3112,6 +3145,8 @@ async function onMessage(msg: any): Promise<void> {
   }
 
   if (type === "app:registered") {
+    if (msg.appId && msg.appId !== APP_ID) return;
+    _hostScriptId = String(msg.hostScriptId || msg.coreScriptId || env.fromScriptId || _hostScriptId);
     _hostConnected = true;
     await refreshContactsAndAdult();
     await refreshLoreTags();
@@ -3145,6 +3180,7 @@ async function onMessage(msg: any): Promise<void> {
   }
 
   if (type === "app:open") {
+    if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = true;
     if (msg.context && typeof msg.context.adultContentEnabled === "boolean") {
       _adultContent = msg.context.adultContentEnabled;
@@ -3157,6 +3193,7 @@ async function onMessage(msg: any): Promise<void> {
   }
 
   if (type === "app:open-settings") {
+    if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = true;
     _screen = "settings";
     await renderScreen();
@@ -3164,11 +3201,13 @@ async function onMessage(msg: any): Promise<void> {
   }
 
   if (type === "app:leave") {
+    if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = false;
     return;
   }
 
   if (type === "app:event") {
+    if (msg.appId && msg.appId !== APP_ID) return;
     await handleAppEvent(msg);
     return;
   }
@@ -3287,13 +3326,16 @@ async function onMessage(msg: any): Promise<void> {
 (async function initHackMe() {
   try {
     if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
-      api.v1.messaging.onMessage((msg: any) => {
-        void onMessage(msg);
+      api.v1.messaging.onMessage((a: any, b?: any) => {
+        void onMessage(a, b);
       });
     }
   } catch {}
   try {
     if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+      api.v1.hooks.register("onScriptsLoaded", () => {
+        void discoverHost();
+      });
       api.v1.hooks.register("onHistoryNavigated", () => {
         void (async () => {
           const state = await loadState();
@@ -3305,5 +3347,6 @@ async function onMessage(msg: any): Promise<void> {
     }
   } catch {}
   await loadState();
-  await sendToHost({ type: "host:discover" });
+  await discoverHost();
+  setScriptTimer(() => { if (!_hostConnected) void discoverHost(); }, 1500);
 })();

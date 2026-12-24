@@ -178,7 +178,8 @@ function createHarness(opts = {}) {
 
   async function sendToApp(msg) {
     if (!appListener) return;
-    await appListener(msg);
+    const envelope = Object.assign({ protocol: "naiphone-ext/1.0" }, msg);
+    await appListener("chat-simulator-v3", envelope);
     await flush();
   }
   async function flush(n = 6) {

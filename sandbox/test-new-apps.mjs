@@ -1,0 +1,478 @@
+// End-to-end QuickJS-WASM integration test for the new standalone external apps:
+// HackMe, Tonic, Drift (and Recallr once present).
+// Boots dist/NAIPhone.naiscript alongside each app and verifies:
+//   1. All apps register with NAIPhone via real messaging delivery (0 script errors).
+//   2. Home screen displays icons for every loaded app (strict UI validation).
+//   3. Clicking each icon opens the app and renders valid UI through Core.
+//   4. Toggling a Settings checkbox fires `app:event` with `payload` and persists state.
+//   5. When Recallr is present, HackMe's `naiphone:memory:add` reaches Recallr end-to-end.
+// Usage: node sandbox/test-new-apps.mjs
+import fs from "fs";
+import path from "path";
+import { fileURLToPath } from "url";
+import esbuild from "esbuild";
+import { getQuickJS } from "quickjs-emscripten";
+import { transpileNaiscript } from "./transpile.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+
+function assert(cond, msg) {
+    if (!cond) throw new Error(`ASSERTION FAILED: ${msg}`);
+}
+
+async function loadTsModuleAsCode(relPath) {
+    const res = await esbuild.build({
+        entryPoints: [path.join(__dirname, relPath)],
+        bundle: true,
+        write: false,
+        platform: "node",
+        format: "cjs",
+        target: ["node18"]
+    });
+    const mod = { exports: {} };
+    const fn = new Function("exports", "require", "module", res.outputFiles[0].text);
+    fn(mod.exports, () => { throw new Error("unexpected require"); }, mod);
+    return mod.exports;
+}
+
+function findPartById(node, id) {
+    if (!node || typeof node !== "object") return null;
+    if (node.id === id) return node;
+    if (Array.isArray(node.content)) {
+        for (const c of node.content) {
+            const hit = findPartById(c, id);
+            if (hit) return hit;
+        }
+    }
+    return null;
+}
+
+function findCheckboxByLabel(node, substr) {
+    if (!node || typeof node !== "object") return null;
+    if (node.type === "checkboxInput" && typeof node.label === "string" && node.label.includes(substr)) return node;
+    if (Array.isArray(node.content)) {
+        for (const c of node.content) {
+            const hit = findCheckboxByLabel(c, substr);
+            if (hit) return hit;
+        }
+    }
+    return null;
+}
+
+async function createVmHost(QuickJS, opts) {
+    const { scriptId, code, memoryLimitMB, lorebook, bootstrap, validateUiTree, onRouteMessage, onWindowOpen, onLog, onRegister, configOverrides } = opts;
+    const runtime = QuickJS.newRuntime();
+    runtime.setMaxStackSize(512 * 1024);
+    runtime.setMemoryLimit((memoryLimitMB || 16) * 1024 * 1024);
+    const vm = runtime.newContext();
+    const store = {
+        storage: new Map(),
+        storyStorage: new Map(),
+        historyStorage: new Map(),
+        tempStorage: new Map()
+    };
+    const msgHandlers = [];
+    const hooks = new Map();
+    const configValues = {};
+    for (const c of opts.config || []) configValues[c.name] = c.default;
+    if (configOverrides) Object.assign(configValues, configOverrides);
+    let nextHandle = 1;
+    const timers = new Set();
+    let closed = false;
+
+    const drainJobs = () => {
+        let guard = 0;
+        while (guard++ < 10000) {
+            const r = runtime.executePendingJobs();
+            if (r.error) {
+                const d = vm.dump(r.error);
+                r.error.dispose();
+                onLog("error", scriptId, `[Unhandled] ${d?.stack || d?.message || String(d)}`);
+            } else if (r.value <= 0) break;
+        }
+    };
+
+    const callGuest = (fnName, args) => {
+        if (closed) return;
+        const fn = vm.getProp(vm.global, fnName);
+        const hs = args.map((a) => typeof a === "number" ? vm.newNumber(a) : typeof a === "boolean" ? (a ? vm.true : vm.false) : vm.newString(String(a)));
+        const r = vm.callFunction(fn, vm.undefined, ...hs);
+        hs.forEach((h) => h.dispose());
+        fn.dispose();
+        if (r.error) {
+            const d = vm.dump(r.error);
+            r.error.dispose();
+            onLog("error", scriptId, `[${fnName}] ${d?.stack || d?.message || String(d)}`);
+        } else {
+            r.value.dispose();
+        }
+        drainJobs();
+    };
+
+    const handleAsync = (callId, method, argsJson) => {
+        let args = [];
+        try { args = JSON.parse(argsJson || "[]"); } catch {}
+        const reply = (ok, val, errMsg) => {
+            queueMicrotask(() => {
+                if (closed) return;
+                callGuest("__guestResolveCall", [callId, ok, ok && val !== undefined ? JSON.stringify(val) : "", errMsg || ""]);
+            });
+        };
+        try {
+            if (method === "config.get") return reply(true, configValues[args[0]]);
+            if (method === "permissions.has" || method === "permissions.request") return reply(true, true);
+            if (method.endsWith(".get") && store[method.split(".")[0]]) {
+                const b = store[method.split(".")[0]];
+                return reply(true, b.has(args[0]) ? b.get(args[0]) : null);
+            }
+            if (method.endsWith(".set") && store[method.split(".")[0]]) {
+                store[method.split(".")[0]].set(args[0], args[1]);
+                return reply(true, null);
+            }
+            if (method.endsWith(".remove") && store[method.split(".")[0]]) {
+                store[method.split(".")[0]].delete(args[0]);
+                return reply(true, null);
+            }
+            if (method.endsWith(".keys") && store[method.split(".")[0]]) {
+                return reply(true, [...store[method.split(".")[0]].keys()]);
+            }
+            if (method === "lorebook.entries") return reply(true, lorebook.entries || []);
+            if (method === "lorebook.categories") return reply(true, lorebook.categories || []);
+            if (method === "document.sectionIds") return reply(true, [1, 2]);
+            if (method === "document.scan") return reply(true, [{ sectionId: 1, section: { text: "Sampleton test story." } }]);
+            if (method === "document.history.mostRecentGenerationNodeId") return reply(true, 1);
+            if (method === "editor.selection.get") return reply(true, null);
+            if (method === "memory.get" || method === "an.get") return reply(true, "");
+            if (method === "generationParameters.get") return reply(true, { model: "glm-4.6", max_length: 200, temperature: 1.0 });
+            if (method === "tokenizer.encode") return reply(true, new Array(Math.max(1, Math.ceil(String(args[0] || "").length / 4))).fill(1));
+            if (method === "hooks.register") {
+                const arr = hooks.get(args[0]) || [];
+                arr.push(args[1]);
+                hooks.set(args[0], arr);
+                return reply(true, true);
+            }
+            if (method === "messaging.onMessage") {
+                msgHandlers.push(args[0]);
+                return reply(true, true);
+            }
+            if (method === "messaging.broadcast") {
+                onRouteMessage(scriptId, null, args[0]);
+                return reply(true, true);
+            }
+            if (method === "messaging.send") {
+                onRouteMessage(scriptId, String(args[0] || ""), args[1]);
+                return reply(true, true);
+            }
+            if (method === "ui.register" || method === "ui.update") {
+                validateUiTree("register", args[0], { strict: true });
+                onRegister(scriptId, args[0]);
+                return reply(true, true);
+            }
+            if (method === "ui.window.open") {
+                const res = validateUiTree("window", args[0], { strict: true });
+                const handleId = `win_${nextHandle++}`;
+                onWindowOpen(scriptId, args[0], res);
+                return reply(true, { handleId, id: args[0]?.id });
+            }
+            if (method === "ui.modal.open") {
+                validateUiTree("modal", args[0], { strict: true });
+                return reply(true, { handleId: `modal_${nextHandle++}` });
+            }
+            if (method === "ui.window.close" || method === "ui.modal.close" || method === "ui.window.update" || method === "ui.modal.update" || method === "ui.updateParts" || method === "ui.toast") {
+                return reply(true, true);
+            }
+            return reply(true, null);
+        } catch (e) {
+            onLog("error", scriptId, `[${method}] ${e.message || e}`);
+            return reply(false, undefined, e.message || String(e));
+        }
+    };
+
+    const sendAsyncFn = vm.newFunction("__hostSendAsync", (idH, mH, aH) => {
+        handleAsync(vm.getNumber(idH), vm.getString(mH), vm.getString(aH));
+    });
+    vm.setProp(vm.global, "__hostSendAsync", sendAsyncFn);
+    sendAsyncFn.dispose();
+
+    const sendSyncFn = vm.newFunction("__hostSendSync", (mH, aH) => {
+        const m = vm.getString(mH);
+        const a = JSON.parse(vm.getString(aH) || "[]");
+        if (m === "log" || m === "error") onLog(m, scriptId, a.join(" "));
+        return vm.undefined;
+    });
+    vm.setProp(vm.global, "__hostSendSync", sendSyncFn);
+    sendSyncFn.dispose();
+
+    const setTimerFn = vm.newFunction("__hostSetTimer", (tidH, msH) => {
+        const tid = vm.getNumber(tidH);
+        const rawMs = Math.max(0, vm.getNumber(msH));
+        const ms = rawMs >= 1000 ? Math.min(rawMs, 4000) : rawMs;
+        const t = setTimeout(() => {
+            timers.delete(t);
+            if (!closed) callGuest("__guestFireTimer", [tid]);
+        }, ms);
+        timers.add(t);
+    });
+    vm.setProp(vm.global, "__hostSetTimer", setTimerFn);
+    setTimerFn.dispose();
+
+    const clearTimerFn = vm.newFunction("__hostClearTimer", () => {});
+    vm.setProp(vm.global, "__hostClearTimer", clearTimerFn);
+    clearTimerFn.dispose();
+
+    const bRes = vm.evalCode(`(${bootstrap})(${JSON.stringify(scriptId)})`, "nai-guest-api.js");
+    if (bRes.error) { const d = vm.dump(bRes.error); bRes.error.dispose(); throw new Error(d?.stack || JSON.stringify(d)); }
+    bRes.value.dispose();
+
+    const t0 = performance.now();
+    const eRes = vm.evalCode(code, `${scriptId}.naiscript`);
+    if (eRes.error) { const d = vm.dump(eRes.error); eRes.error.dispose(); throw new Error(`${scriptId} eval failed: ${d?.stack || d?.message || d}`); }
+    eRes.value.dispose();
+    drainJobs();
+    const bootMs = Math.round((performance.now() - t0) * 10) / 10;
+
+    return {
+        scriptId,
+        bootMs,
+        store,
+        invokeHook: (hookName, ...args) => {
+            for (const cbId of hooks.get(hookName) || []) {
+                callGuest("__guestInvokeCb", [cbId, JSON.stringify(args)]);
+            }
+        },
+        invokeCb: (cbId, args = []) => callGuest("__guestInvokeCb", [cbId, JSON.stringify(args)]),
+        deliverMessage: (fromId, data) => {
+            for (const cbId of msgHandlers) {
+                callGuest("__guestInvokeCb", [cbId, JSON.stringify([fromId, data])]);
+            }
+        },
+        close: () => {
+            closed = true;
+            for (const t of timers) clearTimeout(t);
+            timers.clear();
+        }
+    };
+}
+
+async function waitFor(fn, label, timeoutMs = 8000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        if (fn()) return;
+        await new Promise((r) => setTimeout(r, 30));
+    }
+    throw new Error(`Timed out waiting for: ${label}`);
+}
+
+async function main() {
+    const { GUEST_API_BOOTSTRAP } = await loadTsModuleAsCode("src/guest-api.ts");
+    const { validateUiTree } = await loadTsModuleAsCode("src/ui-validator.ts");
+    const QuickJS = await getQuickJS();
+    const lorebook = JSON.parse(fs.readFileSync(path.join(ROOT, "Sampleton.lorebook"), "utf8"));
+
+    const appSpecs = [
+        { id: "hackme", file: "apps/hackme/NAIPhone-ExtApp-HackMe.naiscript", checkLabel: "Slip-Up Detector", stateKey: "hackme_state_v1", path: ["settings", "slipUpDetector"] },
+        { id: "tonic", file: "apps/tonic/NAIPhone-ExtApp-Tonic.naiscript", checkLabel: "Fantasy Tonics", stateKey: "tonic_state_v1", path: ["settings", "fantasyEnabled"] },
+        { id: "drift", file: "apps/drift/NAIPhone-ExtApp-Drift.naiscript", checkLabel: "Visual tags", stateKey: "drift_state_v1", path: ["settings", "visualTags"] }
+    ];
+    const recallrPath = path.join(ROOT, "apps/recallr/NAIPhone-ExtApp-Recallr.naiscript");
+    const hasRecallr = fs.existsSync(recallrPath);
+    if (hasRecallr) {
+        appSpecs.push({ id: "recallr", file: "apps/recallr/NAIPhone-ExtApp-Recallr.naiscript", checkLabel: "Consolidation", stateKey: "recallr_state_v1", path: ["settings", "consolidationEnabled"] });
+    }
+
+    const logs = [];
+    const windows = [];
+    const registered = new Map();
+    const registeredApps = new Set();
+    const renderedApps = new Set();
+    const homePartIds = new Map();
+    const providers = new Set();
+    const hosts = new Map();
+
+    const routeMessage = (fromId, targetId, data) => {
+        const regAppId = data?.manifest?.appId || data?.appId;
+        if (data?.type === "app:register" && regAppId) {
+            registeredApps.add(regAppId);
+            if (data?.manifest?.homePartId) homePartIds.set(regAppId, data.manifest.homePartId);
+        }
+        if (data?.type === "app:render" && data?.appId) {
+            renderedApps.add(data.appId);
+        }
+        if (data?.type === "naiphone:provider:register" && data?.providerId) {
+            providers.add(`${data.capability || "?"}:${data.providerId}`);
+        }
+        for (const [id, h] of hosts.entries()) {
+            if (targetId && id !== targetId) continue;
+            if (!targetId && id === fromId) continue;
+            setTimeout(() => h.deliverMessage(fromId, data), 0);
+        }
+    };
+
+    // 1. Boot Core NAIPhone
+    const slimPath = path.join(ROOT, "dist/NAIPhone.naiscript");
+    const tCore = transpileNaiscript(fs.readFileSync(slimPath, "utf8"), "NAIPhone.naiscript");
+    const coreHost = await createVmHost(QuickJS, {
+        scriptId: tCore.header.id,
+        code: tCore.code,
+        config: tCore.header.config,
+        configOverrides: { enable_adult_content: true },
+        memoryLimitMB: tCore.header.memoryLimit || 16,
+        bootstrap: GUEST_API_BOOTSTRAP,
+        lorebook,
+        validateUiTree,
+        onRouteMessage: routeMessage,
+        onWindowOpen: (sid, opts, res) => windows.push({ sid, opts, res }),
+        onLog: (lvl, sid, text) => {
+            logs.push({ lvl, sid, text });
+            if (lvl === "error") console.error(`  [ERR ${sid}] ${text}`);
+        },
+        onRegister: (sid, exts) => registered.set(sid, exts)
+    });
+    hosts.set(coreHost.scriptId, coreHost);
+    await waitFor(() => logs.some((l) => l.text.includes("booted successfully")) && registered.has("chat-simulator-v3"), "NAIPhone boot");
+    console.log(`[1] NAIPhone booted in ${coreHost.bootMs} ms`);
+
+    // 2. Boot standalone external apps
+    const appHosts = new Map();
+    for (const spec of appSpecs) {
+        const raw = fs.readFileSync(path.join(ROOT, spec.file), "utf8");
+        const tp = transpileNaiscript(raw, path.basename(spec.file));
+        assert(tp.warnings.length === 0, `${spec.id} transpile warnings: ${tp.warnings.join("; ")}`);
+        const ah = await createVmHost(QuickJS, {
+            scriptId: tp.header.id,
+            code: tp.code,
+            config: tp.header.config,
+            memoryLimitMB: tp.header.memoryLimit || 12,
+            bootstrap: GUEST_API_BOOTSTRAP,
+            lorebook,
+            validateUiTree,
+            onRouteMessage: routeMessage,
+            onWindowOpen: (sid, opts, res) => windows.push({ sid, opts, res }),
+            onLog: (lvl, sid, text) => {
+                logs.push({ lvl, sid, text });
+                if (lvl === "error") console.error(`  [ERR ${sid}] ${text}`);
+            },
+            onRegister: (sid, exts) => registered.set(sid, exts)
+        });
+        hosts.set(ah.scriptId, ah);
+        appHosts.set(spec.id, ah);
+    }
+
+    // Fire onScriptsLoaded once all scripts are mounted
+    coreHost.invokeHook("onScriptsLoaded");
+    for (const ah of appHosts.values()) ah.invokeHook("onScriptsLoaded");
+
+    const expectedIds = appSpecs.map((s) => s.id);
+    await waitFor(
+        () => expectedIds.every((id) => registeredApps.has(id)),
+        `All apps registered (got: ${[...registeredApps].sort().join(", ")})`,
+        10000
+    );
+    console.log(`[2] All ${expectedIds.length} apps registered via 2-arg messaging: ${[...registeredApps].sort().join(", ")}`);
+
+    // 3. Open NAIPhone Home and verify every app icon is rendered
+    const openBtn = registered.get("chat-simulator-v3").find((e) => e.id === "chat-sim-open-btn");
+    coreHost.invokeCb(openBtn.callback.__naiCb);
+    await waitFor(() => windows.length >= 1, "Home screen open");
+    const homeWin = windows[windows.length - 1];
+    const iconPartOf = (id) => homePartIds.get(id) || `chat-sim-home-app-icon-ext-${id}`;
+    const missingIcons = expectedIds.filter((id) => !findPartById(homeWin.opts, iconPartOf(id)));
+    assert(missingIcons.length === 0, `Missing home icons for: ${missingIcons.join(", ")}`);
+    console.log(`[3] Home screen contains icons for all ${expectedIds.length} apps (${homeWin.res.stats.nodes} nodes)`);
+
+    // 4. Click each app icon and verify app:render succeeds with strict UI validation
+    for (const spec of appSpecs) {
+        renderedApps.delete(spec.id);
+        const before = windows.length;
+        let icon = findPartById(windows[windows.length - 1].opts, iconPartOf(spec.id));
+        if (!icon || !icon.callback?.__naiCb) {
+            coreHost.invokeCb(openBtn.callback.__naiCb);
+            await waitFor(() => windows.length > before, `Re-open home for ${spec.id}`);
+            icon = findPartById(windows[windows.length - 1].opts, iconPartOf(spec.id));
+        }
+        assert(icon && icon.callback?.__naiCb, `Missing clickable icon for ${spec.id}`);
+        coreHost.invokeCb(icon.callback.__naiCb);
+        await waitFor(() => renderedApps.has(spec.id), `${spec.id} did not send app:render`, 5000);
+        console.log(`[4] Opened & rendered ${spec.id} OK`);
+
+        // 5. Open Settings and toggle a checkbox to verify `payload` wiring
+        const ah = appHosts.get(spec.id);
+        const prevWinCount = windows.length;
+        ah.deliverMessage(coreHost.scriptId, {
+            protocol: "naiphone-ext/1.0",
+            type: "app:open-settings",
+            appId: spec.id
+        });
+        await waitFor(() => windows.length > prevWinCount || !!findCheckboxByLabel(windows[windows.length - 1].opts, spec.checkLabel), `${spec.id} settings screen`, 4000);
+        const cb = findCheckboxByLabel(windows[windows.length - 1].opts, spec.checkLabel);
+        if (!cb && spec.id === "drift") {
+            const winJson = JSON.stringify(windows[windows.length - 1].opts);
+            assert(winJson.includes("18 or more"), "Expected Drift adult-gate lock screen when protagonist persona has no age");
+            console.log(`[5] drift adult-gate lock screen verified OK (fresh story persona has no age)`);
+            continue;
+        }
+        assert(cb && cb.onChange?.__naiCb, `Missing checkbox '${spec.checkLabel}' in ${spec.id} settings`);
+        const beforeVal = (() => {
+            try {
+                const st = JSON.parse(ah.store.storyStorage.get(spec.stateKey) || "{}");
+                return spec.path.reduce((o, k) => (o ? o[k] : undefined), st);
+            } catch { return undefined; }
+        })();
+        coreHost.invokeCb(cb.onChange.__naiCb, [!beforeVal]);
+        await waitFor(() => {
+            try {
+                const st = JSON.parse(ah.store.storyStorage.get(spec.stateKey) || "{}");
+                const afterVal = spec.path.reduce((o, k) => (o ? o[k] : undefined), st);
+                return afterVal === !beforeVal;
+            } catch { return false; }
+        }, `${spec.id} checkbox toggle persisted via payload`, 4000);
+        console.log(`[5] ${spec.id} settings toggle '${spec.checkLabel}' flipped ${beforeVal} -> ${!beforeVal} OK`);
+    }
+
+    // 6. Verify Recallr Hook F provider registration and HackMe -> Recallr bus delivery when present
+    if (hasRecallr) {
+        await waitFor(() => providers.has("memory_provider:recallr"), "Recallr memory_provider registered", 4000);
+        console.log(`[6] Recallr memory_provider registered with Core OK`);
+        const recHost = appHosts.get("recallr");
+        routeMessage("naiphone-ext-hackme", coreHost.scriptId, {
+            protocol: "naiphone-ext/1.0",
+            type: "naiphone:bus:packet",
+            mode: "event",
+            topic: "naiphone:memory:add",
+            payload: {
+                characterId: "char_test_e2e",
+                personaId: "__PROTAGONIST__",
+                pairKey: "char_test_e2e|__PROTAGONIST__",
+                kind: "conflict",
+                text: "Caught Player snooping through private phone notes.",
+                weight: 4,
+                source: "app",
+                sourceRef: { appId: "hackme" },
+                eventId: "hm_e2e_1"
+            }
+        });
+        await waitFor(() => {
+            const raw = recHost.store.storyStorage.get("recallr_state_v1") || "";
+            return raw.includes("snooping through private phone notes");
+        }, "HackMe -> Recallr naiphone:memory:add delivery", 5000);
+        console.log(`[7] HackMe -> Recallr naiphone:memory:add delivered end-to-end OK`);
+    }
+
+    for (const h of hosts.values()) h.close();
+
+    const errs = logs.filter((l) => l.lvl === "error");
+    if (errs.length) {
+        console.error(`\nFAIL: ${errs.length} script error(s) logged:`);
+        errs.slice(0, 15).forEach((e) => console.error(`  [${e.sid}] ${e.text}`));
+        process.exit(1);
+    }
+
+    console.log(`\nNEW APPS SANDBOX TEST PASSED (${expectedIds.length} apps, 0 errors)`);
+    process.exit(0);
+}
+
+main().catch((e) => {
+    console.error("NEW APPS SANDBOX TEST FAILED:", e);
+    process.exit(1);
+});

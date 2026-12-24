@@ -552,15 +552,35 @@ async function savePassageHashes(hashes: string[]): Promise<void> {
 // Messaging, RPC, and Bus Helpers
 // ============================================================================
 
+function unwrapEnvelope(arg0: any, arg1?: any): { fromScriptId: string; data: any } | null {
+  if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
+    return { fromScriptId: arg0, data: arg1 };
+  }
+  if (arg0 && typeof arg0 === "object") {
+    const payload = (arg0.data && typeof arg0.data === "object")
+      ? arg0.data
+      : ((arg0.payload && typeof arg0.payload === "object") ? arg0.payload : arg0);
+    return {
+      fromScriptId: String(arg0.fromScriptId || arg0.senderScriptId || arg0.senderId || payload.senderScriptId || ""),
+      data: payload
+    };
+  }
+  return null;
+}
+
 async function sendToHost(payload: any): Promise<void> {
   if (!api || !api.v1 || !api.v1.messaging) return;
+  const target = payload && payload.type === "host:discover" ? "" : _hostScriptId;
   const envelope = Object.assign({
     protocol: NAIPHONE_EXT_PROTOCOL,
-    senderScriptId: getOwnScriptId()
+    apiVersion: "1.19",
+    extHooksVersion: "1.9",
+    senderScriptId: getOwnScriptId(),
+    ...(target ? { targetScriptId: target } : {})
   }, payload);
   try {
-    if (_hostScriptId) {
-      await api.v1.messaging.send(_hostScriptId, Object.assign({ targetScriptId: _hostScriptId }, envelope));
+    if (target) {
+      await api.v1.messaging.send(target, envelope);
     } else if (typeof api.v1.messaging.broadcast === "function") {
       await api.v1.messaging.broadcast(envelope);
     }
@@ -575,7 +595,7 @@ function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: numbe
       reject(new Error(`RPC timeout: ${method}`));
     }, timeoutMs);
     _pendingRpcs.set(reqId, { resolve, reject, timer });
-    void sendToHost({ type: "rpc:request", requestId: reqId, method, params });
+    void sendToHost({ type: "rpc:request", requestId: reqId, method, params: Object.assign({ appId: APP_ID }, params || {}) });
   });
 }
 
@@ -624,6 +644,15 @@ function getBusRoutes() {
     ],
     provides: [{ topic: "naiphone:drift:*", priority: 60, providerId: APP_ID }]
   };
+}
+
+async function registerApp(): Promise<void> {
+  await sendToHost({ type: "app:register", manifest: getManifestPayload(), bus: getBusRoutes() });
+}
+
+async function discoverHost(): Promise<void> {
+  await sendToHost({ type: "host:discover" });
+  await registerApp();
 }
 
 // ============================================================================
@@ -694,6 +723,10 @@ function isCommandBlockedByLimits(state: DriftState, cid: string, cmdId: Command
 }
 
 async function refreshContactsAndAdult(): Promise<void> {
+  try {
+    const info = await callHostRpc<any>("getHostInfo", {}, 5000);
+    if (info && typeof info.adultContentEnabled === "boolean") _adultContent = info.adultContentEnabled;
+  } catch {}
   try {
     const res = await callHostRpc<any>("getContacts", { includeHidden: false, includeAvatars: false }, 8000);
     if (res && Array.isArray(res.contacts)) _contacts = res.contacts;
@@ -1600,7 +1633,7 @@ function buildSubjectScreen(state: DriftState, cid: string): ExtUiNode {
       ui.box([
         ui.text(`Trance: ${band.replace("_", " ")} (${Math.round(sub.tranceDepth)}/100) • Conditioning: ${Math.round(sub.conditioning)}%`, { fontSize: "11px", fontWeight: "700", color: "#e9d5ff", margin: "0" }),
         ...(hexNote ? [ui.text(`Hex active (read-only): ${hexNote}`, { fontSize: "9px", color: "#fde68a", margin: "3px 0 0" })] : []),
-        ui.check("sub_consent", "Consented (halves roll resistance)", sub.consented, "subject:consent", { changePayload: { contactId: cid }, style: { marginTop: "4px" } })
+        ui.check("sub_consent", "Consented (halves roll resistance)", sub.consented, "subject:consent", { payload: { contactId: cid }, style: { marginTop: "4px" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
@@ -1703,20 +1736,20 @@ function buildSettingsScreen(state: DriftState): ExtUiNode {
 
       ui.box([
         ui.text("Options", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
-        ui.check("opt_eye", "Eyewitness check (Game Rolls)", s.eyewitnessCheck, "settings:toggle", { changePayload: { key: "eyewitnessCheck" } }),
-        ui.check("opt_ts", "Allow casts during ZWRD time stop", s.allowDuringTimeStop, "settings:toggle", { changePayload: { key: "allowDuringTimeStop" } }),
-        ui.check("opt_vt", "Visual tags (dazed / glazed eyes)", s.visualTags, "settings:toggle", { changePayload: { key: "visualTags" } }),
-        ui.check("opt_cb", "Messenger status-bar button", s.showChatButton, "settings:toggle", { changePayload: { key: "showChatButton" } }),
+        ui.check("opt_eye", "Eyewitness check (Game Rolls)", s.eyewitnessCheck, "settings:toggle", { payload: { key: "eyewitnessCheck" } }),
+        ui.check("opt_ts", "Allow casts during ZWRD time stop", s.allowDuringTimeStop, "settings:toggle", { payload: { key: "allowDuringTimeStop" } }),
+        ui.check("opt_vt", "Visual tags (dazed / glazed eyes)", s.visualTags, "settings:toggle", { payload: { key: "visualTags" } }),
+        ui.check("opt_cb", "Messenger status-bar button", s.showChatButton, "settings:toggle", { payload: { key: "showChatButton" } }),
         ui.btn(`Clock: ${state.clockMode === "phone" ? "Phone Clock" : "Real Time"}`, "settings:clock", { style: { width: "100%", marginTop: "6px", background: "#475569", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
         ui.text("Integrations", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
-        ui.check("ig_pulse", "Pulse (triggers, fog, brakes)", ig.pulse, "settings:ig", { changePayload: { key: "pulse" } }),
-        ui.check("ig_vibes", "Vibes (pattern anchors)", ig.vibes, "settings:ig", { changePayload: { key: "vibes" } }),
-        ui.check("ig_mapr", "Mapr (eyewitness & public cues)", ig.mapr, "settings:ig", { changePayload: { key: "mapr" } }),
-        ui.check("ig_zwrd", "ZWRD (time-stop guard)", ig.zwrd, "settings:ig", { changePayload: { key: "zwrd" } }),
-        ui.check("ig_tonic", "Tonic (intox & sleep modifiers)", ig.tonic, "settings:ig", { changePayload: { key: "tonic" } })
+        ui.check("ig_pulse", "Pulse (triggers, fog, brakes)", ig.pulse, "settings:ig", { payload: { key: "pulse" } }),
+        ui.check("ig_vibes", "Vibes (pattern anchors)", ig.vibes, "settings:ig", { payload: { key: "vibes" } }),
+        ui.check("ig_mapr", "Mapr (eyewitness & public cues)", ig.mapr, "settings:ig", { payload: { key: "mapr" } }),
+        ui.check("ig_zwrd", "ZWRD (time-stop guard)", ig.zwrd, "settings:ig", { payload: { key: "zwrd" } }),
+        ui.check("ig_tonic", "Tonic (intox & sleep modifiers)", ig.tonic, "settings:ig", { payload: { key: "tonic" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
@@ -2017,19 +2050,27 @@ async function handleAppEvent(data: any): Promise<void> {
 // Incoming Message Router & Initialization
 // ============================================================================
 
-async function onMessage(msg: any): Promise<void> {
-  if (!msg || typeof msg !== "object") return;
+async function onMessage(arg0: any, arg1?: any): Promise<void> {
+  const env = unwrapEnvelope(arg0, arg1);
+  if (!env || !env.data || typeof env.data !== "object") return;
+  const msg = env.data;
   const type = String(msg.type || "");
+  const selfId = getOwnScriptId();
+  if (env.fromScriptId && env.fromScriptId === selfId) return;
+  if (typeof msg.targetScriptId === "string" && msg.targetScriptId && msg.targetScriptId !== selfId) return;
+  if (msg.protocol !== NAIPHONE_EXT_PROTOCOL && type.indexOf("naiphone:") !== 0) return;
 
   if (type === "host:ready" || type === "naiphone:core:ready") {
-    _hostScriptId = String(msg.coreScriptId || msg.senderScriptId || _hostScriptId);
+    _hostScriptId = String(msg.hostScriptId || msg.coreScriptId || msg.senderScriptId || env.fromScriptId || _hostScriptId);
     _hostConnected = true;
     if (typeof msg.adultContentEnabled === "boolean") _adultContent = msg.adultContentEnabled;
-    await sendToHost({ type: "app:register", manifest: getManifestPayload(), bus: getBusRoutes() });
+    await registerApp();
     return;
   }
 
   if (type === "app:registered") {
+    if (msg.appId && msg.appId !== APP_ID) return;
+    _hostScriptId = String(msg.hostScriptId || msg.coreScriptId || env.fromScriptId || _hostScriptId);
     _hostConnected = true;
     await refreshContactsAndAdult();
     await refreshLoreTags();
@@ -2064,6 +2105,7 @@ async function onMessage(msg: any): Promise<void> {
   }
 
   if (type === "app:open") {
+    if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = true;
     if (msg.context && typeof msg.context.adultContentEnabled === "boolean") _adultContent = msg.context.adultContentEnabled;
     await refreshContactsAndAdult();
@@ -2071,10 +2113,10 @@ async function onMessage(msg: any): Promise<void> {
     return;
   }
 
-  if (type === "app:open-settings") { _isOpen = true; _screen = "settings"; await renderScreen(); return; }
-  if (type === "app:leave") { _isOpen = false; return; }
-  if (type === "app:event") { await handleAppEvent(msg); return; }
-  if (type === "app:command" && msg.command === "chat_status_bar") { await openQuickModal(msg.params || {}); return; }
+  if (type === "app:open-settings") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = true; _screen = "settings"; await renderScreen(); return; }
+  if (type === "app:leave") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = false; return; }
+  if (type === "app:event") { if (msg.appId && msg.appId !== APP_ID) return; await handleAppEvent(msg); return; }
+  if (type === "app:command" && msg.command === "chat_status_bar") { if (msg.appId && msg.appId !== APP_ID) return; await openQuickModal(msg.params || {}); return; }
   if (type === "host:adult-changed") { await handleAdultChanged(msg.adultContentEnabled === true); return; }
   if (type === "naiphone:clock:tick") { await handleClockTick(msg); return; }
   if (type === "naiphone:narrative:passage") { await handleNarrativePassage(msg); return; }
@@ -2208,11 +2250,12 @@ async function onMessage(msg: any): Promise<void> {
 (async function initDrift() {
   try {
     if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
-      api.v1.messaging.onMessage((msg: any) => { void onMessage(msg); });
+      api.v1.messaging.onMessage((a: any, b?: any) => { void onMessage(a, b); });
     }
   } catch {}
   try {
     if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+      api.v1.hooks.register("onScriptsLoaded", () => { void discoverHost(); });
       api.v1.hooks.register("onHistoryNavigated", () => {
         void (async () => {
           const state = await loadState();
@@ -2223,5 +2266,6 @@ async function onMessage(msg: any): Promise<void> {
     }
   } catch {}
   await loadState();
-  await sendToHost({ type: "host:discover" });
+  await discoverHost();
+  setScriptTimer(() => { if (!_hostConnected) void discoverHost(); }, 1500);
 })();
