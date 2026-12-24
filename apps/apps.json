@@ -93,7 +93,7 @@
       "id": "recallr",
       "name": "Recallr",
       "emoji": "🧠",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "file": "apps/recallr/NAIPhone-ExtApp-Recallr.naiscript",
       "lorebookDoc": "apps/recallr/Recallr-Lorebook-Data-Format.md",
       "about": "Lasting character memories (Hook F): key moments, promises, conflicts, facts, bond summaries, Hex marks, and old summary imports across Messenger and the story."

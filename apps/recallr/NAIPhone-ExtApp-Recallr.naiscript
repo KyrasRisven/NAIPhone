@@ -4,7 +4,7 @@ id: naiphone-ext-recallr
 name: NAIPhone ExtApp — Recallr
 createdAt: 1797630000000
 updatedAt: 1797630000000
-version: 1.0.0
+version: 1.0.1
 author: NAIPhone
 description: Lasting character memory external app for NAIPhone (Hook F memory_provider). Tracks key moments, promises, conflicts, facts, bond summaries, Hex marks, old chat summary imports, and prompt-cached memory blocks across Messenger and the story.
 memoryLimit: 12
@@ -17,7 +17,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "recallr";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.0.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "recallr_state_v1";
@@ -403,8 +403,14 @@ async function recordBranchItem(item: BranchItem): Promise<void> {
 }
 
 async function reconcileBranchUndo(state: RecallrState): Promise<boolean> {
+  let raw: any = null;
+  try {
+    raw = await api.v1.historyStorage.get(STORAGE_KEY_BRANCH);
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return false;
   const branch = await getBranchItems();
-  if (branch.length === 0) return false;
   const validMomentIds = new Set<string>();
   const validFactIds = new Set<string>();
   for (let i = 0; i < branch.length; i++) {
@@ -498,12 +504,39 @@ function getManifestPayload() {
   };
 }
 
+let _timeHold: { held: boolean; movableIds: string[] } = { held: false, movableIds: [] };
+
+function canActInTime(cid: string): boolean {
+  if (!_timeHold.held) return true;
+  if (!cid) return false;
+  return _timeHold.movableIds.indexOf(cid) !== -1;
+}
+
+async function sendDirect(scriptId: string, payload: any): Promise<void> {
+  if (!api || !api.v1 || !api.v1.messaging || !scriptId) return;
+  const envelope = Object.assign({
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    apiVersion: "1.19",
+    extHooksVersion: "1.9",
+    senderScriptId: getOwnScriptId(),
+    targetScriptId: scriptId
+  }, payload);
+  try {
+    if (typeof api.v1.messaging.send === "function") {
+      await api.v1.messaging.send(scriptId, envelope);
+    } else if (typeof api.v1.messaging.broadcast === "function") {
+      await api.v1.messaging.broadcast(envelope);
+    }
+  } catch {}
+}
+
 function getBusRoutes() {
   return {
     subscribe: [
       "naiphone:clock:tick",
       "naiphone:narrative:passage",
       "naiphone:thread:messagesRemoved",
+      "naiphone:time:holdChanged",
       "naiphone:contacts:changed",
       "naiphone:persona:changed",
       "naiphone:memory:*"
@@ -572,6 +605,14 @@ async function refreshContactsAndAdult(): Promise<void> {
   try {
     const info = await callHostRpc<any>("getHostInfo", {}, 5000);
     if (info && typeof info.adultContentEnabled === "boolean") _adultContent = info.adultContentEnabled;
+    if (info && info.timeHold && typeof info.timeHold === "object") {
+      _timeHold = {
+        held: info.timeHold.held === true,
+        movableIds: Array.isArray(info.timeHold.movableIds)
+          ? info.timeHold.movableIds.map(String)
+          : (Array.isArray(info.timeHold.actors) ? info.timeHold.actors.map(String) : [])
+      };
+    }
   } catch {}
   try {
     const res = await callHostRpc<any>("getContacts", { includeHidden: false, includeAvatars: false }, 8000);
@@ -673,7 +714,9 @@ async function handleBaseChanged(data: any): Promise<void> {
   const nowTs = _clock.currTimestamp || 0;
   bond.baseType = value;
   bond.baseTypeSetTs = nowTs;
-  bond.stage = defaultStageForBase(value);
+  if (value) {
+    bond.stage = defaultStageForBase(value);
+  }
   bond.updatedTs = nowTs;
   if (value && value.toLowerCase() !== "auto") {
     state.moments.unshift({
@@ -1044,6 +1087,7 @@ async function flushPairQueue(state: RecallrState, pk: string): Promise<void> {
     await runConsolidation(state, pk);
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     if (_isOpen) await renderScreen();
   }
 }
@@ -1079,6 +1123,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
 
   for (let i = 0; i < targets.length; i++) {
     const cid = targets[i];
+    if (!canActInTime(cid)) continue;
     const pk = pairKeyFor(cid, _persona.personaId);
     if (!_passageQueue[pk]) _passageQueue[pk] = [];
     _passageQueue[pk].push({ text, msgIds, source });
@@ -1128,6 +1173,7 @@ async function handleMemoryAdd(msg: any): Promise<void> {
     ...(eventId ? { eventId } : {})
   });
   _dataRevision++;
+  await runConsolidation(state, pk);
   await saveState(state);
   if (weight >= 4 && state.settings.bigMomentBanner) {
     toast(`${getContactName(cid)} will remember that.`, "info");
@@ -1341,19 +1387,11 @@ function buildPeopleScreen(state: RecallrState): ExtUiNode {
       const bond = state.bonds[pk];
       const count = state.moments.filter(m => m.pairKey === pk && m.status !== "faded").length;
       const openCount = state.moments.filter(m => m.pairKey === pk && m.status === "active" && (m.kind === "promise" || m.kind === "conflict")).length;
-      rows.push(ui.btn("", "person:open", {
+      const stageText = bond?.stage || "No bond stage recorded yet";
+      const openText = openCount > 0 ? ` · ${openCount} open` : "";
+      rows.push(ui.btn(`${getContactName(cid)}  •  ${count} mem${openText}  •  ${stageText}`, "person:open", {
         payload: { contactId: cid },
-        style: { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)", borderRadius: "10px", padding: "8px 10px", textAlign: "left", width: "100%" },
-        content: [
-          ui.col([
-            ui.row([
-              ui.text(getContactName(cid), { fontSize: "13px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
-              pill(`${count} mem`, "#0f766e"),
-              ...(openCount > 0 ? [pill(`${openCount} open`, "#b45309")] : [])
-            ], { alignItems: "center", gap: "4px" }),
-            ui.text(bond?.stage || "No bond stage recorded yet", { fontSize: "10px", color: "#94a3b8", margin: "2px 0 0" })
-          ], { gap: "0px" })
-        ]
+        style: { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)", borderRadius: "10px", padding: "9px 12px", textAlign: "left", color: "#f8fafc", fontSize: "12px", fontWeight: "600", width: "100%" }
       }));
     }
   }
@@ -1382,8 +1420,8 @@ function buildDetailScreen(state: RecallrState, cid: string): ExtUiNode {
     ui.col([
       ui.box([
         ui.text("Bond Summary", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
-        ui.input("bond_stage", _bondStageDraft || bond.stage, "Stage (e.g. close friends)", { style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" } }),
-        ui.textarea("bond_summary", _bondSummaryDraft || bond.summary, "2-3 sentence summary of this bond...", { style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" } }),
+        ui.input("bond_stage", _bondStageDraft || bond.stage, "Stage (e.g. close friends)", { style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" } }),
+        ui.textarea("bond_summary", _bondSummaryDraft || bond.summary, "2-3 sentence summary of this bond...", { style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" } }),
         ui.btn("Save Bond", "bond:save", { payload: { contactId: cid }, style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
@@ -1393,7 +1431,7 @@ function buildDetailScreen(state: RecallrState, cid: string): ExtUiNode {
           ui.btn(`Kind: ${_addKindDraft}`, "moment:cycle-kind", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px", fontSize: "10px" } }),
           ui.btn(`Weight: ${_addWeightDraft}`, "moment:cycle-weight", { style: { background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } })
         ], { gap: "4px", marginBottom: "4px" }),
-        ui.textarea("add_moment", _addMomentText, "One past-tense sentence from their view...", { style: { width: "100%", height: "42px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" } }),
+        ui.textarea("add_moment", _addMomentText, "One past-tense sentence from their view...", { style: { width: "100%", height: "42px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" } }),
         ui.btn("+ Save Memory", "moment:add", { payload: { contactId: cid }, style: { width: "100%", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
@@ -1414,7 +1452,7 @@ function buildDetailScreen(state: RecallrState, cid: string): ExtUiNode {
       ui.box([
         ui.text(`Known Facts (${facts.length})`, { fontSize: "11px", fontWeight: "700", color: "#fde68a", margin: "0 0 4px" }),
         ui.row([
-          ui.input("add_fact", _addFactText, "e.g. Hates cilantro", { style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px" } }),
+          ui.input("add_fact", _addFactText, "e.g. Hates cilantro", { style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px" } }),
           ui.btn("+ Add", "fact:add", { payload: { contactId: cid }, style: { background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } })
         ], { gap: "4px", marginBottom: "4px" }),
         ...facts.map(f => ui.row([
@@ -1488,7 +1526,7 @@ function buildSettingsScreen(state: RecallrState): ExtUiNode {
       ui.box([
         ui.text("Lorebook Data (<<<RECALLR_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<RECALLR_DATA>>> here...", {
-          style: { width: "100%", height: "74px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+          style: { width: "100%", height: "74px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "16px" }
         }),
         ui.row([
           ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
@@ -1541,6 +1579,8 @@ async function handleAppEvent(data: any): Promise<void> {
     const b = ensureBond(state, pairKeyFor(_selectedCid, _persona.personaId));
     _bondStageDraft = b.stage;
     _bondSummaryDraft = b.summary;
+    _addMomentText = "";
+    _addFactText = "";
     _screen = "detail";
     await renderScreen();
     return;
@@ -1617,8 +1657,10 @@ async function handleAppEvent(data: any): Promise<void> {
     });
     _addMomentText = "";
     _dataRevision++;
+    await runConsolidation(state, pk);
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     toast("Memory added.", "success");
     await renderScreen();
     return;
@@ -1681,6 +1723,57 @@ async function handleAppEvent(data: any): Promise<void> {
 // Incoming Message Router & Initialization
 // ============================================================================
 
+async function pushChatButton(state: RecallrState): Promise<void> {
+  const pid = _persona.personaId;
+  const count = state.moments.filter(m => splitPairKey(m.pairKey).pid === pid && m.status !== "faded").length;
+  await sendToHost({
+    type: "app:set-chat-button",
+    appId: APP_ID,
+    enabled: true,
+    icon: "🧠",
+    label: count > 0 ? `Recallr (${count})` : "Recallr",
+    badge: count > 0 ? String(count) : "",
+    openMode: "modal",
+    adultOnly: false
+  });
+}
+
+async function openQuickModal(params: any): Promise<void> {
+  const state = await loadState();
+  const memberIds: string[] = Array.isArray(params?.memberIds) ? params.memberIds.map(String) : [];
+  const firstMember = memberIds.find(id => id && id !== _persona.personaId && id !== PROTAGONIST_ID) || "";
+  const cid = String(params?.contactId || firstMember || _selectedCid || "");
+  const content: ExtUiNode[] = [];
+  if (!cid) {
+    content.push(ui.text("Open a character chat to peek at Recallr memories.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
+  } else {
+    const pk = pairKeyFor(cid, _persona.personaId);
+    const bond = state.bonds[pk];
+    const recent = state.moments.filter(m => m.pairKey === pk && m.status !== "faded").slice(0, 5);
+    const facts = state.facts.filter(f => f.pairKey === pk).slice(0, 4);
+    content.push(ui.text(`${getContactName(cid)} — ${bond?.stage || "No bond stage"}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0 0 4px" }));
+    if (recent.length === 0) {
+      content.push(ui.text("No lasting memories recorded yet.", { fontSize: "11px", color: "#94a3b8", margin: "0 0 4px" }));
+    } else {
+      for (let i = 0; i < recent.length; i++) {
+        content.push(ui.text(`• [${recent[i].kind}] ${recent[i].text}`, { fontSize: "11px", color: "#e2e8f0", margin: "0 0 3px" }));
+      }
+    }
+    if (facts.length > 0) {
+      content.push(ui.text(`Facts: ${facts.map(f => f.text).join("; ")}`, { fontSize: "10px", color: "#93c5fd", margin: "4px 0 0" }));
+    }
+  }
+  await sendToHost({
+    type: "app:open-modal",
+    appId: APP_ID,
+    modalId: "recallr_quick",
+    title: "🧠 Recallr Quick Peek",
+    size: "small",
+    replaceExisting: true,
+    content
+  });
+}
+
 async function onMessage(arg0: any, arg1?: any): Promise<void> {
   const env = unwrapEnvelope(arg0, arg1);
   if (!env || !env.data || typeof env.data !== "object") return;
@@ -1720,6 +1813,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
       }
     } catch {}
     await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     if (_isOpen) await renderScreen();
     return;
   }
@@ -1750,6 +1844,14 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
   if (type === "app:open-settings") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = true; _screen = "settings"; await renderScreen(); return; }
   if (type === "app:leave") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = false; return; }
   if (type === "app:event") { if (msg.appId && msg.appId !== APP_ID) return; await handleAppEvent(msg); return; }
+  if (type === "app:command" && msg.command === "chat_status_bar") { if (msg.appId && msg.appId !== APP_ID) return; await openQuickModal(msg.params || {}); return; }
+  if (type === "naiphone:time:holdChanged") {
+    _timeHold = {
+      held: msg.held === true,
+      movableIds: Array.isArray(msg.hold?.movableIds) ? msg.hold.movableIds.map(String) : []
+    };
+    return;
+  }
 
   if (type === "host:adult-changed") {
     _adultContent = msg.adultContentEnabled === true;
@@ -1770,17 +1872,49 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     }
     const state = await loadState();
     let hexChanged = false;
+    let consChanged = false;
     for (const c of getNonGroupContacts()) {
-      if (await markEndedHexes(state, String(c.lorebookId))) hexChanged = true;
+      const cid = String(c.lorebookId);
+      if (await markEndedHexes(state, cid)) hexChanged = true;
+      if (await runConsolidation(state, pairKeyFor(cid, _persona.personaId)) > 0) consChanged = true;
     }
-    if (hexChanged) { _dataRevision++; await saveState(state); }
-    await pushAllContextsAndSnapshots(state, false);
+    if (hexChanged || consChanged) { _dataRevision++; await saveState(state); }
+    await pushAllContextsAndSnapshots(state, consChanged);
     return;
   }
 
   if (type === "naiphone:narrative:passage") { await handleNarrativePassage(msg); return; }
   if (type === "naiphone:memory:add") { await handleMemoryAdd(msg); return; }
   if (type === "naiphone:memory:baseChanged") { await handleBaseChanged(msg); return; }
+  if (type === "naiphone:memory:query") {
+    const reqId = String(msg.requestId || "");
+    const fromId = String(msg.senderScriptId || env.fromScriptId || "");
+    const cid = String(msg.characterId || "");
+    const pid = String(msg.personaId || _persona.personaId || PROTAGONIST_ID);
+    const state = await loadState();
+    const pk = cid ? (msg.pairKey ? String(msg.pairKey) : pairKeyFor(cid, pid)) : "";
+    const bond = pk ? (state.bonds[pk] || null) : null;
+    const adultOk = cid ? isAdultAllowedForPair(cid, pid) : false;
+    const moments = pk
+      ? state.moments.filter(m => m.pairKey === pk && m.status !== "faded" && (m.kind !== "intimacy" || adultOk)).slice(0, 12)
+      : [];
+    const facts = pk ? state.facts.filter(f => f.pairKey === pk).slice(0, 12) : [];
+    const reply = {
+      type: "naiphone:memory:result",
+      requestId: reqId,
+      providerId: APP_ID,
+      ok: Boolean(pk),
+      data: pk ? {
+        pairKey: pk,
+        bond: bond ? { baseType: bond.baseType, stage: bond.stage, summary: bond.summary } : null,
+        moments: moments.map(m => ({ id: m.id, kind: m.kind, text: m.text, weight: m.weight, status: m.status, atTs: m.atTs })),
+        facts: facts.map(f => ({ id: f.id, text: f.text }))
+      } : null
+    };
+    if (fromId) await sendDirect(fromId, reply);
+    else await sendToHost({ type: "naiphone:bus:packet", mode: "event", topic: "naiphone:memory:result", payload: reply });
+    return;
+  }
 
   if (type === "naiphone:persona:changed") {
     const newPid = String(msg.personaId || "");
@@ -1791,6 +1925,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     const state = await loadState();
     await syncBaseRelationships(state);
     await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     if (_isOpen) await renderScreen();
     return;
   }
@@ -1799,6 +1934,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     await refreshContactsAndAdult();
     const state = await loadState();
     await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     if (_isOpen) await renderScreen();
     return;
   }

@@ -56,6 +56,9 @@ function createHarness(opts = {}) {
     rpcCalls: [],
     manifest: null,
     lastRender: null,
+    lastModal: null,
+    chatButton: null,
+    directSends: [],
     toasts: []
   };
 
@@ -82,7 +85,10 @@ function createHarness(opts = {}) {
       messaging: {
         onMessage: fn => { appListener = fn; },
         broadcast: async msg => { await dispatchToHost(msg); },
-        send: async (_to, msg) => { await dispatchToHost(msg); }
+        send: async (target, msg) => {
+          if (msg && msg.type === "naiphone:memory:result") host.directSends.push({ target, msg });
+          await dispatchToHost(msg);
+        }
       }
     }
   };
@@ -111,12 +117,21 @@ function createHarness(opts = {}) {
       host.contextSlots[msg.slot] = msg;
       return;
     }
+    if (msg.type === "app:set-chat-button") {
+      host.chatButton = msg;
+      return;
+    }
+    if (msg.type === "app:open-modal") {
+      for (const c of (msg.content || [])) checkUi(c);
+      host.lastModal = msg;
+      return;
+    }
     if (msg.type === "rpc:request") {
       host.rpcCalls.push({ method: msg.method, params: msg.params });
       const respond = async (ok, result, error) => {
         await sendToApp({ type: "rpc:response", requestId: msg.requestId, ok, result, error });
       };
-      if (msg.method === "getHostInfo") return respond(true, { adultContentEnabled: host.adultContentEnabled });
+      if (msg.method === "getHostInfo") return respond(true, { adultContentEnabled: host.adultContentEnabled, timeHold: host.timeHold || { held: false, movableIds: [] } });
       if (msg.method === "getContacts") return respond(true, { contacts: host.contacts });
       if (msg.method === "getPersona") return respond(true, host.persona);
       if (msg.method === "isAdult") {
@@ -303,7 +318,70 @@ async function runTests() {
     console.log("PASS 8: Consolidation invariants preserved (w5 & pinned never fade)");
   }
 
-  console.log("ALL RECALLR HEADLESS TESTS PASSED (8/8)");
+  // 9. Audit fixes: visible person buttons, 16px inputs, draft clear, chat quick modal, memory:query direct reply, ZWRD timeHold guard, baseChanged empty guard, empty-ledger undo & consolidation on add
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    assert.ok(h.host.chatButton && h.host.chatButton.appId === "recallr" && h.host.chatButton.enabled === true, "Chat status bar button must register");
+
+    const personBtns = [];
+    (function walk(n) {
+      if (!n) return;
+      if (n.kind === "button" && n.actionId === "person:open") personBtns.push(n);
+      if (n.kind === "textInput" || n.kind === "multilineTextInput") {
+        assert.equal(n.style?.fontSize, "16px", `Input ${n.fieldKey} must use fontSize 16px for iOS Safari`);
+      }
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    })(h.host.lastRender.root);
+    assert.ok(personBtns.length > 0 && personBtns.every(b => typeof b.text === "string" && b.text.trim().length > 0), "All person:open buttons must have visible text");
+
+    // Check detail screen inputs are also 16px
+    await h.act("person:open", { contactId: "char_mira" });
+    (function walk(n) {
+      if (!n) return;
+      if (n.kind === "textInput" || n.kind === "multilineTextInput") {
+        assert.equal(n.style?.fontSize, "16px", `Detail input ${n.fieldKey} must use fontSize 16px`);
+      }
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    })(h.host.lastRender.root);
+
+    // Quick modal resolves contact from memberIds
+    await h.sendToApp({ type: "naiphone:memory:add", characterId: "char_mira", personaId: "__PROTAGONIST__", kind: "promise", weight: 4, text: "Promised to bring coffee on Monday." });
+    await h.sendToApp({ type: "app:command", appId: "recallr", command: "chat_status_bar", params: { memberIds: ["__PROTAGONIST__", "char_mira"] } });
+    assert.ok(h.host.lastModal && h.host.lastModal.modalId === "recallr_quick");
+    assert.ok(collectText({ content: h.host.lastModal.content }).some(t => t.includes("coffee on Monday")));
+
+    // Direct naiphone:memory:query reply routed to requester
+    await h.sendToApp({ type: "naiphone:memory:query", requestId: "mq_1", senderScriptId: "naiphone-ext-needr", characterId: "char_mira" });
+    assert.equal(h.host.directSends.length, 1);
+    assert.equal(h.host.directSends[0].target, "naiphone-ext-needr");
+    assert.equal(h.host.directSends[0].msg.requestId, "mq_1");
+    assert.ok(h.host.directSends[0].msg.data.moments.some(m => m.text.includes("coffee on Monday")));
+
+    // handleBaseChanged with empty value must NOT clobber existing bond.stage
+    const stageBefore = h.getState().bonds["char_mira|__PROTAGONIST__"].stage;
+    await h.sendToApp({ type: "naiphone:memory:baseChanged", from: "char_mira", to: "__PROTAGONIST__", value: "" });
+    assert.equal(h.getState().bonds["char_mira|__PROTAGONIST__"].stage, stageBefore, "Empty baseChanged must not clobber bond.stage");
+
+    // Empty historyStorage ledger ("[]") must still prune non-pinned auto/texting moments
+    const st = h.getState();
+    st.moments.push({ id: "rc_branch_only", pairKey: "char_mira|__PROTAGONIST__", kind: "other", text: "Branch only.", weight: 1, atTs: 1000, source: "texting", sourceRef: {}, status: "active", pinned: false, createdAt: 1000 });
+    const h2 = createHarness({ initialState: st });
+    h2.historyStorage.set("recallr_branch_v1", "[]");
+    await h2.boot();
+    await h2.hooks.get("onHistoryNavigated")();
+    await h2.flush(8);
+    assert.ok(!h2.getState().moments.some(m => m.id === "rc_branch_only"), "Empty branch ledger must prune texting moments");
+
+    // ZWRD holdChanged skips narrative passage extraction for frozen characters
+    await h.sendToApp({ type: "naiphone:time:holdChanged", held: true, hold: { movableIds: ["__PROTAGONIST__"] } });
+    await h.sendToApp({ type: "naiphone:narrative:passage", source: "story", characterIds: ["char_mira"], text: "Mira promised to never forget this moment." });
+    assert.ok(!h.getState().moments.some(m => m.text.includes("never forget this moment")));
+    console.log("PASS 9: Audit fixes (visible buttons, 16px inputs, chat modal, memory:query, ZWRD guard, baseChanged guard, empty-ledger undo)");
+  }
+
+  console.log("ALL RECALLR HEADLESS TESTS PASSED (9/9)");
 }
 
 runTests().catch(err => {

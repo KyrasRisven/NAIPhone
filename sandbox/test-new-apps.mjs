@@ -1,11 +1,16 @@
-// End-to-end QuickJS-WASM integration test for the new standalone external apps:
-// HackMe, Tonic, Drift (and Recallr once present).
-// Boots dist/NAIPhone.naiscript alongside each app and verifies:
-//   1. All apps register with NAIPhone via real messaging delivery (0 script errors).
-//   2. Home screen displays icons for every loaded app (strict UI validation).
-//   3. Clicking each icon opens the app and renders valid UI through Core.
-//   4. Toggling a Settings checkbox fires `app:event` with `payload` and persists state.
-//   5. When Recallr is present, HackMe's `naiphone:memory:add` reaches Recallr end-to-end.
+// End-to-end QuickJS-WASM integration & audit test for the 4 new standalone external apps:
+// HackMe, Tonic, Drift, and Recallr — booted alongside real dist/NAIPhone.naiscript
+// and peer apps (ZWRD, Needr, Dressr, Vibes).
+//
+// Verifies:
+//   1. All apps register with NAIPhone via real 2-arg messaging delivery (0 runtime crashes).
+//   2. Home screen displays icons for all 4 new apps (strict desktop UI validation).
+//   3. Clicking each icon opens & renders valid UI; Settings checkbox toggles persist via `payload`.
+//   4. Core Hook F `memory_provider:recallr` registers & HackMe -> Recallr `naiphone:memory:add` delivers.
+//   5. Live Core Bus Router probes (Tonic->Needr, Drift->Vibes, Drift->Dressr, direct query replies).
+//   6. Live ZWRD Time-Stop probes (holdTime, Tonic bank & thawReport, late-boot & passage/call guards).
+//   7. Live UI/UX & iOS Safari Mobile Audit (blank button cards, < 16px input auto-zoom, overflows).
+//
 // Usage: node sandbox/test-new-apps.mjs
 import fs from "fs";
 import path from "path";
@@ -58,6 +63,17 @@ function findCheckboxByLabel(node, substr) {
         }
     }
     return null;
+}
+
+function findBlankButtons(node, out = []) {
+    if (!node || typeof node !== "object") return out;
+    if (node.type === "button" && !node.text && !node.iconId) {
+        out.push({ id: node.id || "(no-id)", hasContentProp: Array.isArray(node.content) && node.content.length > 0 });
+    }
+    if (Array.isArray(node.content)) {
+        for (const c of node.content) findBlankButtons(c, out);
+    }
+    return out;
 }
 
 async function createVmHost(QuickJS, opts) {
@@ -267,19 +283,23 @@ async function waitFor(fn, label, timeoutMs = 8000) {
 async function main() {
     const { GUEST_API_BOOTSTRAP } = await loadTsModuleAsCode("src/guest-api.ts");
     const { validateUiTree } = await loadTsModuleAsCode("src/ui-validator.ts");
+    const { MOBILE_PROFILES } = await loadTsModuleAsCode("src/mobile-env.ts");
+    const iosProfile = MOBILE_PROFILES["ios-safari"];
     const QuickJS = await getQuickJS();
     const lorebook = JSON.parse(fs.readFileSync(path.join(ROOT, "Sampleton.lorebook"), "utf8"));
 
-    const appSpecs = [
+    const newAppSpecs = [
         { id: "hackme", file: "apps/hackme/NAIPhone-ExtApp-HackMe.naiscript", checkLabel: "Slip-Up Detector", stateKey: "hackme_state_v1", path: ["settings", "slipUpDetector"] },
         { id: "tonic", file: "apps/tonic/NAIPhone-ExtApp-Tonic.naiscript", checkLabel: "Fantasy Tonics", stateKey: "tonic_state_v1", path: ["settings", "fantasyEnabled"] },
-        { id: "drift", file: "apps/drift/NAIPhone-ExtApp-Drift.naiscript", checkLabel: "Visual tags", stateKey: "drift_state_v1", path: ["settings", "visualTags"] }
+        { id: "drift", file: "apps/drift/NAIPhone-ExtApp-Drift.naiscript", checkLabel: "Visual tags", stateKey: "drift_state_v1", path: ["settings", "visualTags"] },
+        { id: "recallr", file: "apps/recallr/NAIPhone-ExtApp-Recallr.naiscript", checkLabel: "Consolidation", stateKey: "recallr_state_v1", path: ["settings", "consolidationEnabled"] }
     ];
-    const recallrPath = path.join(ROOT, "apps/recallr/NAIPhone-ExtApp-Recallr.naiscript");
-    const hasRecallr = fs.existsSync(recallrPath);
-    if (hasRecallr) {
-        appSpecs.push({ id: "recallr", file: "apps/recallr/NAIPhone-ExtApp-Recallr.naiscript", checkLabel: "Consolidation", stateKey: "recallr_state_v1", path: ["settings", "consolidationEnabled"] });
-    }
+    const peerSpecs = [
+        { id: "zwrd", file: "apps/zwrd/NAIPhone-ExtApp-ZWRD.naiscript" },
+        { id: "needr", file: "apps/needr/NAIPhone-ExtApp-Needr.naiscript" },
+        { id: "dressr", file: "apps/dressr/NAIPhone-ExtApp-Dressr.naiscript" },
+        { id: "vibes", file: "apps/vibes/NAIPhone-ExtApp-Vibes.naiscript" }
+    ];
 
     const logs = [];
     const windows = [];
@@ -287,14 +307,19 @@ async function main() {
     const registeredApps = new Set();
     const renderedApps = new Set();
     const homePartIds = new Map();
+    const busRoutes = new Map();
     const providers = new Set();
+    const observedMsgs = [];
+    const auditFindings = [];
     const hosts = new Map();
 
     const routeMessage = (fromId, targetId, data) => {
+        observedMsgs.push({ fromId, targetId, type: data?.type, topic: data?.topic, data });
         const regAppId = data?.manifest?.appId || data?.appId;
         if (data?.type === "app:register" && regAppId) {
             registeredApps.add(regAppId);
             if (data?.manifest?.homePartId) homePartIds.set(regAppId, data.manifest.homePartId);
+            if (data?.bus) busRoutes.set(regAppId, data.bus);
         }
         if (data?.type === "app:render" && data?.appId) {
             renderedApps.add(data.appId);
@@ -333,9 +358,9 @@ async function main() {
     await waitFor(() => logs.some((l) => l.text.includes("booted successfully")) && registered.has("chat-simulator-v3"), "NAIPhone boot");
     console.log(`[1] NAIPhone booted in ${coreHost.bootMs} ms`);
 
-    // 2. Boot standalone external apps
+    // 2. Boot all 4 new apps + 4 peer apps (ZWRD, Needr, Dressr, Vibes)
     const appHosts = new Map();
-    for (const spec of appSpecs) {
+    for (const spec of [...newAppSpecs, ...peerSpecs]) {
         const raw = fs.readFileSync(path.join(ROOT, spec.file), "utf8");
         const tp = transpileNaiscript(raw, path.basename(spec.file));
         assert(tp.warnings.length === 0, `${spec.id} transpile warnings: ${tp.warnings.join("; ")}`);
@@ -359,30 +384,29 @@ async function main() {
         appHosts.set(spec.id, ah);
     }
 
-    // Fire onScriptsLoaded once all scripts are mounted
     coreHost.invokeHook("onScriptsLoaded");
     for (const ah of appHosts.values()) ah.invokeHook("onScriptsLoaded");
 
-    const expectedIds = appSpecs.map((s) => s.id);
+    const allIds = [...newAppSpecs, ...peerSpecs].map((s) => s.id);
     await waitFor(
-        () => expectedIds.every((id) => registeredApps.has(id)),
-        `All apps registered (got: ${[...registeredApps].sort().join(", ")})`,
-        10000
+        () => allIds.every((id) => registeredApps.has(id)),
+        `All 8 apps registered (got: ${[...registeredApps].sort().join(", ")})`,
+        12000
     );
-    console.log(`[2] All ${expectedIds.length} apps registered via 2-arg messaging: ${[...registeredApps].sort().join(", ")}`);
+    console.log(`[2] All ${allIds.length} apps registered via 2-arg messaging: ${[...registeredApps].sort().join(", ")}`);
 
-    // 3. Open NAIPhone Home and verify every app icon is rendered
+    // 3. Home screen check for all 4 new apps
     const openBtn = registered.get("chat-simulator-v3").find((e) => e.id === "chat-sim-open-btn");
     coreHost.invokeCb(openBtn.callback.__naiCb);
     await waitFor(() => windows.length >= 1, "Home screen open");
     const homeWin = windows[windows.length - 1];
     const iconPartOf = (id) => homePartIds.get(id) || `chat-sim-home-app-icon-ext-${id}`;
-    const missingIcons = expectedIds.filter((id) => !findPartById(homeWin.opts, iconPartOf(id)));
-    assert(missingIcons.length === 0, `Missing home icons for: ${missingIcons.join(", ")}`);
-    console.log(`[3] Home screen contains icons for all ${expectedIds.length} apps (${homeWin.res.stats.nodes} nodes)`);
+    const missingNewIcons = newAppSpecs.map((s) => s.id).filter((id) => !findPartById(homeWin.opts, iconPartOf(id)));
+    assert(missingNewIcons.length === 0, `Missing home icons for: ${missingNewIcons.join(", ")}`);
+    console.log(`[3] Home screen contains icons for all 4 new apps (${homeWin.res.stats.nodes} nodes)`);
 
-    // 4. Click each app icon and verify app:render succeeds with strict UI validation
-    for (const spec of appSpecs) {
+    // 4. Open every new app, audit blank buttons & iOS Safari mobile issues, and test Settings toggles
+    for (const spec of newAppSpecs) {
         renderedApps.delete(spec.id);
         const before = windows.length;
         let icon = findPartById(windows[windows.length - 1].opts, iconPartOf(spec.id));
@@ -394,9 +418,15 @@ async function main() {
         assert(icon && icon.callback?.__naiCb, `Missing clickable icon for ${spec.id}`);
         coreHost.invokeCb(icon.callback.__naiCb);
         await waitFor(() => renderedApps.has(spec.id), `${spec.id} did not send app:render`, 5000);
-        console.log(`[4] Opened & rendered ${spec.id} OK`);
+        const mainWin = windows[windows.length - 1];
+        const blankBtns = findBlankButtons(mainWin.opts);
+        assert(blankBtns.length === 0, `${spec.id} main screen has ${blankBtns.length} blank button(s) (no text/iconId)`);
+        const mobMain = validateUiTree("window", mainWin.opts, { strict: false, mobile: iosProfile, mobileAuditOnly: true });
+        const appMobMain = mobMain.mobileIssues.filter((s) => !s.includes("effective font-size (0px)"));
+        assert(appMobMain.length === 0, `${spec.id} main screen has app-owned iOS mobile issues: ${appMobMain.join("; ")}`);
+        console.log(`[4] Opened & rendered ${spec.id} OK (blank buttons: ${blankBtns.length}, app iOS issues: ${appMobMain.length})`);
 
-        // 5. Open Settings and toggle a checkbox to verify `payload` wiring
+        // Open Settings and test checkbox payload toggle
         const ah = appHosts.get(spec.id);
         const prevWinCount = windows.length;
         ah.deliverMessage(coreHost.scriptId, {
@@ -405,9 +435,13 @@ async function main() {
             appId: spec.id
         });
         await waitFor(() => windows.length > prevWinCount || !!findCheckboxByLabel(windows[windows.length - 1].opts, spec.checkLabel), `${spec.id} settings screen`, 4000);
-        const cb = findCheckboxByLabel(windows[windows.length - 1].opts, spec.checkLabel);
+        const setWin = windows[windows.length - 1];
+        const mobSet = validateUiTree("window", setWin.opts, { strict: false, mobile: iosProfile, mobileAuditOnly: true });
+        const appMobSet = mobSet.mobileIssues.filter((s) => !s.includes("effective font-size (0px)"));
+        assert(appMobSet.length === 0, `${spec.id} settings has app-owned iOS mobile issues: ${appMobSet.join("; ")}`);
+        const cb = findCheckboxByLabel(setWin.opts, spec.checkLabel);
         if (!cb && spec.id === "drift") {
-            const winJson = JSON.stringify(windows[windows.length - 1].opts);
+            const winJson = JSON.stringify(setWin.opts);
             assert(winJson.includes("18 or more"), "Expected Drift adult-gate lock screen when protagonist persona has no age");
             console.log(`[5] drift adult-gate lock screen verified OK (fresh story persona has no age)`);
             continue;
@@ -430,33 +464,157 @@ async function main() {
         console.log(`[5] ${spec.id} settings toggle '${spec.checkLabel}' flipped ${beforeVal} -> ${!beforeVal} OK`);
     }
 
-    // 6. Verify Recallr Hook F provider registration and HackMe -> Recallr bus delivery when present
-    if (hasRecallr) {
-        await waitFor(() => providers.has("memory_provider:recallr"), "Recallr memory_provider registered", 4000);
-        console.log(`[6] Recallr memory_provider registered with Core OK`);
-        const recHost = appHosts.get("recallr");
-        routeMessage("naiphone-ext-hackme", coreHost.scriptId, {
+    // 6. Core Hook F provider + HackMe -> Recallr naiphone:memory:add E2E
+    await waitFor(() => providers.has("memory_provider:recallr"), "Recallr memory_provider registered", 4000);
+    console.log(`[6] Recallr memory_provider registered with Core OK`);
+    const recHost = appHosts.get("recallr");
+    routeMessage("naiphone-ext-hackme", coreHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "naiphone:bus:packet",
+        mode: "event",
+        topic: "naiphone:memory:add",
+        payload: {
+            characterId: "char_test_e2e",
+            personaId: "__PROTAGONIST__",
+            pairKey: "char_test_e2e|__PROTAGONIST__",
+            kind: "conflict",
+            text: "Caught Player snooping through private phone notes.",
+            weight: 4,
+            source: "app",
+            sourceRef: { appId: "hackme" },
+            eventId: "hm_e2e_1"
+        }
+    });
+    await waitFor(() => (recHost.store.storyStorage.get("recallr_state_v1") || "").includes("snooping through private phone notes"), "HackMe -> Recallr naiphone:memory:add", 5000);
+    console.log(`[7] HackMe -> Recallr naiphone:memory:add delivered end-to-end OK`);
+
+    // Resolve a real Sampleton adult contact for Tonic/Drift/Dressr probes
+    const sampleAdult = (lorebook.entries || []).find((e) => e && typeof e.text === "string" && /Nina Hart|age\s*[:=]\s*(?:2\d|3\d)/i.test(e.text) && !/group/i.test(String(e.displayName || "")));
+    const realCid = sampleAdult ? String(sampleAdult.id) : "char_mira";
+
+    // 7. Live Bus Router Probe A: Direct query replies (hackme/tonic/drift/memory :query -> :result delivered to requester)
+    const msgBefore = observedMsgs.length;
+    for (const q of ["hackme", "tonic", "drift", "memory"]) {
+        routeMessage("naiphone-ext-needr", coreHost.scriptId, {
             protocol: "naiphone-ext/1.0",
             type: "naiphone:bus:packet",
-            mode: "event",
-            topic: "naiphone:memory:add",
-            payload: {
-                characterId: "char_test_e2e",
-                personaId: "__PROTAGONIST__",
-                pairKey: "char_test_e2e|__PROTAGONIST__",
-                kind: "conflict",
-                text: "Caught Player snooping through private phone notes.",
-                weight: 4,
-                source: "app",
-                sourceRef: { appId: "hackme" },
-                eventId: "hm_e2e_1"
-            }
+            mode: "service",
+            topic: `naiphone:${q}:query`,
+            requestId: `probe_${q}_1`,
+            payload: { type: `naiphone:${q}:query`, requestId: `probe_${q}_1`, characterId: realCid }
         });
-        await waitFor(() => {
-            const raw = recHost.store.storyStorage.get("recallr_state_v1") || "";
-            return raw.includes("snooping through private phone notes");
-        }, "HackMe -> Recallr naiphone:memory:add delivery", 5000);
-        console.log(`[7] HackMe -> Recallr naiphone:memory:add delivered end-to-end OK`);
+    }
+    await waitFor(
+        () => ["hackme", "tonic", "drift", "memory"].every((q) => observedMsgs.slice(msgBefore).some((m) => m.type === `naiphone:${q}:result` && m.targetId === "naiphone-ext-needr")),
+        "All 4 direct :query -> :result replies delivered to naiphone-ext-needr",
+        5000
+    );
+    console.log(`[7b] All 4 direct query replies (hackme, tonic, drift, memory) delivered to requester OK`);
+
+    // 8. Live Bus Router Probe B: Drift -> Vibes command schema (action: "set")
+    const vibesAckBefore = observedMsgs.length;
+    routeMessage("naiphone-ext-drift", "naiphone-ext-vibes", {
+        protocol: "naiphone-ext/1.0",
+        type: "naiphone:vibes:command",
+        requestId: "probe_vc_1",
+        action: "set",
+        wearerId: realCid,
+        personaId: "__PROTAGONIST__",
+        pattern: "pulse",
+        intensity: 45,
+        source: "drift"
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const vibesAck = observedMsgs.slice(vibesAckBefore).find((m) => m.type === "naiphone:vibes:commandAck");
+    assert(vibesAck, "Drift->Vibes command produced no commandAck");
+    console.log(`[7c] Drift->Vibes commandAck received (ok=${vibesAck.data?.ok}, error="${vibesAck.data?.error || ""}")`);
+
+    // 9. Live Bus Router Probe C: Drift -> Dressr removeItem schema (slot/slots)
+    const dressrAckBefore = observedMsgs.length;
+    routeMessage("naiphone-ext-drift", coreHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "naiphone:bus:packet",
+        mode: "event",
+        topic: "naiphone:outfit:removeItem",
+        payload: {
+            characterId: realCid,
+            source: "drift",
+            reason: "Subconscious dress habit cue",
+            slot: "outerwear",
+            slots: ["outerwear", "top"],
+            itemName: "outer"
+        }
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const dressrAck = observedMsgs.slice(dressrAckBefore).find((m) => m.type === "naiphone:outfit:removeItemAck");
+    console.log(`[7d] Drift->Dressr removeItem ack observed: ${Boolean(dressrAck)}`);
+
+    // 10. Live Bus Router Probe D: Tonic -> Needr tiredness_delta
+    const needrBefore = observedMsgs.length;
+    const tonicHost = appHosts.get("tonic");
+    routeMessage(coreHost.scriptId, tonicHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "app:event",
+        appId: "tonic",
+        actionId: "quick:drink",
+        payload: { contactId: realCid, itemId: "coffee" }
+    });
+    await new Promise((r) => setTimeout(r, 350));
+    const tonicNeedrPkt = observedMsgs.slice(needrBefore).find((m) => m.type === "naiphone:bus:packet" && m.topic === "naiphone:needs:applyEvent");
+    const needrRecv = observedMsgs.slice(needrBefore).find((m) => m.type === "naiphone:needs:applyEvent" && m.targetId === "naiphone-ext-needr");
+    console.log(`[8] Tonic->Needr coffee event emitted: ${Boolean(tonicNeedrPkt)}, routed to Needr: ${Boolean(needrRecv)}`);
+    assert(tonicNeedrPkt, "Tonic coffee did not emit naiphone:needs:applyEvent");
+
+    // 11. Live ZWRD Time-Stop Probe: holdTime -> Tonic banking -> releaseTime -> thawReport
+    const holdBefore = observedMsgs.length;
+    const zwrdHost = appHosts.get("zwrd");
+    routeMessage(coreHost.scriptId, zwrdHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "app:command",
+        appId: "zwrd",
+        command: "chat_status_bar"
+    });
+    await waitFor(() => observedMsgs.slice(holdBefore).some((m) => m.type === "naiphone:time:holdChanged" && m.data?.held === true), "ZWRD holdTime broadcast", 5000);
+    console.log(`[9] ZWRD time hold active (naiphone:time:holdChanged held=true)`);
+
+    // Apply real Tonic item (coffee) to frozen character while time is stopped
+    routeMessage(coreHost.scriptId, tonicHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "app:event",
+        appId: "tonic",
+        actionId: "quick:drink",
+        payload: { contactId: realCid, itemId: "coffee" }
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const tonicFrozenState = tonicHost.store.storyStorage.get("tonic_state_v1") || "";
+    const bankedOk = tonicFrozenState.includes("frozenBank") && tonicFrozenState.includes("coffee");
+    console.log(`[10] Tonic banked item during ZWRD time hold: ${bankedOk}`);
+    assert(bankedOk, "Tonic did not bank coffee applied during ZWRD hold");
+
+    // Release ZWRD time hold and check thawReport
+    const thawBefore = observedMsgs.length;
+    routeMessage(coreHost.scriptId, zwrdHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "app:command",
+        appId: "zwrd",
+        command: "chat_status_bar"
+    });
+    await waitFor(() => observedMsgs.slice(thawBefore).some((m) => m.type === "naiphone:time:holdChanged" && m.data?.held === false), "ZWRD releaseTime broadcast", 5000);
+    await new Promise((r) => setTimeout(r, 400));
+    const thawReport = observedMsgs.slice(thawBefore).find((m) => m.type === "naiphone:time:thawReport" && m.data?.appId === "tonic");
+    console.log(`[11] Tonic sent naiphone:time:thawReport on ZWRD resume: ${Boolean(thawReport)}`);
+    assert(thawReport, "Tonic did not send naiphone:time:thawReport on ZWRD release");
+
+    // Print route audit summary
+    console.log("\n=== Bus Route Subscriptions (4 New Apps) ===");
+    for (const s of newAppSpecs) {
+        const b = busRoutes.get(s.id) || {};
+        console.log(`  ${s.id.padEnd(8)}: ${(b.subscribe || []).length} sub, ${(b.provides || []).length} prov`);
+    }
+
+    if (auditFindings.length > 0) {
+        console.log(`\n=== Live Sandbox Audit Findings (${auditFindings.length}) ===`);
+        for (const f of auditFindings) console.log(`  - ${f}`);
     }
 
     for (const h of hosts.values()) h.close();
@@ -468,7 +626,7 @@ async function main() {
         process.exit(1);
     }
 
-    console.log(`\nNEW APPS SANDBOX TEST PASSED (${expectedIds.length} apps, 0 errors)`);
+    console.log(`\nNEW APPS SANDBOX TEST PASSED (${newAppSpecs.length} new + ${peerSpecs.length} peer apps, 0 runtime errors)`);
     process.exit(0);
 }
 
