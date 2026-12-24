@@ -3781,4 +3781,44 @@ await test("98. Timer expiry respects player privacy, safety gates, time skips, 
   }
 });
 
+await test("99. Time stop skips consent checks for frozen characters, keeps them for movable ones", async () => {
+  const h = createVibesHarness({ budgetReply: JSON.stringify({ accepted: false, reply: "No way." }) });
+  await h.boot();
+  await h.open();
+  await h.tick(1000, 0, true, "sync");
+
+  // 1) Frozen character via naiphone:time:holdChanged -> skips AI consent, equips immediately
+  await h.deliver("naiphone-core", { type: "naiphone:time:holdChanged", held: true, hold: { movableIds: [ME] } });
+  const frozenId = await h.addToy("Frozen Egg", "char_mira");
+  assert.equal(h.dev("Frozen Egg").equipped, true, "Frozen character should be equipped even if budgetReply refuses");
+  assert.equal(h.hostState.generateCalls.length, 0, "Consent AI call must be skipped while frozen");
+  assert.equal(h.hostState.appendedMessages.length, 0, "No consent reply should be posted while frozen");
+
+  // 2) Movable character during time stop -> consent check DOES run and can refuse
+  await h.deliver("naiphone-core", { type: "naiphone:time:holdChanged", held: true, hold: { movableIds: [ME, "char_mira"] } });
+  await h.addToy("Movable Egg", "char_mira");
+  assert.equal(h.dev("Movable Egg").equipped, false, "Movable character should still be asked and can refuse");
+  assert.equal(h.hostState.generateCalls.length, 1, "Consent AI call must run for movable character");
+
+  // 3) After time resumes -> consent check runs normally again
+  await h.deliver("naiphone-core", { type: "naiphone:time:holdChanged", held: false, hold: null });
+  await h.addToy("Thawed Egg", "char_mira");
+  assert.equal(h.dev("Thawed Egg").equipped, false, "Thawed character should be asked again");
+  assert.equal(h.hostState.generateCalls.length, 2, "Consent AI call must run after time resumes");
+  assert.ok(frozenId);
+
+  // 4) timeHold delivered via clock tick also skips consent
+  await h.deliver("naiphone-core", {
+    type: "naiphone:clock:tick",
+    currTimestamp: 1000,
+    deltaMinutes: 0,
+    reason: "sync",
+    clock: { enabled: true, held: true },
+    timeHold: { movableIds: [ME] }
+  });
+  await h.addToy("Tick Frozen Egg", "char_nora");
+  assert.equal(h.dev("Tick Frozen Egg").equipped, true);
+  assert.equal(h.hostState.generateCalls.length, 2);
+});
+
 console.log(`\nALL ${passed} VIBES TESTS PASSED`);

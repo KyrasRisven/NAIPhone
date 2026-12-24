@@ -492,6 +492,7 @@ class NAIPhoneExternalAppClient {
       bus: {
         subscribe: [
           "naiphone:clock:tick",
+          "naiphone:time:holdChanged",
           "naiphone:contacts:changed",
           "naiphone:location:invalidated",
           "naiphone:narrative:passage",
@@ -2773,6 +2774,10 @@ function getActiveLimitConflictsForWearer(p: TetherPersonaState, wearerId: strin
   return ids;
 }
 
+function isCharFrozenInTime(charId: string): boolean {
+  return _timeHeld && _movableIds.indexOf(charId) === -1;
+}
+
 function checkOfflineRuleForRestraint(
   wearerId: string,
   candidate: Partial<TetherRestraint> & { archetype?: TetherArchetype },
@@ -2780,7 +2785,7 @@ function checkOfflineRuleForRestraint(
   opts?: { isLock?: boolean; leadsToImmobilized?: boolean }
 ): { accepted: boolean; reply: string } {
   if (wearerId === activePersonaId || wearerId === PROTAGONIST_ID) return { accepted: true, reply: "" };
-  if (!state.settings.consentCheck) return { accepted: true, reply: "" };
+  if (!state.settings.consentCheck || isCharFrozenInTime(wearerId)) return { accepted: true, reply: "" };
   const prof = getEffectiveProfile(wearerId);
   const name = getCharacterName(wearerId);
   const att = prof.wearAttitude || "neutral";
@@ -2837,7 +2842,7 @@ function checkOfflineEscalationConsent(
   if (wearerId === activePersonaId || wearerId === PROTAGONIST_ID) {
     return { accepted: true, reply: "" };
   }
-  if (!state.settings.consentCheck) return { accepted: true, reply: "" };
+  if (!state.settings.consentCheck || isCharFrozenInTime(wearerId)) return { accepted: true, reply: "" };
   const prof = getEffectiveProfile(wearerId);
   const name = getCharacterName(wearerId);
   if (prof.wearAttitude === "reluctant" && (isSevere || (opts && opts.isLock))) {
@@ -2865,7 +2870,7 @@ async function checkContactConsent(
   if (wearerId === activePersonaId || wearerId === PROTAGONIST_ID) {
     return { accepted: true, reply: "" };
   }
-  if (!state.settings.consentCheck) return { accepted: true, reply: "" };
+  if (!state.settings.consentCheck || isCharFrozenInTime(wearerId)) return { accepted: true, reply: "" };
   const prof = getEffectiveProfile(wearerId);
   const name = getCharacterName(wearerId);
   // Hook D privacy (defaults to "private" when Mapr is off or unknown)
@@ -11525,6 +11530,11 @@ extClient.onAdultChanged(async (enabled) => {
 extClient.onHookMessage(async (type, data, fromId) => {
   if (type === "naiphone:clock:tick") {
     await handleClockTick(data);
+  } else if (type === "naiphone:time:holdChanged") {
+    _timeHeld = !!(data && data.held === true);
+    _movableIds = _timeHeld && data && data.hold && Array.isArray(data.hold.movableIds)
+      ? data.hold.movableIds.map(String)
+      : [];
   } else if (type === "naiphone:narrative:passage") {
     await handleNarrativePassage(data);
   } else if (type === "naiphone:contacts:changed") {

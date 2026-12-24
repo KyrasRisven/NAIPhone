@@ -348,6 +348,7 @@ class NAIPhoneExternalAppClient {
       bus: {
         subscribe: [
           "naiphone:clock:tick",
+          "naiphone:time:holdChanged",
           "naiphone:contacts:changed",
           "naiphone:location:invalidated",
           "naiphone:narrative:passage",
@@ -1248,6 +1249,13 @@ function stopEveryMotor(): boolean {
 async function refreshHostContext(hostCtx?: any): Promise<void> {
   await loadState();
   let adultKnown = false;
+  if (hostCtx && hostCtx.timeHold && typeof hostCtx.timeHold === "object") {
+    _timeHeld = true;
+    _movableIds = Array.isArray(hostCtx.timeHold.movableIds) ? hostCtx.timeHold.movableIds.map(String) : [];
+  } else if (hostCtx && hostCtx.timeHold === null) {
+    _timeHeld = false;
+    _movableIds = [];
+  }
   if (hostCtx && typeof hostCtx.adultContentEnabled === "boolean") {
     adultContentEnabled = hostCtx.adultContentEnabled === true;
     adultKnown = true;
@@ -2266,8 +2274,12 @@ async function postConsentReply(p: VibesPersonaState, charId: string, consent: V
 // words: what the contact says, only when the AI answered. together: the contact is with the player.
 type VibesConsent = { accepted: boolean; reply: string; words?: string; together?: boolean };
 
+function isCharFrozenInTime(charId: string): boolean {
+  return _timeHeld && _movableIds.indexOf(charId) === -1;
+}
+
 function needsConsent(wearerId: string): boolean {
-  return state.settings.consentCheck && wearerId !== activePersonaId && wearerId !== PROTAGONIST_ID;
+  return state.settings.consentCheck && wearerId !== activePersonaId && wearerId !== PROTAGONIST_ID && !isCharFrozenInTime(wearerId);
 }
 
 async function checkContactConsent(device: VibesDevice): Promise<VibesConsent> {
@@ -4823,6 +4835,13 @@ function planMischiefAction(p: VibesPersonaState, d: VibesDevice, style: string)
 }
 
 async function handleBackgroundTick(probabilityFactor: number, hostCtx: any): Promise<void> {
+  if (hostCtx && hostCtx.timeHold && typeof hostCtx.timeHold === "object") {
+    _timeHeld = true;
+    _movableIds = Array.isArray(hostCtx.timeHold.movableIds) ? hostCtx.timeHold.movableIds.map(String) : [];
+  } else if (hostCtx && hostCtx.timeHold === null) {
+    _timeHeld = false;
+    _movableIds = [];
+  }
   if (hostCtx && typeof hostCtx.adultContentEnabled === "boolean") {
     adultContentEnabled = hostCtx.adultContentEnabled === true;
   }
@@ -8110,7 +8129,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     if (pl.equipAfter === true && !givingToy) {
       givingToy = true;
       try {
-        if (state.settings.consentCheck && savedDev.wearerId !== activePersonaId) {
+        if (needsConsent(savedDev.wearerId)) {
           setNotice(`Asking ${getContactName(savedDev.wearerId)} about ${savedDev.name}...`, "info");
           await renderApp();
         }
@@ -8142,7 +8161,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
         if (givingToy) return;
         givingToy = true;
         try {
-          if (state.settings.consentCheck && d.wearerId !== activePersonaId) {
+          if (needsConsent(d.wearerId)) {
             setNotice(`Asking ${getContactName(d.wearerId)} about ${d.name}...`, "info");
             await renderApp();
           }
@@ -8567,7 +8586,7 @@ async function handleAction(ctx: ExtActionContext): Promise<void> {
     if (!givingToy && d && !(d.equipped && (d.lockedById || d.wearerId === wearerId)) && ownerOk && (members.indexOf(wearerId) >= 0 || wearerId === modalActiveWearerId)) {
       givingToy = true;
       try {
-        if (state.settings.consentCheck && wearerId !== activePersonaId) {
+        if (needsConsent(wearerId)) {
           setNotice(`Asking ${getContactName(wearerId)} about ${d.name}...`, "info");
           await renderQuickModal(true);
         }
@@ -8786,6 +8805,11 @@ function _scheduleVibesLocFlush(): void {
 extClient.onHookMessage(async (type, data, fromId) => {
   if (type === "naiphone:clock:tick") {
     await handleClockTick(data);
+  } else if (type === "naiphone:time:holdChanged") {
+    _timeHeld = !!(data && data.held === true);
+    _movableIds = _timeHeld && data && data.hold && Array.isArray(data.hold.movableIds)
+      ? data.hold.movableIds.map(String)
+      : [];
   } else if (type === "naiphone:narrative:passage") {
     await handleNarrativePassage(data);
   } else if (type === "naiphone:contacts:changed") {

@@ -3323,6 +3323,47 @@ await test("1.2.0 #26, #27, #28: Profiles hints/edited/persona-scope/reset, Keyh
   assert.ok(st.includes("Safety releases always work"));
 });
 
+await test("Time stop skips AI and offline consent checks for frozen characters", async () => {
+  const h = createHarness({
+    budgetReply: JSON.stringify({ accepted: false, reply: "Not right now." })
+  });
+  await h.connect();
+  await h.open();
+  await h.act("nav:tab", { tab: "profiles" });
+  await h.act("prof:select", { charId: "char_mira" });
+  await h.act("prof:att", { val: "reluctant" });
+  await h.act("nav:tab", { tab: "home" });
+  await h.act("wearer:select", { id: "char_mira" });
+
+  // 1) Frozen character -> AI consent AND offline reluctant refusal are skipped
+  await h.hook("naiphone:time:holdChanged", { held: true, hold: { movableIds: [ME] } });
+  const beforeAi = h.eval("lastAiConsentCheckCount");
+  await h.act("gear:add_quick", { arch: "gag" });
+  assert.equal(h.eval("lastAiConsentCheckCount"), beforeAi, "AI consent call must be skipped while frozen");
+  const gag = h.eval(`Object.values(ensurePersona("${ME}").restraints).find(r => r.archetype === "gag")`);
+  assert.ok(gag && gag.equipped, "Gag must equip on frozen reluctant character");
+
+  // Tightening to strict also skips offline reluctant refusal while frozen
+  await h.act("act:tighten", { id: gag.restraintId });
+  await h.act("act:tighten", { id: gag.restraintId });
+  const tightGag = h.eval(`ensurePersona("${ME}").restraints["${gag.restraintId}"]`);
+  assert.equal(tightGag.tightness, "strict", "Strict tightening must succeed while frozen");
+
+  // 2) Movable character during time stop -> consent check runs and refuses
+  await h.hook("naiphone:time:holdChanged", { held: true, hold: { movableIds: [ME, "char_mira"] } });
+  await h.act("gear:add_quick", { arch: "blindfold" });
+  assert.equal(h.eval("lastAiConsentCheckCount"), beforeAi + 1, "AI consent call must run for movable character");
+  const blindfold = h.eval(`Object.values(ensurePersona("${ME}").restraints).find(r => r.archetype === "blindfold")`);
+  assert.ok(!blindfold, "Refused blindfold must not equip on movable character");
+
+  // 3) After time resumes -> consent check runs and refuses again
+  await h.hook("naiphone:time:holdChanged", { held: false, hold: null });
+  await h.act("gear:add_quick", { arch: "blindfold" });
+  assert.equal(h.eval("lastAiConsentCheckCount"), beforeAi + 2, "AI consent call must run after time resumes");
+  const blindfoldAfter = h.eval(`Object.values(ensurePersona("${ME}").restraints).find(r => r.archetype === "blindfold")`);
+  assert.ok(!blindfoldAfter, "Refused blindfold must not equip after time resumes");
+});
+
 if (failed.length > 0) {
   console.log(`\n${failed.length} TETHER HEADLESS TESTS FAILED, ${passed} PASSED:\n  ${failed.join("\n  ")}`);
   process.exit(1);
