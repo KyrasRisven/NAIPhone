@@ -180,6 +180,81 @@ type ExternalVisualTagsEntry = {
 };
 const _externalVisualTags = new Map<string, ExternalVisualTagsEntry>();
 
+// 9.1.12 (Hook F): Memory provider registry & snapshots (Recallr).
+const _memoryProviders = new Map<string, { providerId: string; scriptId: string; priority: number }>();
+const _memorySnapshots = new Map<string, { from: string; to: string; baseType: string; stage: string; block: string; updatedAt: number }>();
+function getActiveMemoryProvider() {
+    let best: { providerId: string; scriptId: string; priority: number } | null = null;
+    for (const p of _memoryProviders.values()) {
+        if (!best || p.priority > best.priority) best = p;
+    }
+    return best;
+}
+function registerMemoryProvider(fromId: string, data: any): void {
+    const providerId = sanitizeExtAppId(data.providerId || data.appId) || fromId;
+    if (!providerId || !fromId) return;
+    const priority = typeof data.priority === "number" ? data.priority : 50;
+    _memoryProviders.set(providerId, { providerId, scriptId: fromId, priority });
+}
+function upsertMemorySnapshots(fromId: string, data: any): void {
+    const active = getActiveMemoryProvider();
+    if (active && active.scriptId !== fromId) return;
+    const pairs = Array.isArray(data.pairs) ? data.pairs : [];
+    const now = Date.now();
+    for (const p of pairs) {
+        if (!p || !p.from || !p.to) continue;
+        const from = String(p.from).trim();
+        const to = String(p.to).trim();
+        if (!from || !to) continue;
+        _memorySnapshots.set(`${from}|${to}`, {
+            from,
+            to,
+            baseType: String(p.baseType || "").slice(0, 48),
+            stage: String(p.stage || "").slice(0, 120),
+            block: String(p.block || "").slice(0, 2000),
+            updatedAt: now
+        });
+    }
+}
+function clearMemoryProvider(appId: string, fromId: string): void {
+    for (const [k, p] of Array.from(_memoryProviders.entries())) {
+        if (p.providerId === appId || (fromId && p.scriptId === fromId)) _memoryProviders.delete(k);
+    }
+    if (_memoryProviders.size === 0) _memorySnapshots.clear();
+}
+function isPairCoveredByMemoryProvider(a: string, b: string): boolean {
+    if (_memoryProviders.size === 0) return false;
+    return _memorySnapshots.has(`${a}|${b}`) || _memorySnapshots.has(`${b}|${a}`);
+}
+function collectMemoryBlocksForParticipants(participantIds: string[]): string[] {
+    if (_memoryProviders.size === 0) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (let i = 0; i < participantIds.length; i++) {
+        for (let j = 0; j < participantIds.length; j++) {
+            if (i === j) continue;
+            const k = `${participantIds[i]}|${participantIds[j]}`;
+            if (seen.has(k)) continue;
+            const snap = _memorySnapshots.get(k);
+            if (snap && snap.block) {
+                seen.add(k);
+                out.push(snap.block);
+            }
+        }
+    }
+    return out;
+}
+async function broadcastMemoryBaseChanged(from: string, to: string, value: string | null): Promise<void> {
+    const active = getActiveMemoryProvider();
+    if (!active) return;
+    await sendToExternalScript(active.scriptId, {
+        type: "naiphone:memory:baseChanged",
+        from,
+        to,
+        value: value || ""
+    });
+}
+
 let _extMessagingInitialized = false;
 let _lastHostReadyBroadcastAt = 0;
 const _lastHostReadyUnicastAt = new Map<string, number>();

@@ -46,6 +46,7 @@ on:
           - zwrd
           - hackme
           - tonic
+          - recallr
           - pulse
           - vibes
           - tether

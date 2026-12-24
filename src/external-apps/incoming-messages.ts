@@ -46,9 +46,23 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         const cap = String(data.capability || "").trim().toLowerCase();
         if (cap === "location_provider" || cap === "location") {
             await registerLocationProvider(fromId, data);
+        } else if (cap === "memory_provider" || cap === "memory") {
+            registerMemoryProvider(fromId, data);
         } else {
             await registerOutfitProvider(fromId, data);
         }
+        return;
+    }
+    if (t === "naiphone:memory:pushSnapshot") {
+        upsertMemorySnapshots(fromId, data);
+        return;
+    }
+    if (t === "naiphone:memory:getBase") {
+        await sendToExternalScript(fromId, {
+            type: "naiphone:memory:baseResult",
+            requestId: String(data.requestId || ""),
+            relationships: await getRelationships()
+        });
         return;
     }
     // 9.1.7: the live stream bus (stream-bus.ts).
@@ -231,6 +245,8 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
         }
         // 9.1.11: the same for its clothes.
         await removeOutfitProvidersOfApp(appId, stillOwnsApp ? "" : fromId);
+        // 9.1.12: and for memory provider (Hook F).
+        clearMemoryProvider(appId, stillOwnsApp ? "" : fromId);
         // 9.1.12: drop bus routes when no other registered app shares this script id.
         if (!stillOwnsApp) unregisterBusScript(fromId);
         if (currentWindowId === "chat-sim-main-window" && (_currentScreen === "home" || _currentScreen === `ext:${appId}`)) {

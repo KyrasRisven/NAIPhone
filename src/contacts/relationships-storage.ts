@@ -87,6 +87,7 @@ async function buildRelationshipContextLines(
             const b = ids[j];
             const pairKey = [a, b].sort().join("|");
             if (pairSeen.has(pairKey)) continue;
+            if (isPairCoveredByMemoryProvider(a, b)) continue;
 
             const relAB = findRelationship(a, b, relationships);
             const relBA = findRelationship(b, a, relationships);
@@ -133,5 +134,6 @@ async function updateRelationship(from: string, to: string, value: string | null
         }
     }
     await saveRelationships(relationships);
+    void broadcastMemoryBaseChanged(from, to, value);
 }
 

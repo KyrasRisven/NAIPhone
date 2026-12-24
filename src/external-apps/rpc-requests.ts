@@ -228,6 +228,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 }
             }
             const relationshipLines = params.includeRelationships === false ? [] : await buildRelationshipContextLines(participantIds, await getRelationships());
+            const memoryBlocks = params.includeMemory === true ? collectMemoryBlocksForParticipants(participantIds) : [];
             const effectiveGenParams = await getEffectiveGenParams();
             const lookupIds = Array.from(new Set([...participantIds, ...(params.speakerId ? [String(params.speakerId)] : []), state.currentPersonaId]));
             const contactsById: Record<string, any> = {};
@@ -298,6 +299,7 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
                 storyContext,
                 bloomrBlocks,
                 relationshipLines,
+                ...(params.includeMemory === true ? { memoryBlocks } : {}),
                 hexByContactId,
                 locationByContactId,
                 contactsById
@@ -1019,6 +1021,36 @@ async function handleExternalRpcRequest(fromScriptId: string, data: any): Promis
         if (method === "clearLocationSnapshot") {
             const res = await clearLocationSnapshot(fromScriptId, params);
             await reply(res.ok, res);
+            return;
+        }
+        if (method === "getRelationships") {
+            await reply(true, { relationships: await getRelationships() });
+            return;
+        }
+        if (method === "getThreadSummaries") {
+            const st = await getChatState();
+            const filterIds = Array.isArray(params.contactIds) && params.contactIds.length > 0
+                ? new Set(params.contactIds.map((x: any) => String(x || "").trim()).filter(Boolean))
+                : null;
+            const summaries: Array<{ threadId: string; contactId: string; msgId: string; text: string; timestamp: number }> = [];
+            for (const [tid, msgs] of Object.entries(st.threads || {})) {
+                if (!Array.isArray(msgs)) continue;
+                const pair = resolveDmThreadParticipantIds(tid, st);
+                const cid = pair ? (pair.find(id => id !== st.currentPersonaId && id !== PROTAGONIST_ID) || pair[0] || tid) : tid;
+                if (filterIds && !filterIds.has(cid) && !filterIds.has(tid)) continue;
+                for (const m of msgs) {
+                    const txt = String(m?.text || "");
+                    if (!txt.startsWith("[ ❗ Summary:")) continue;
+                    summaries.push({
+                        threadId: tid,
+                        contactId: cid,
+                        msgId: String(m?.id || ""),
+                        text: txt.slice(0, 2000),
+                        timestamp: Number((m as any)?.timestamp) || 0
+                    });
+                }
+            }
+            await reply(true, { summaries });
             return;
         }
         if (method === "getClockState") {

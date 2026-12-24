@@ -1,0 +1,1847 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-recallr
+name: NAIPhone ExtApp — Recallr
+createdAt: 1797630000000
+updatedAt: 1797630000000
+version: 1.0.0
+author: NAIPhone
+description: Lasting character memory external app for NAIPhone (Hook F memory_provider). Tracks key moments, promises, conflicts, facts, bond summaries, Hex marks, old chat summary imports, and prompt-cached memory blocks across Messenger and the story.
+memoryLimit: 12
+---*/
+
+// ============================================================================
+// Recallr 1.0.0 — NAIPhone External App (naiphone-ext/1.0, API 1.19, Hook F)
+// Lasting relationship memory: moments, facts, bond summaries, Hex marks,
+// cross-app naiphone:memory:add, consolidation, and <<<RECALLR_DATA>>>.
+// ============================================================================
+
+const APP_ID = "recallr";
+const APP_VERSION = "1.0.0";
+const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
+const PROTAGONIST_ID = "__PROTAGONIST__";
+const STORAGE_KEY_STATE = "recallr_state_v1";
+const STORAGE_KEY_BRANCH = "recallr_branch_v1";
+
+const CONTEXT_SLOT_CHAT = "recallr_chat";
+const CONTEXT_SLOT_STORY = "recallr_story";
+const CONTEXT_PRIORITY_CHAT = 48;
+const CONTEXT_PRIORITY_STORY = 48;
+
+const RECALLR_DATA_START = "<<<RECALLR_DATA>>>";
+const RECALLR_DATA_END = "<<<END_RECALLR_DATA>>>";
+
+const CACHE_TTL_MIN = 360; // 6 phone hours for prompt-cache stability
+const CONSOLIDATE_THRESHOLD = 60;
+const MAX_MOMENTS_PER_PAIR = 250;
+const MAX_FACTS_PER_PAIR = 80;
+const MAX_QUEUE_LEN = 24;
+const QUEUE_FLUSH_EXCHANGES = 8;
+const QUEUE_FALLBACK_EXCHANGES = 20;
+
+const SIGNAL_RE = /\b(?:promise|promised|sorry|apolog|love|loved|first time|never told|birthday|gift|break up|broke up|move|moving|sister|brother|mother|father|mom|dad|secret|forgive|kiss|kissed|engaged|married|trust|betray|hate|miss you|remember|oath|debt|died|loss)\b/i;
+
+const INSTR_EXTRACT_KEY = "recallr_extract_memories";
+const INSTR_EXTRACT_DEFAULT =
+  "You extract lasting relationship memories for ${CHAR_NAME} remembering ${PERSONA_NAME}. " +
+  "Current bond stage: ${BOND_STAGE}. " +
+  "Active Hex (if any — do NOT turn temporary Hex feelings into lasting facts): ${HEX_NOTE}. " +
+  "Recent existing moments:\n${RECENT_MOMENTS}\n\n" +
+  "Recent chat/story excerpt:\n${EXCERPT}\n\n" +
+  "Return strictly ONE JSON object with no markdown fences and no extra text:\n" +
+  '{ "moments": [ { "kind": "first|milestone|promise|conflict|repair|gift|secret|intimacy|loss|joke|other", "text": "one past-tense sentence from ${CHAR_NAME}\'s view, max 200 chars", "weight": 3 } ], ' +
+  '"facts": [ { "text": "short lasting fact about ${PERSONA_NAME}" } ], ' +
+  '"resolvedIds": [], "newStage": "" }\n' +
+  "Return empty arrays for small talk. Keep at most 3 moments and 3 facts.";
+
+// ============================================================================
+// Types
+// ============================================================================
+
+type MomentKind =
+  | "first"
+  | "milestone"
+  | "promise"
+  | "conflict"
+  | "repair"
+  | "gift"
+  | "secret"
+  | "intimacy"
+  | "loss"
+  | "joke"
+  | "other";
+
+type MomentSource = "texting" | "rp" | "story" | "player" | "app";
+type MomentStatus = "active" | "resolved" | "faded";
+type ScreenId = "people" | "detail" | "timeline" | "settings";
+
+type HexMark = {
+  summary: string;
+  awareness: "aware" | "uneasy" | "unaware";
+  endedTs?: number;
+};
+
+type RecallrMoment = {
+  id: string;
+  pairKey: string;
+  kind: MomentKind;
+  text: string;
+  weight: number;
+  atTs: number;
+  source: MomentSource;
+  sourceRef: { contactId?: string; msgIds?: string[]; appId?: string; summaryMsgId?: string };
+  status: MomentStatus;
+  pinned: boolean;
+  hexMark?: HexMark;
+  createdAt: number;
+  eventId?: string;
+};
+
+type RecallrFact = {
+  id: string;
+  pairKey: string;
+  text: string;
+  atTs: number;
+  source: MomentSource;
+  sourceRef?: { msgIds?: string[]; appId?: string; summaryMsgId?: string };
+  supersedes?: string;
+};
+
+type RecallrBond = {
+  pairKey: string;
+  baseType: string;
+  baseTypeSetTs: number;
+  summary: string;
+  stage: string;
+  updatedTs: number;
+  lastConsolidatedTs: number;
+  earlierHistory: string;
+};
+
+type RecallrState = {
+  schemaVersion: 1;
+  settings: {
+    chatTokenBudget: number;
+    storyTokenBudget: number;
+    detectChat: boolean;
+    detectStory: boolean;
+    bigMomentBanner: boolean;
+    consolidationEnabled: boolean;
+  };
+  bonds: Record<string, RecallrBond>;
+  moments: RecallrMoment[];
+  facts: RecallrFact[];
+  importedSummaryIds: string[];
+};
+
+type BranchItem = {
+  id: string;
+  kind: "moment" | "fact";
+};
+
+type ExtUiNode = {
+  kind:
+    | "column"
+    | "row"
+    | "box"
+    | "collapsibleSection"
+    | "text"
+    | "button"
+    | "textInput"
+    | "multilineTextInput"
+    | "checkboxInput";
+  id?: string;
+  text?: string;
+  title?: string;
+  label?: string;
+  placeholder?: string;
+  initialValue?: any;
+  initialCollapsed?: boolean;
+  style?: Record<string, any>;
+  actionId?: string;
+  changeActionId?: string;
+  fieldKey?: string;
+  keepTyped?: boolean;
+  immediate?: boolean;
+  payload?: any;
+  content?: ExtUiNode[];
+};
+
+// ============================================================================
+// Runtime State
+// ============================================================================
+
+let _hostScriptId = "";
+let _hostConnected = false;
+let _isOpen = false;
+let _stateCache: RecallrState | null = null;
+let _saveQueue: Promise<void> = Promise.resolve();
+let _rpcSeq = 0;
+let _idSeq = 1;
+const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }> = new Map();
+
+let _contacts: any[] = [];
+let _adultContent = false;
+let _adultById: Record<string, boolean> = {};
+let _persona: { personaId: string; displayName: string } = { personaId: PROTAGONIST_ID, displayName: "Player" };
+let _clock: { enabled: boolean; currTimestamp: number; hour: number; minute: number; formatted: string } = {
+  enabled: true, currTimestamp: 1000, hour: 12, minute: 0, formatted: "12:00"
+};
+
+let _screen: ScreenId = "people";
+let _selectedCid = "";
+let _addKindDraft: MomentKind = "milestone";
+let _addWeightDraft = 3;
+let _addMomentText = "";
+let _addFactText = "";
+let _bondStageDraft = "";
+let _bondSummaryDraft = "";
+let _loreDataDraft = "";
+let _pendingSummariesCount = 0;
+let _lastActiveThreadId = "";
+const _passageQueue: Record<string, Array<{ text: string; msgIds: string[]; source: MomentSource }>> = {};
+const _recentThreadText: Record<string, string> = {};
+const _blockCache: Record<string, { block: string; builtAtTs: number; revision: number }> = {};
+let _dataRevision = 1;
+
+const MOMENT_KINDS: MomentKind[] = [
+  "first", "milestone", "promise", "conflict", "repair",
+  "gift", "secret", "intimacy", "loss", "joke", "other"
+];
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+function getOwnScriptId(): string {
+  try {
+    const sid = (api.v1 as any).script?.id;
+    if (typeof sid === "string" && sid.trim()) return sid.trim();
+  } catch {}
+  return "naiphone-ext-recallr";
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return lo;
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function safeStr(v: any, maxLen: number = 200): string {
+  return String(v === undefined || v === null ? "" : v).trim().slice(0, maxLen);
+}
+
+function nextId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${++_idSeq}`;
+}
+
+function pairKeyFor(cid: string, pid?: string): string {
+  return `${String(cid || "").trim()}|${String(pid || _persona.personaId || PROTAGONIST_ID).trim()}`;
+}
+
+function splitPairKey(pk: string): { cid: string; pid: string } {
+  const idx = pk.indexOf("|");
+  if (idx < 0) return { cid: pk, pid: PROTAGONIST_ID };
+  return { cid: pk.slice(0, idx), pid: pk.slice(idx + 1) };
+}
+
+function threadIdFor(pid: string, cid: string): string {
+  return [String(pid || PROTAGONIST_ID), String(cid || "")].sort().join("_");
+}
+
+function dayOfYearFromTs(ts: number): number {
+  return Math.floor(Math.max(0, Number(ts) || 0) / 1440) % 365;
+}
+
+function estimateTokens(text: string): number {
+  return Math.ceil(String(text || "").length / 4);
+}
+
+function setScriptTimer(fn: () => void, ms: number): any {
+  try {
+    if (api && api.v1 && api.v1.timers && typeof api.v1.timers.setTimeout === "function") {
+      return api.v1.timers.setTimeout(fn, ms);
+    }
+  } catch {}
+  return setTimeout(fn, ms);
+}
+
+function clearScriptTimer(handle: any): void {
+  if (!handle) return;
+  try {
+    if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
+      api.v1.timers.clearTimeout(handle);
+      return;
+    }
+  } catch {}
+  try { clearTimeout(handle); } catch {}
+}
+
+function toast(text: string, type: "info" | "success" | "warning" | "error" = "info"): void {
+  try {
+    if (api && api.v1 && api.v1.ui && typeof api.v1.ui.toast === "function") {
+      api.v1.ui.toast(String(text), { type });
+    }
+  } catch {}
+}
+
+function defaultStageForBase(baseType: string): string {
+  const b = String(baseType || "").trim().toLowerCase();
+  if (!b || b === "auto") return "getting to know each other";
+  if (b === "foe") return "hostile, guarded";
+  if (b === "rival") return "rivals, tense";
+  if (b === "stranger") return "strangers";
+  if (b === "acquainted") return "acquainted";
+  if (b === "friend") return "friends";
+  if (b === "fiance") return "engaged";
+  if (b === "lover") return "lovers";
+  if (b === "spouse") return "married partners";
+  if (b === "sibling") return "siblings";
+  if (b === "associate") return "associates";
+  if (b === "peer") return "peers";
+  return b;
+}
+
+// ============================================================================
+// State & Split Storage (storyStorage + historyStorage)
+// ============================================================================
+
+function defaultState(): RecallrState {
+  return {
+    schemaVersion: 1,
+    settings: {
+      chatTokenBudget: 400,
+      storyTokenBudget: 250,
+      detectChat: true,
+      detectStory: true,
+      bigMomentBanner: true,
+      consolidationEnabled: true
+    },
+    bonds: {},
+    moments: [],
+    facts: [],
+    importedSummaryIds: []
+  };
+}
+
+function normalizeState(raw: any): RecallrState {
+  const st = defaultState();
+  if (!raw || typeof raw !== "object") return st;
+  if (raw.settings && typeof raw.settings === "object") {
+    const s = raw.settings;
+    st.settings.chatTokenBudget = clamp(Number(s.chatTokenBudget) || 400, 150, 1200);
+    st.settings.storyTokenBudget = clamp(Number(s.storyTokenBudget) || 250, 100, 800);
+    st.settings.detectChat = s.detectChat !== false;
+    st.settings.detectStory = s.detectStory !== false;
+    st.settings.bigMomentBanner = s.bigMomentBanner !== false;
+    st.settings.consolidationEnabled = s.consolidationEnabled !== false;
+  }
+  if (raw.bonds && typeof raw.bonds === "object") st.bonds = raw.bonds;
+  if (Array.isArray(raw.moments)) st.moments = raw.moments;
+  if (Array.isArray(raw.facts)) st.facts = raw.facts;
+  if (Array.isArray(raw.importedSummaryIds)) st.importedSummaryIds = raw.importedSummaryIds.map(String);
+  return st;
+}
+
+function ensureBond(state: RecallrState, pk: string, initialBase: string = ""): RecallrBond {
+  if (!state.bonds[pk]) {
+    const bt = safeStr(initialBase, 48);
+    state.bonds[pk] = {
+      pairKey: pk,
+      baseType: bt,
+      baseTypeSetTs: _clock.currTimestamp || 0,
+      summary: "",
+      stage: defaultStageForBase(bt),
+      updatedTs: _clock.currTimestamp || 0,
+      lastConsolidatedTs: 0,
+      earlierHistory: ""
+    };
+  }
+  return state.bonds[pk];
+}
+
+async function loadState(): Promise<RecallrState> {
+  if (_stateCache) return _stateCache;
+  let parsed: any = null;
+  try {
+    const raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
+    if (typeof raw === "string" && raw.trim()) parsed = JSON.parse(raw);
+    else if (raw && typeof raw === "object") parsed = raw;
+  } catch {}
+  _stateCache = normalizeState(parsed);
+  return _stateCache;
+}
+
+function saveState(state: RecallrState): Promise<void> {
+  _stateCache = state;
+  const payload = JSON.stringify(state);
+  _saveQueue = _saveQueue.catch(() => {}).then(async () => {
+    try { await api.v1.storyStorage.set(STORAGE_KEY_STATE, payload); } catch {}
+  });
+  return _saveQueue;
+}
+
+async function getBranchItems(): Promise<BranchItem[]> {
+  try {
+    const raw = await api.v1.historyStorage.get(STORAGE_KEY_BRANCH);
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === "string" && raw.trim()) {
+      const p = JSON.parse(raw);
+      return Array.isArray(p) ? p : [];
+    }
+  } catch {}
+  return [];
+}
+
+async function recordBranchItem(item: BranchItem): Promise<void> {
+  const list = await getBranchItems();
+  if (list.some(x => x && x.id === item.id && x.kind === item.kind)) return;
+  list.push(item);
+  try {
+    await api.v1.historyStorage.set(STORAGE_KEY_BRANCH, JSON.stringify(list.slice(-400)));
+  } catch {}
+}
+
+async function reconcileBranchUndo(state: RecallrState): Promise<boolean> {
+  const branch = await getBranchItems();
+  if (branch.length === 0) return false;
+  const validMomentIds = new Set<string>();
+  const validFactIds = new Set<string>();
+  for (let i = 0; i < branch.length; i++) {
+    const b = branch[i];
+    if (!b || !b.id) continue;
+    if (b.kind === "moment") validMomentIds.add(b.id);
+    if (b.kind === "fact") validFactIds.add(b.id);
+  }
+  const prevM = state.moments.length;
+  state.moments = state.moments.filter(m => {
+    if (m.pinned || m.source === "player" || m.source === "app") return true;
+    return validMomentIds.has(m.id);
+  });
+  const prevF = state.facts.length;
+  state.facts = state.facts.filter(f => {
+    if (f.source === "player" || f.source === "app") return true;
+    return validFactIds.has(f.id);
+  });
+  const changed = state.moments.length !== prevM || state.facts.length !== prevF;
+  if (changed) {
+    _dataRevision++;
+    await saveState(state);
+  }
+  return changed;
+}
+
+// ============================================================================
+// Messaging, RPC, Bus & Hook F Registration
+// ============================================================================
+
+function unwrapEnvelope(arg0: any, arg1?: any): { fromScriptId: string; data: any } | null {
+  if (typeof arg0 === "string" && arg1 && typeof arg1 === "object") {
+    return { fromScriptId: arg0, data: arg1 };
+  }
+  if (arg0 && typeof arg0 === "object") {
+    const payload = (arg0.data && typeof arg0.data === "object")
+      ? arg0.data
+      : ((arg0.payload && typeof arg0.payload === "object") ? arg0.payload : arg0);
+    return {
+      fromScriptId: String(arg0.fromScriptId || arg0.senderScriptId || arg0.senderId || payload.senderScriptId || ""),
+      data: payload
+    };
+  }
+  return null;
+}
+
+async function sendToHost(payload: any): Promise<void> {
+  if (!api || !api.v1 || !api.v1.messaging) return;
+  const target = payload && payload.type === "host:discover" ? "" : _hostScriptId;
+  const envelope = Object.assign({
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    apiVersion: "1.19",
+    extHooksVersion: "1.9",
+    senderScriptId: getOwnScriptId(),
+    ...(target ? { targetScriptId: target } : {})
+  }, payload);
+  try {
+    if (target) {
+      await api.v1.messaging.send(target, envelope);
+    } else if (typeof api.v1.messaging.broadcast === "function") {
+      await api.v1.messaging.broadcast(envelope);
+    }
+  } catch {}
+}
+
+function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: number = 12000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const reqId = `rc_rpc_${++_rpcSeq}_${Date.now()}`;
+    const timer = setScriptTimer(() => {
+      _pendingRpcs.delete(reqId);
+      reject(new Error(`RPC timeout: ${method}`));
+    }, timeoutMs);
+    _pendingRpcs.set(reqId, { resolve, reject, timer });
+    void sendToHost({ type: "rpc:request", requestId: reqId, method, params: Object.assign({ appId: APP_ID }, params || {}) });
+  });
+}
+
+function getManifestPayload() {
+  return {
+    appId: APP_ID,
+    label: "Recallr",
+    emoji: "🧠",
+    iconBg: "linear-gradient(135deg, #0f766e 0%, #3730a3 100%)",
+    iconShadow: "0 4px 12px rgba(55, 48, 163, 0.35)",
+    homePartId: "ext-home-recallr",
+    adultOnly: false,
+    hasSettings: true,
+    settingsSummary: "Character memories, facts, bonds, Hex marks & consolidation",
+    hasBackgroundActivity: false,
+    version: APP_VERSION
+  };
+}
+
+function getBusRoutes() {
+  return {
+    subscribe: [
+      "naiphone:clock:tick",
+      "naiphone:narrative:passage",
+      "naiphone:thread:messagesRemoved",
+      "naiphone:contacts:changed",
+      "naiphone:persona:changed",
+      "naiphone:memory:*"
+    ],
+    provides: [
+      { topic: "naiphone:memory:*", priority: 60, providerId: APP_ID }
+    ]
+  };
+}
+
+async function registerApp(): Promise<void> {
+  await sendToHost({ type: "app:register", manifest: getManifestPayload(), bus: getBusRoutes() });
+  await sendToHost({
+    type: "naiphone:provider:register",
+    capability: "memory_provider",
+    providerId: APP_ID,
+    appId: APP_ID,
+    priority: 60
+  });
+}
+
+async function discoverHost(): Promise<void> {
+  await sendToHost({ type: "host:discover" });
+  await registerApp();
+}
+
+async function registerInstructions(): Promise<void> {
+  try {
+    await callHostRpc("registerLlmInstructions", {
+      categoryFilters: [{ id: "recallr", emoji: "🧠" }],
+      instructions: {
+        [INSTR_EXTRACT_KEY]: {
+          description: "Recallr: Extract Lasting Memories & Facts",
+          category: "recallr",
+          default: INSTR_EXTRACT_DEFAULT
+        }
+      }
+    }, 8000);
+  } catch {}
+}
+
+// ============================================================================
+// Contacts & 3-Check Adult Gate
+// ============================================================================
+
+function getNonGroupContacts(): any[] {
+  return (_contacts || []).filter(c => c && !c.isGroup && c.lorebookId && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== _persona.personaId);
+}
+
+function getContactName(cid: string): string {
+  if (!cid) return "Someone";
+  if (cid === _persona.personaId) return _persona.displayName || "Player";
+  const c = (_contacts || []).find(x => x && x.lorebookId === cid);
+  return (c && (c.displayName || c.name || c.rawName)) || cid;
+}
+
+function isEntityAdult(id: string): boolean {
+  return Boolean(id) && _adultById[id] === true;
+}
+
+function isAdultAllowedForPair(cid: string, pid?: string): boolean {
+  return _adultContent && isEntityAdult(pid || _persona.personaId) && isEntityAdult(cid);
+}
+
+async function refreshContactsAndAdult(): Promise<void> {
+  try {
+    const info = await callHostRpc<any>("getHostInfo", {}, 5000);
+    if (info && typeof info.adultContentEnabled === "boolean") _adultContent = info.adultContentEnabled;
+  } catch {}
+  try {
+    const res = await callHostRpc<any>("getContacts", { includeHidden: false, includeAvatars: false }, 8000);
+    if (res && Array.isArray(res.contacts)) _contacts = res.contacts;
+    else if (Array.isArray(res)) _contacts = res;
+  } catch {}
+  try {
+    const p = await callHostRpc<any>("getPersona", {}, 5000);
+    if (p && p.personaId) _persona = { personaId: String(p.personaId), displayName: String(p.displayName || "Player") };
+  } catch {}
+  const ids = Array.from(new Set([_persona.personaId, ...getNonGroupContacts().map(c => String(c.lorebookId))])).slice(0, 200);
+  if (ids.length > 0) {
+    try {
+      const aRes = await callHostRpc<any>("isAdult", { contactIds: ids }, 5000);
+      if (aRes && aRes.results && typeof aRes.results === "object") _adultById = aRes.results;
+    } catch {}
+  }
+}
+
+// ============================================================================
+// Hex Mark Helper (ALWAYS consume: false)
+// ============================================================================
+
+async function readHexMark(cid: string): Promise<HexMark | null> {
+  try {
+    const hx = await callHostRpc<any>("getHexState", { contactId: cid, consume: false }, 4000);
+    if (hx && hx.active && hx.readout) {
+      const aw = hx.awareness === "aware" || hx.awareness === "uneasy" ? hx.awareness : "unaware";
+      return { summary: safeStr(hx.readout, 140), awareness: aw };
+    }
+  } catch {}
+  return null;
+}
+
+async function markEndedHexes(state: RecallrState, cid: string): Promise<boolean> {
+  const active = await readHexMark(cid);
+  if (active) return false;
+  const nowTs = _clock.currTimestamp || 0;
+  let changed = false;
+  for (let i = 0; i < state.moments.length; i++) {
+    const m = state.moments[i];
+    if (m.hexMark && !m.hexMark.endedTs && splitPairKey(m.pairKey).cid === cid) {
+      m.hexMark.endedTs = nowTs;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function formatHexAnnotation(m: RecallrMoment): string {
+  if (!m.hexMark) return "";
+  if (!m.hexMark.endedTs) return " (under an active hex)";
+  if (m.hexMark.awareness === "aware") return " (under a hex that has ended; knows it may have swayed them)";
+  if (m.hexMark.awareness === "uneasy") return " (under a hex that has ended; remembers feeling strange/off)";
+  return ` (felt unusually ${m.hexMark.summary} then, cannot explain why)`;
+}
+
+// ============================================================================
+// Base Relationships Sync (Hook F)
+// ============================================================================
+
+async function syncBaseRelationships(state: RecallrState): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getRelationships", {}, 5000);
+    const rels: Array<{ from: string; to: string; value: string }> = Array.isArray(res?.relationships) ? res.relationships : [];
+    let changed = false;
+    for (let i = 0; i < rels.length; i++) {
+      const r = rels[i];
+      if (!r || !r.from || !r.to || !r.value) continue;
+      if (r.to !== _persona.personaId && r.from !== _persona.personaId) continue;
+      const cid = r.to === _persona.personaId ? r.from : r.to;
+      const pk = pairKeyFor(cid, _persona.personaId);
+      const existed = Boolean(state.bonds[pk]);
+      const bond = ensureBond(state, pk, r.value);
+      if (!existed || !bond.baseType) {
+        bond.baseType = safeStr(r.value, 48);
+        bond.stage = defaultStageForBase(r.value);
+        bond.baseTypeSetTs = _clock.currTimestamp || 0;
+        changed = true;
+      }
+    }
+    if (changed) {
+      _dataRevision++;
+      await saveState(state);
+    }
+  } catch {}
+}
+
+async function handleBaseChanged(data: any): Promise<void> {
+  const from = String(data?.from || "");
+  const to = String(data?.to || "");
+  const value = safeStr(data?.value || "", 48);
+  if (!from || !to) return;
+  if (from !== _persona.personaId && to !== _persona.personaId) return;
+  const cid = from === _persona.personaId ? to : from;
+  const pk = pairKeyFor(cid, _persona.personaId);
+  const state = await loadState();
+  const bond = ensureBond(state, pk, value);
+  const nowTs = _clock.currTimestamp || 0;
+  bond.baseType = value;
+  bond.baseTypeSetTs = nowTs;
+  bond.stage = defaultStageForBase(value);
+  bond.updatedTs = nowTs;
+  if (value && value.toLowerCase() !== "auto") {
+    state.moments.unshift({
+      id: nextId("rc_m"),
+      pairKey: pk,
+      kind: "milestone",
+      text: `Relationship status set to ${value}.`,
+      weight: 4,
+      atTs: nowTs,
+      source: "player",
+      sourceRef: {},
+      status: "active",
+      pinned: false,
+      createdAt: Date.now()
+    });
+  }
+  _dataRevision++;
+  await saveState(state);
+  await pushAllContextsAndSnapshots(state, true);
+  if (_isOpen) await renderScreen();
+}
+
+// ============================================================================
+// Scoring, Prompt-Cached Memory Block Builder & Context Injection
+// ============================================================================
+
+function sharedWordBonus(a: string, b: string): number {
+  if (!a || !b) return 0;
+  const wordsA = a.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(w => w.length >= 4);
+  if (wordsA.length === 0) return 0;
+  const setB = new Set(b.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(w => w.length >= 4));
+  let hits = 0;
+  const seen = new Set<string>();
+  for (let i = 0; i < wordsA.length; i++) {
+    const w = wordsA[i];
+    if (seen.has(w)) continue;
+    seen.add(w);
+    if (setB.has(w)) hits++;
+    if (hits >= 4) break;
+  }
+  return hits;
+}
+
+function scoreMoment(m: RecallrMoment, nowTs: number, recentText: string): number {
+  const ageDays = Math.max(0, (nowTs - (m.atTs || nowTs)) / 1440);
+  const anniv = dayOfYearFromTs(nowTs) === dayOfYearFromTs(m.atTs || 0) && ageDays >= 1 ? 3 : 0;
+  return (m.weight * 2) + (m.status === "active" ? 3 : 0) + sharedWordBonus(m.text, recentText) + anniv - Math.min(3, ageDays / 30);
+}
+
+function buildMemoryBlockForPair(state: RecallrState, pk: string, tokenBudget: number, forceRebuild: boolean = false): string {
+  const nowTs = _clock.currTimestamp || 0;
+  const cached = _blockCache[pk];
+  if (!forceRebuild && cached && cached.revision === _dataRevision && (nowTs - cached.builtAtTs) < CACHE_TTL_MIN) {
+    return cached.block;
+  }
+  const { cid, pid } = splitPairKey(pk);
+  const bond = state.bonds[pk];
+  const adultOk = isAdultAllowedForPair(cid, pid);
+  const pairMoments = state.moments.filter(m =>
+    m.pairKey === pk && m.status !== "faded" && (m.kind !== "intimacy" || adultOk)
+  );
+  const pairFacts = state.facts.filter(f => f.pairKey === pk);
+  if (!bond && pairMoments.length === 0 && pairFacts.length === 0) {
+    _blockCache[pk] = { block: "", builtAtTs: nowTs, revision: _dataRevision };
+    return "";
+  }
+
+  const charName = getContactName(cid);
+  const personaName = pid === _persona.personaId ? (_persona.displayName || "Player") : pid;
+  const header = `[ ${charName}'s memory of ${personaName} ]`;
+  const footer = "[ End of memory ]";
+  const lines: string[] = [header];
+  let tokensUsed = estimateTokens(header) + estimateTokens(footer);
+
+  if (bond) {
+    const bLine = bond.summary
+      ? `Bond (${bond.stage}): ${bond.summary}`
+      : `Bond: ${bond.stage}.`;
+    lines.push(bLine);
+    tokensUsed += estimateTokens(bLine);
+    if (bond.earlierHistory) {
+      const hLine = `Earlier history: ${bond.earlierHistory}`;
+      if (tokensUsed + estimateTokens(hLine) <= tokenBudget) {
+        lines.push(hLine);
+        tokensUsed += estimateTokens(hLine);
+      }
+    }
+  }
+
+  const recentText = _recentThreadText[threadIdFor(pid, cid)] || "";
+  const added = new Set<string>();
+  const addMomentLine = (m: RecallrMoment): boolean => {
+    if (added.has(m.id)) return true;
+    const tag = m.status === "resolved" ? `${m.kind}, resolved` : (m.kind === "promise" || m.kind === "conflict" ? `${m.kind}, open` : m.kind);
+    const line = `- (${tag}${formatHexAnnotation(m)}) ${m.text}`;
+    const cost = estimateTokens(line);
+    if (tokensUsed + cost > tokenBudget) return false;
+    lines.push(line);
+    tokensUsed += cost;
+    added.add(m.id);
+    return true;
+  };
+
+  // 1. Pinned moments
+  for (const m of pairMoments.filter(x => x.pinned)) addMomentLine(m);
+  // 2. Active promises & conflicts
+  for (const m of pairMoments.filter(x => !x.pinned && x.status === "active" && (x.kind === "promise" || x.kind === "conflict"))) addMomentLine(m);
+  // 3. Best remaining by score
+  const rest = pairMoments
+    .filter(x => !added.has(x.id))
+    .sort((a, b) => scoreMoment(b, nowTs, recentText) - scoreMoment(a, nowTs, recentText));
+  for (const m of rest) {
+    if (!addMomentLine(m)) break;
+  }
+
+  // 4. Facts, newest first
+  const factTexts: string[] = [];
+  for (let i = 0; i < pairFacts.length; i++) {
+    const f = pairFacts[i];
+    const line = `Known about ${personaName}: ${[...factTexts, f.text].join(" ")}`;
+    if (tokensUsed + estimateTokens(line) > tokenBudget) break;
+    factTexts.push(f.text);
+  }
+  if (factTexts.length > 0) lines.push(`Known about ${personaName}: ${factTexts.join(" ")}`);
+
+  lines.push(footer);
+  const block = lines.join("\n");
+  _blockCache[pk] = { block, builtAtTs: nowTs, revision: _dataRevision };
+  return block;
+}
+
+async function pushAllContextsAndSnapshots(state: RecallrState, forceRebuild: boolean = false): Promise<void> {
+  const pid = _persona.personaId;
+  const chatThreads: Array<{ threadId: string; body: string }> = [];
+  const storySections: Array<{ characterId: string; body: string }> = [];
+  const snapPairs: Array<{ from: string; to: string; baseType: string; stage: string; block: string }> = [];
+
+  const allCids = new Set<string>();
+  for (const pk of Object.keys(state.bonds)) {
+    const sp = splitPairKey(pk);
+    if (sp.pid === pid && sp.cid) allCids.add(sp.cid);
+  }
+  for (const m of state.moments) {
+    const sp = splitPairKey(m.pairKey);
+    if (sp.pid === pid && sp.cid) allCids.add(sp.cid);
+  }
+  for (const f of state.facts) {
+    const sp = splitPairKey(f.pairKey);
+    if (sp.pid === pid && sp.cid) allCids.add(sp.cid);
+  }
+
+  for (const cid of allCids) {
+    const pk = pairKeyFor(cid, pid);
+    const block = buildMemoryBlockForPair(state, pk, state.settings.chatTokenBudget, forceRebuild);
+    if (block) {
+      chatThreads.push({ threadId: threadIdFor(pid, cid), body: block });
+      if (storySections.length < 3) {
+        const storyBlock = buildMemoryBlockForPair(state, pk, state.settings.storyTokenBudget, forceRebuild);
+        if (storyBlock) storySections.push({ characterId: cid, body: storyBlock });
+      }
+    }
+    const bond = state.bonds[pk];
+    snapPairs.push({
+      from: cid,
+      to: pid,
+      baseType: bond?.baseType || "",
+      stage: bond?.stage || "",
+      block
+    });
+  }
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_CHAT,
+    header: "## Character Memories",
+    enabled: chatThreads.length > 0,
+    priority: CONTEXT_PRIORITY_CHAT,
+    target: "chat",
+    chatPlacement: "system",
+    threadSections: chatThreads,
+    sharedBody: "",
+    body: chatThreads.map(t => t.body).join("\n\n")
+  });
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_STORY,
+    header: "## Character Memories",
+    enabled: storySections.length > 0,
+    priority: CONTEXT_PRIORITY_STORY,
+    target: "story",
+    sections: storySections,
+    sharedBody: "",
+    body: storySections.map(s => s.body).join("\n\n")
+  });
+
+  await sendToHost({
+    type: "naiphone:memory:pushSnapshot",
+    pairs: snapPairs
+  });
+}
+
+// ============================================================================
+// Consolidation (fade oldest unpinned weight 1-2 moments when > 60)
+// ============================================================================
+
+async function runConsolidation(state: RecallrState, pk: string): Promise<number> {
+  if (!state.settings.consolidationEnabled) return 0;
+  const nowTs = _clock.currTimestamp || 0;
+  const bond = ensureBond(state, pk);
+  if (bond.lastConsolidatedTs > 0 && (nowTs - bond.lastConsolidatedTs) < 1440) return 0;
+  const live = state.moments.filter(m => m.pairKey === pk && m.status !== "faded");
+  if (live.length <= CONSOLIDATE_THRESHOLD) return 0;
+
+  const candidates = live
+    .filter(m => !m.pinned && m.weight <= 2 && !(m.hexMark && !m.hexMark.endedTs))
+    .sort((a, b) => (a.atTs || 0) - (b.atTs || 0));
+  const fadeCount = Math.min(candidates.length, live.length - CONSOLIDATE_THRESHOLD);
+  if (fadeCount <= 0) return 0;
+
+  const toFade = candidates.slice(0, fadeCount);
+  const snippets: string[] = [];
+  for (let i = 0; i < toFade.length; i++) {
+    toFade[i].status = "faded";
+    snippets.push(toFade[i].text);
+  }
+  const merged = snippets.slice(0, 6).join(" ");
+  bond.earlierHistory = safeStr(bond.earlierHistory ? `${bond.earlierHistory} ${merged}` : merged, 450);
+  bond.lastConsolidatedTs = nowTs;
+  _dataRevision++;
+  await saveState(state);
+  return fadeCount;
+}
+
+// ============================================================================
+// Passage Queue & Automated Extraction
+// ============================================================================
+
+async function flushPairQueue(state: RecallrState, pk: string): Promise<void> {
+  const q = _passageQueue[pk];
+  if (!q || q.length === 0) return;
+  const combined = q.map(x => x.text).join("\n");
+  const hasSignal = SIGNAL_RE.test(combined);
+  if (!hasSignal && q.length < QUEUE_FALLBACK_EXCHANGES) return;
+
+  const excerpt = q.slice(-12).map(x => x.text).join("\n").slice(0, 1800);
+  const msgIds = Array.from(new Set(q.reduce<string[]>((acc, x) => acc.concat(x.msgIds), []))).slice(-40);
+  const src = q[q.length - 1].source;
+  _passageQueue[pk] = [];
+
+  const { cid, pid } = splitPairKey(pk);
+  const bond = ensureBond(state, pk);
+  const hexMark = await readHexMark(cid);
+  const recentMoments = state.moments
+    .filter(m => m.pairKey === pk && m.status !== "faded")
+    .slice(0, 10)
+    .map(m => `${m.id} (${m.kind}): ${m.text}`)
+    .join("\n") || "(none)";
+
+  let prompt = INSTR_EXTRACT_DEFAULT
+    .replace(/\$\{CHAR_NAME\}/g, getContactName(cid))
+    .replace(/\$\{PERSONA_NAME\}/g, pid === _persona.personaId ? (_persona.displayName || "Player") : pid)
+    .replace("${BOND_STAGE}", bond.stage)
+    .replace("${HEX_NOTE}", hexMark ? `${hexMark.summary} (${hexMark.awareness})` : "none")
+    .replace("${RECENT_MOMENTS}", recentMoments)
+    .replace("${EXCERPT}", excerpt);
+
+  try {
+    const instr = await callHostRpc<any>("getLlmInstruction", {
+      key: INSTR_EXTRACT_KEY,
+      vars: {
+        CHAR_NAME: getContactName(cid),
+        PERSONA_NAME: _persona.displayName || "Player",
+        BOND_STAGE: bond.stage,
+        HEX_NOTE: hexMark ? `${hexMark.summary} (${hexMark.awareness})` : "none",
+        RECENT_MOMENTS: recentMoments,
+        EXCERPT: excerpt
+      }
+    }, 5000);
+    if (instr && typeof instr.text === "string" && instr.text.trim()) prompt = instr.text;
+  } catch {}
+
+  let genText = "";
+  try {
+    const gen = await callHostRpc<any>("budgetGenerate", { prompt, maxTokens: 320, tag: "recallr" }, 20000);
+    genText = String(gen?.text || gen?.output || "");
+  } catch {
+    return;
+  }
+  const sIdx = genText.indexOf("{");
+  const eIdx = genText.lastIndexOf("}");
+  if (sIdx < 0 || eIdx <= sIdx) return;
+  let parsed: any = null;
+  try { parsed = JSON.parse(genText.slice(sIdx, eIdx + 1)); } catch { return; }
+  if (!parsed || typeof parsed !== "object") return;
+
+  const nowTs = _clock.currTimestamp || 0;
+  let added = false;
+  if (Array.isArray(parsed.moments)) {
+    for (let i = 0; i < Math.min(3, parsed.moments.length); i++) {
+      const rm = parsed.moments[i];
+      const mText = safeStr(rm?.text, 200);
+      if (!mText) continue;
+      const rawKind = String(rm?.kind || "other").toLowerCase() as MomentKind;
+      const kind: MomentKind = MOMENT_KINDS.indexOf(rawKind) >= 0 ? rawKind : "other";
+      if (kind === "intimacy" && !isAdultAllowedForPair(cid, pid)) continue;
+      const weight = clamp(Math.round(Number(rm?.weight) || 3), 1, 5);
+      const mem: RecallrMoment = {
+        id: nextId("rc_m"),
+        pairKey: pk,
+        kind,
+        text: mText,
+        weight,
+        atTs: nowTs,
+        source: src,
+        sourceRef: { contactId: cid, msgIds },
+        status: "active",
+        pinned: false,
+        ...(hexMark ? { hexMark: { ...hexMark } } : {}),
+        createdAt: Date.now()
+      };
+      state.moments.unshift(mem);
+      await recordBranchItem({ id: mem.id, kind: "moment" });
+      if (weight >= 4 && state.settings.bigMomentBanner) {
+        toast(`${getContactName(cid)} will remember that.`, "info");
+      }
+      added = true;
+    }
+  }
+  if (Array.isArray(parsed.facts)) {
+    for (let i = 0; i < Math.min(3, parsed.facts.length); i++) {
+      const fText = safeStr(parsed.facts[i]?.text, 160);
+      if (!fText) continue;
+      const fact: RecallrFact = {
+        id: nextId("rc_f"),
+        pairKey: pk,
+        text: fText,
+        atTs: nowTs,
+        source: src,
+        sourceRef: { msgIds }
+      };
+      state.facts.unshift(fact);
+      await recordBranchItem({ id: fact.id, kind: "fact" });
+      added = true;
+    }
+  }
+  if (Array.isArray(parsed.resolvedIds)) {
+    for (const rid of parsed.resolvedIds) {
+      const target = state.moments.find(m => m.id === String(rid) && m.pairKey === pk);
+      if (target && target.status === "active") {
+        target.status = "resolved";
+        added = true;
+      }
+    }
+  }
+  if (typeof parsed.newStage === "string" && parsed.newStage.trim()) {
+    bond.stage = safeStr(parsed.newStage, 80);
+    bond.updatedTs = nowTs;
+    added = true;
+  }
+
+  if (added) {
+    state.moments = state.moments.slice(0, MAX_MOMENTS_PER_PAIR * 10);
+    state.facts = state.facts.slice(0, MAX_FACTS_PER_PAIR * 10);
+    _dataRevision++;
+    await runConsolidation(state, pk);
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    if (_isOpen) await renderScreen();
+  }
+}
+
+async function handleNarrativePassage(data: any): Promise<void> {
+  const text = safeStr(data?.text, 1600);
+  if (!text) return;
+  const state = await loadState();
+  const source: MomentSource = data?.source === "story" ? "story" : "texting";
+  if (source === "story" && !state.settings.detectStory) return;
+  if (source !== "story" && !state.settings.detectChat) return;
+
+  const tid = String(data?.threadId || "");
+  if (tid) _recentThreadText[tid] = text.slice(-600);
+  const msgIds: string[] = Array.isArray(data?.msgIds) ? data.msgIds.map(String) : [];
+  const charIds: string[] = Array.isArray(data?.characterIds) ? data.characterIds.map(String) : [];
+  const targets = charIds.length > 0
+    ? charIds.filter(id => id && id !== _persona.personaId && id !== PROTAGONIST_ID)
+    : getNonGroupContacts()
+        .filter(c => {
+          const n = String(c.displayName || "").toLowerCase();
+          return n.length >= 2 && text.toLowerCase().indexOf(n) !== -1;
+        })
+        .map(c => String(c.lorebookId));
+
+  // Flush previous thread queue on thread switch
+  if (tid && _lastActiveThreadId && _lastActiveThreadId !== tid) {
+    for (const pk of Object.keys(_passageQueue)) {
+      if ((_passageQueue[pk] || []).length > 0) await flushPairQueue(state, pk);
+    }
+  }
+  if (tid) _lastActiveThreadId = tid;
+
+  for (let i = 0; i < targets.length; i++) {
+    const cid = targets[i];
+    const pk = pairKeyFor(cid, _persona.personaId);
+    if (!_passageQueue[pk]) _passageQueue[pk] = [];
+    _passageQueue[pk].push({ text, msgIds, source });
+    if (_passageQueue[pk].length > MAX_QUEUE_LEN) _passageQueue[pk].shift();
+    if (source === "story" || _passageQueue[pk].length >= QUEUE_FLUSH_EXCHANGES) {
+      await flushPairQueue(state, pk);
+    }
+  }
+}
+
+// ============================================================================
+// Cross-App naiphone:memory:add & Old Summary Import
+// ============================================================================
+
+async function handleMemoryAdd(msg: any): Promise<void> {
+  const cid = String(msg?.characterId || "");
+  const pid = String(msg?.personaId || _persona.personaId || PROTAGONIST_ID);
+  const mText = safeStr(msg?.text, 200);
+  if (!cid || !mText) return;
+  const rawKind = String(msg?.kind || "other").toLowerCase() as MomentKind;
+  const kind: MomentKind = MOMENT_KINDS.indexOf(rawKind) >= 0 ? rawKind : "other";
+  if (kind === "intimacy" && !isAdultAllowedForPair(cid, pid)) return;
+
+  const state = await loadState();
+  const pk = msg?.pairKey ? String(msg.pairKey) : pairKeyFor(cid, pid);
+  const eventId = safeStr(msg?.eventId || msg?.sourceRef?.eventId || "", 80);
+  if (eventId && state.moments.some(m => m.eventId === eventId)) return;
+  if (state.moments.some(m => m.pairKey === pk && m.text.toLowerCase() === mText.toLowerCase())) return;
+
+  const hexMark = await readHexMark(cid);
+  const weight = clamp(Math.round(Number(msg?.weight) || 3), 1, 5);
+  const nowTs = Number(msg?.atTs) || _clock.currTimestamp || 0;
+  ensureBond(state, pk);
+  state.moments.unshift({
+    id: nextId("rc_app"),
+    pairKey: pk,
+    kind,
+    text: mText,
+    weight,
+    atTs: nowTs,
+    source: "app",
+    sourceRef: { appId: safeStr(msg?.sourceRef?.appId || msg?.source || "app", 40) },
+    status: "active",
+    pinned: false,
+    ...(hexMark ? { hexMark: { ...hexMark } } : {}),
+    createdAt: Date.now(),
+    ...(eventId ? { eventId } : {})
+  });
+  _dataRevision++;
+  await saveState(state);
+  if (weight >= 4 && state.settings.bigMomentBanner) {
+    toast(`${getContactName(cid)} will remember that.`, "info");
+  }
+  await pushAllContextsAndSnapshots(state, true);
+  if (_isOpen) await renderScreen();
+}
+
+async function checkPendingSummaries(state: RecallrState): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getThreadSummaries", {}, 6000);
+    const list: any[] = Array.isArray(res?.summaries) ? res.summaries : [];
+    const seen = new Set(state.importedSummaryIds);
+    _pendingSummariesCount = list.filter(s => s && s.msgId && !seen.has(String(s.msgId))).length;
+  } catch {}
+}
+
+async function importOldSummaries(state: RecallrState): Promise<number> {
+  let list: any[] = [];
+  try {
+    const res = await callHostRpc<any>("getThreadSummaries", {}, 8000);
+    list = Array.isArray(res?.summaries) ? res.summaries : [];
+  } catch {
+    return 0;
+  }
+  const seen = new Set(state.importedSummaryIds);
+  let imported = 0;
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (!s || !s.msgId || seen.has(String(s.msgId))) continue;
+    const cid = String(s.contactId || "");
+    if (!cid) continue;
+    const pk = pairKeyFor(cid, _persona.personaId);
+    const cleaned = safeStr(String(s.text || "").replace(/^\[\s*❗\s*Summary:\s*/i, "").replace(/\]\s*$/, ""), 200);
+    if (!cleaned) continue;
+    ensureBond(state, pk);
+    state.moments.unshift({
+      id: nextId("rc_sum"),
+      pairKey: pk,
+      kind: "milestone",
+      text: cleaned,
+      weight: 3,
+      atTs: Number(s.timestamp) || _clock.currTimestamp || 0,
+      source: "player",
+      sourceRef: { contactId: cid, summaryMsgId: String(s.msgId) },
+      status: "active",
+      pinned: false,
+      createdAt: Date.now()
+    });
+    state.importedSummaryIds.push(String(s.msgId));
+    seen.add(String(s.msgId));
+    imported++;
+  }
+  _pendingSummariesCount = 0;
+  if (imported > 0) {
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+  }
+  return imported;
+}
+
+// ============================================================================
+// Lorebook Export / Import (<<<RECALLR_DATA>>>)
+// ============================================================================
+
+function exportLorebookBlock(state: RecallrState): string {
+  const lines: string[] = ["## APP IGNORE", RECALLR_DATA_START];
+  for (const pk of Object.keys(state.bonds)) {
+    const b = state.bonds[pk];
+    lines.push(`[BOND: ${pk}]`);
+    if (b.baseType) lines.push(`baseType: ${b.baseType}`);
+    lines.push(`stage: ${b.stage}`);
+    if (b.summary) lines.push(`summary: ${b.summary}`);
+    lines.push("");
+  }
+  for (const m of state.moments.slice(0, 60)) {
+    if (m.status === "faded") continue;
+    lines.push(`[MOMENT: ${m.pairKey}]`);
+    lines.push(`kind: ${m.kind}`);
+    lines.push(`weight: ${m.weight}`);
+    lines.push(`pinned: ${m.pinned ? "true" : "false"}`);
+    lines.push(`status: ${m.status}`);
+    lines.push(`text: ${m.text}`);
+    lines.push("");
+  }
+  lines.push(RECALLR_DATA_END);
+  return lines.join("\n");
+}
+
+function importLorebookBlock(state: RecallrState, rawText: string): number {
+  const sIdx = String(rawText || "").indexOf(RECALLR_DATA_START);
+  const eIdx = String(rawText || "").indexOf(RECALLR_DATA_END);
+  if (sIdx < 0 || eIdx <= sIdx) return 0;
+  const body = rawText.slice(sIdx + RECALLR_DATA_START.length, eIdx);
+  const lines = body.split(/\r?\n/);
+  let section: "none" | "bond" | "moment" = "none";
+  let curPk = "";
+  let cur: Record<string, string> = {};
+  let count = 0;
+
+  const flush = () => {
+    if (!curPk) return;
+    if (section === "bond") {
+      const b = ensureBond(state, curPk, cur.baseType || "");
+      if (cur.baseType) b.baseType = safeStr(cur.baseType, 48);
+      if (cur.stage) b.stage = safeStr(cur.stage, 120);
+      if (cur.summary) b.summary = safeStr(cur.summary, 400);
+      count++;
+    } else if (section === "moment" && cur.text) {
+      const rawKind = String(cur.kind || "other").toLowerCase() as MomentKind;
+      const kind: MomentKind = MOMENT_KINDS.indexOf(rawKind) >= 0 ? rawKind : "other";
+      const { cid, pid } = splitPairKey(curPk);
+      if (kind !== "intimacy" || isAdultAllowedForPair(cid, pid)) {
+        state.moments.unshift({
+          id: nextId("rc_imp"),
+          pairKey: curPk,
+          kind,
+          text: safeStr(cur.text, 200),
+          weight: clamp(Number(cur.weight) || 3, 1, 5),
+          atTs: _clock.currTimestamp || 0,
+          source: "player",
+          sourceRef: {},
+          status: cur.status === "resolved" ? "resolved" : "active",
+          pinned: cur.pinned === "true",
+          createdAt: Date.now()
+        });
+        count++;
+      }
+    }
+    section = "none";
+    curPk = "";
+    cur = {};
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i].trim();
+    if (!ln) continue;
+    const bm = ln.match(/^\[BOND:\s*(.+?)\]$/i);
+    if (bm) { flush(); section = "bond"; curPk = bm[1].trim(); continue; }
+    const mm = ln.match(/^\[MOMENT:\s*(.+?)\]$/i);
+    if (mm) { flush(); section = "moment"; curPk = mm[1].trim(); continue; }
+    const kv = ln.match(/^([a-zA-Z_]+):\s*(.+)$/);
+    if (kv && section !== "none") cur[kv[1]] = kv[2].trim();
+  }
+  flush();
+  if (count > 0) _dataRevision++;
+  return count;
+}
+
+// ============================================================================
+// UI Helpers & Screens (380x600 Phone Window)
+// ============================================================================
+
+const ui = {
+  col: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "column", ...(id ? { id } : {}), style, content }),
+  row: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "row", ...(id ? { id } : {}), style, content }),
+  box: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "box", ...(id ? { id } : {}), style, content }),
+  text: (text: string, style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "text", ...(id ? { id } : {}), text, style }),
+  btn: (text: string, actionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "button", text, actionId, ...opts }),
+  input: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "textInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  textarea: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "multilineTextInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  check: (fieldKey: string, label: string, initialValue: boolean, changeActionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "checkboxInput", fieldKey, label, initialValue, changeActionId, immediate: true, ...opts })
+};
+
+function pill(label: string, bg: string, color: string = "#ffffff"): ExtUiNode {
+  return ui.box([ui.text(label, { fontSize: "9px", fontWeight: "700", color, margin: "0" })], {
+    background: bg, borderRadius: "999px", padding: "2px 6px", display: "inline-flex", alignItems: "center"
+  });
+}
+
+function buildPeopleScreen(state: RecallrState): ExtUiNode {
+  const pid = _persona.personaId;
+  const contacts = getNonGroupContacts();
+
+  const header = ui.row([
+    ui.text("🧠 Recallr", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.btn("Timeline", "nav:timeline", { style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } }),
+    ui.btn("⚙", "nav:settings", { style: { background: "rgba(148,163,184,0.2)", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px" } })
+  ], { alignItems: "center", gap: "5px", padding: "10px 10px 6px" });
+
+  const subBar = ui.row([
+    ui.text(`Persona: ${_persona.displayName || "Player"} • ${state.settings.chatTokenBudget} tok/reply`, { fontSize: "10px", color: "#94a3b8", flex: "1", margin: "0" })
+  ], { padding: "0 10px 8px" });
+
+  const banners: ExtUiNode[] = [];
+  if (_pendingSummariesCount > 0) {
+    banners.push(ui.box([
+      ui.row([
+        ui.text(`Import ${_pendingSummariesCount} old chat summar${_pendingSummariesCount === 1 ? "y" : "ies"}?`, { fontSize: "11px", color: "#e0e7ff", flex: "1", margin: "0" }),
+        ui.btn("Import", "summaries:import", { style: { background: "#4f46e5", color: "#fff", border: "none", borderRadius: "6px", padding: "3px 9px", fontSize: "10px", fontWeight: "700" } })
+      ], { alignItems: "center", gap: "6px" })
+    ], { background: "rgba(55,48,163,0.4)", border: "1px solid rgba(129,140,248,0.4)", borderRadius: "8px", padding: "8px", margin: "0 10px 8px" }));
+  }
+
+  const rows: ExtUiNode[] = [];
+  if (contacts.length === 0) {
+    rows.push(ui.text("No contacts found yet.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "16px" }));
+  } else {
+    for (let i = 0; i < contacts.length; i++) {
+      const cid = String(contacts[i].lorebookId);
+      const pk = pairKeyFor(cid, pid);
+      const bond = state.bonds[pk];
+      const count = state.moments.filter(m => m.pairKey === pk && m.status !== "faded").length;
+      const openCount = state.moments.filter(m => m.pairKey === pk && m.status === "active" && (m.kind === "promise" || m.kind === "conflict")).length;
+      rows.push(ui.btn("", "person:open", {
+        payload: { contactId: cid },
+        style: { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)", borderRadius: "10px", padding: "8px 10px", textAlign: "left", width: "100%" },
+        content: [
+          ui.col([
+            ui.row([
+              ui.text(getContactName(cid), { fontSize: "13px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+              pill(`${count} mem`, "#0f766e"),
+              ...(openCount > 0 ? [pill(`${openCount} open`, "#b45309")] : [])
+            ], { alignItems: "center", gap: "4px" }),
+            ui.text(bond?.stage || "No bond stage recorded yet", { fontSize: "10px", color: "#94a3b8", margin: "2px 0 0" })
+          ], { gap: "0px" })
+        ]
+      }));
+    }
+  }
+
+  return ui.col([header, subBar, ...banners, ui.col(rows, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })], {
+    width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc"
+  });
+}
+
+function buildDetailScreen(state: RecallrState, cid: string): ExtUiNode {
+  const pk = pairKeyFor(cid, _persona.personaId);
+  const bond = ensureBond(state, pk);
+  const adultOk = isAdultAllowedForPair(cid, _persona.personaId);
+  const moments = state.moments.filter(m => m.pairKey === pk && m.status !== "faded" && (m.kind !== "intimacy" || adultOk));
+  const faded = state.moments.filter(m => m.pairKey === pk && m.status === "faded");
+  const facts = state.facts.filter(f => f.pairKey === pk);
+
+  const header = ui.row([
+    ui.btn("‹", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
+    ui.text(getContactName(cid), { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ...(bond.baseType ? [pill(bond.baseType, "#3730a3")] : [])
+  ], { alignItems: "center", gap: "6px", padding: "8px 10px 6px" });
+
+  return ui.col([
+    header,
+    ui.col([
+      ui.box([
+        ui.text("Bond Summary", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+        ui.input("bond_stage", _bondStageDraft || bond.stage, "Stage (e.g. close friends)", { style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" } }),
+        ui.textarea("bond_summary", _bondSummaryDraft || bond.summary, "2-3 sentence summary of this bond...", { style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" } }),
+        ui.btn("Save Bond", "bond:save", { payload: { contactId: cid }, style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("+ Add Memory", { fontSize: "11px", fontWeight: "700", color: "#a5b4fc", margin: "0 0 4px" }),
+        ui.row([
+          ui.btn(`Kind: ${_addKindDraft}`, "moment:cycle-kind", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px", fontSize: "10px" } }),
+          ui.btn(`Weight: ${_addWeightDraft}`, "moment:cycle-weight", { style: { background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } })
+        ], { gap: "4px", marginBottom: "4px" }),
+        ui.textarea("add_moment", _addMomentText, "One past-tense sentence from their view...", { style: { width: "100%", height: "42px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" } }),
+        ui.btn("+ Save Memory", "moment:add", { payload: { contactId: cid }, style: { width: "100%", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ...moments.map(m => ui.box([
+        ui.row([
+          pill(`${m.kind} • w${m.weight}`, m.status === "resolved" ? "#14532d" : (m.kind === "conflict" ? "#991b1b" : "#3730a3")),
+          ...(m.pinned ? [pill("📌 pinned", "#0f766e")] : []),
+          ...(m.hexMark ? [pill("hex", "#7c2d12")] : [])
+        ], { gap: "4px", flexWrap: "wrap", marginBottom: "4px" }),
+        ui.text(`${m.text}${formatHexAnnotation(m)}`, { fontSize: "11px", color: "#e2e8f0", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn(m.pinned ? "Unpin" : "Pin", "moment:pin", { payload: { id: m.id }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } }),
+          ui.btn(m.status === "resolved" ? "Reopen" : "Resolve", "moment:resolve", { payload: { id: m.id }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } }),
+          ui.btn("Delete", "moment:delete", { payload: { id: m.id }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } })
+        ], { gap: "4px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })),
+
+      ui.box([
+        ui.text(`Known Facts (${facts.length})`, { fontSize: "11px", fontWeight: "700", color: "#fde68a", margin: "0 0 4px" }),
+        ui.row([
+          ui.input("add_fact", _addFactText, "e.g. Hates cilantro", { style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px" } }),
+          ui.btn("+ Add", "fact:add", { payload: { contactId: cid }, style: { background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } })
+        ], { gap: "4px", marginBottom: "4px" }),
+        ...facts.map(f => ui.row([
+          ui.text(`• ${f.text}`, { fontSize: "10px", color: "#e2e8f0", flex: "1", margin: "0" }),
+          ui.btn("×", "fact:delete", { payload: { id: f.id }, style: { background: "transparent", color: "#fca5a5", border: "none", fontSize: "11px" } })
+        ], { alignItems: "center" }))
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ...(faded.length > 0 ? [{
+        kind: "collapsibleSection" as const,
+        title: `Faded Memories (${faded.length})`,
+        initialCollapsed: true,
+        content: faded.map(m => ui.text(`(${m.kind}) ${m.text}`, { fontSize: "10px", color: "#94a3b8", margin: "2px 0" }))
+      }] : [])
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildTimelineScreen(state: RecallrState): ExtUiNode {
+  const pid = _persona.personaId;
+  const items = state.moments
+    .filter(m => splitPairKey(m.pairKey).pid === pid && m.status !== "faded")
+    .sort((a, b) => (b.atTs || 0) - (a.atTs || 0))
+    .slice(0, 40);
+
+  return ui.col([
+    ui.row([
+      ui.btn("‹ Back", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.text("Memory Timeline", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+    ui.col(
+      items.length > 0
+        ? items.map(m => ui.box([
+          ui.text(`${getContactName(splitPairKey(m.pairKey).cid)} • ${m.kind}`, { fontSize: "10px", fontWeight: "700", color: "#5eead4", margin: "0 0 2px" }),
+          ui.text(m.text, { fontSize: "11px", color: "#e2e8f0", margin: "0" })
+        ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }))
+        : [ui.text("No memories recorded yet for this persona.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "16px" })],
+      { gap: "6px", padding: "0 10px 14px", overflowY: "auto" }
+    )
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildSettingsScreen(state: RecallrState): ExtUiNode {
+  const s = state.settings;
+  return ui.col([
+    ui.row([
+      ui.btn("‹ Back", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.text("Recallr Settings", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+
+    ui.col([
+      ui.box([
+        ui.text("Reply Token Budget", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([250, 400, 600].map(b =>
+          ui.btn(`${b}`, "settings:budget", {
+            payload: { budget: b },
+            style: { flex: "1", background: s.chatTokenBudget === b ? "#0f766e" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "11px" }
+          })
+        ), { gap: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Options", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.check("opt_dchat", "Auto-detect in chats", s.detectChat, "settings:toggle", { payload: { key: "detectChat" } }),
+        ui.check("opt_dstory", "Auto-detect in story", s.detectStory, "settings:toggle", { payload: { key: "detectStory" } }),
+        ui.check("opt_banner", "Banner for big memories (w4-5)", s.bigMomentBanner, "settings:toggle", { payload: { key: "bigMomentBanner" } }),
+        ui.check("opt_consol", "Consolidation (fade low-weight > 60)", s.consolidationEnabled, "settings:toggle", { payload: { key: "consolidationEnabled" } }),
+        ui.btn("Import Old Chat Summaries", "summaries:import", { style: { width: "100%", marginTop: "6px", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Lorebook Data (<<<RECALLR_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<RECALLR_DATA>>> here...", {
+          style: { width: "100%", height: "74px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+        }),
+        ui.row([
+          ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+        ], { gap: "6px", marginTop: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+async function renderScreen(): Promise<void> {
+  if (!_isOpen) return;
+  const state = await loadState();
+  let root: ExtUiNode;
+  if (_screen === "settings") root = buildSettingsScreen(state);
+  else if (_screen === "timeline") root = buildTimelineScreen(state);
+  else if (_screen === "detail" && _selectedCid) root = buildDetailScreen(state, _selectedCid);
+  else root = buildPeopleScreen(state);
+
+  await sendToHost({
+    type: "app:render",
+    appId: APP_ID,
+    windowTitle: "Recallr",
+    statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true },
+    root
+  });
+}
+
+// ============================================================================
+// UI Events Handler
+// ============================================================================
+
+async function handleAppEvent(data: any): Promise<void> {
+  const actionId = String(data?.actionId || "");
+  const payload = data?.payload || {};
+  const drafts = data?.drafts || {};
+  if (typeof drafts.add_moment === "string") _addMomentText = drafts.add_moment;
+  if (typeof drafts.add_fact === "string") _addFactText = drafts.add_fact;
+  if (typeof drafts.bond_stage === "string") _bondStageDraft = drafts.bond_stage;
+  if (typeof drafts.bond_summary === "string") _bondSummaryDraft = drafts.bond_summary;
+  if (typeof drafts.lore_block === "string") _loreDataDraft = drafts.lore_block;
+
+  const state = await loadState();
+
+  if (actionId === "nav:people") { _screen = "people"; await renderScreen(); return; }
+  if (actionId === "nav:timeline") { _screen = "timeline"; await renderScreen(); return; }
+  if (actionId === "nav:settings") { _screen = "settings"; await renderScreen(); return; }
+  if (actionId === "person:open") {
+    _selectedCid = String(payload.contactId || "");
+    const b = ensureBond(state, pairKeyFor(_selectedCid, _persona.personaId));
+    _bondStageDraft = b.stage;
+    _bondSummaryDraft = b.summary;
+    _screen = "detail";
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:budget") {
+    state.settings.chatTokenBudget = clamp(Number(payload.budget) || 400, 150, 1200);
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:toggle") {
+    const k = String(payload.key || "");
+    if (["detectChat", "detectStory", "bigMomentBanner", "consolidationEnabled"].includes(k)) {
+      (state.settings as any)[k] = data?.value === true;
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "summaries:import") {
+    const n = await importOldSummaries(state);
+    toast(n > 0 ? `Imported ${n} summary memor${n === 1 ? "y" : "ies"}.` : "No new summaries to import.", n > 0 ? "success" : "info");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "bond:save") {
+    const cid = String(payload.contactId || _selectedCid);
+    const pk = pairKeyFor(cid, _persona.personaId);
+    const b = ensureBond(state, pk);
+    b.stage = safeStr(drafts.bond_stage || _bondStageDraft, 120) || b.stage;
+    b.summary = safeStr(drafts.bond_summary || _bondSummaryDraft, 400);
+    b.updatedTs = _clock.currTimestamp || 0;
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    toast("Bond summary saved.", "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "moment:cycle-kind") {
+    _addKindDraft = MOMENT_KINDS[(MOMENT_KINDS.indexOf(_addKindDraft) + 1) % MOMENT_KINDS.length];
+    await renderScreen();
+    return;
+  }
+  if (actionId === "moment:cycle-weight") {
+    _addWeightDraft = _addWeightDraft >= 5 ? 1 : _addWeightDraft + 1;
+    await renderScreen();
+    return;
+  }
+  if (actionId === "moment:add") {
+    const cid = String(payload.contactId || _selectedCid);
+    const text = safeStr(drafts.add_moment || _addMomentText, 200);
+    if (!cid || !text) { toast("Write a memory first.", "warning"); return; }
+    if (_addKindDraft === "intimacy" && !isAdultAllowedForPair(cid, _persona.personaId)) {
+      toast("Intimacy memories require adult content and known-adult characters.", "warning");
+      return;
+    }
+    const pk = pairKeyFor(cid, _persona.personaId);
+    ensureBond(state, pk);
+    state.moments.unshift({
+      id: nextId("rc_p"),
+      pairKey: pk,
+      kind: _addKindDraft,
+      text,
+      weight: _addWeightDraft,
+      atTs: _clock.currTimestamp || 0,
+      source: "player",
+      sourceRef: { contactId: cid },
+      status: "active",
+      pinned: false,
+      createdAt: Date.now()
+    });
+    _addMomentText = "";
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    toast("Memory added.", "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "moment:pin") {
+    const m = state.moments.find(x => x.id === String(payload.id || ""));
+    if (m) { m.pinned = !m.pinned; _dataRevision++; await saveState(state); await pushAllContextsAndSnapshots(state, true); await renderScreen(); }
+    return;
+  }
+  if (actionId === "moment:resolve") {
+    const m = state.moments.find(x => x.id === String(payload.id || ""));
+    if (m) { m.status = m.status === "resolved" ? "active" : "resolved"; _dataRevision++; await saveState(state); await pushAllContextsAndSnapshots(state, true); await renderScreen(); }
+    return;
+  }
+  if (actionId === "moment:delete") {
+    state.moments = state.moments.filter(x => x.id !== String(payload.id || ""));
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "fact:add") {
+    const cid = String(payload.contactId || _selectedCid);
+    const text = safeStr(drafts.add_fact || _addFactText, 160);
+    if (!cid || !text) return;
+    state.facts.unshift({ id: nextId("rc_f"), pairKey: pairKeyFor(cid, _persona.personaId), text, atTs: _clock.currTimestamp || 0, source: "player" });
+    _addFactText = "";
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "fact:delete") {
+    state.facts = state.facts.filter(x => x.id !== String(payload.id || ""));
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "lore:export") {
+    _loreDataDraft = exportLorebookBlock(state);
+    toast("Exported <<<RECALLR_DATA>>> block.", "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "lore:import") {
+    const n = importLorebookBlock(state, _loreDataDraft);
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    toast(n > 0 ? `Imported ${n} record(s).` : "No valid <<<RECALLR_DATA>>> block.", n > 0 ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+}
+
+// ============================================================================
+// Incoming Message Router & Initialization
+// ============================================================================
+
+async function onMessage(arg0: any, arg1?: any): Promise<void> {
+  const env = unwrapEnvelope(arg0, arg1);
+  if (!env || !env.data || typeof env.data !== "object") return;
+  const msg = env.data;
+  const type = String(msg.type || "");
+  const selfId = getOwnScriptId();
+  if (env.fromScriptId && env.fromScriptId === selfId) return;
+  if (typeof msg.targetScriptId === "string" && msg.targetScriptId && msg.targetScriptId !== selfId) return;
+  if (msg.protocol !== NAIPHONE_EXT_PROTOCOL && type.indexOf("naiphone:") !== 0) return;
+
+  if (type === "host:ready" || type === "naiphone:core:ready") {
+    _hostScriptId = String(msg.hostScriptId || msg.coreScriptId || msg.senderScriptId || env.fromScriptId || _hostScriptId);
+    _hostConnected = true;
+    if (typeof msg.adultContentEnabled === "boolean") _adultContent = msg.adultContentEnabled;
+    await registerApp();
+    return;
+  }
+
+  if (type === "app:registered") {
+    if (msg.appId && msg.appId !== APP_ID) return;
+    _hostScriptId = String(msg.hostScriptId || msg.coreScriptId || env.fromScriptId || _hostScriptId);
+    _hostConnected = true;
+    await refreshContactsAndAdult();
+    await registerInstructions();
+    const state = await loadState();
+    await reconcileBranchUndo(state);
+    await syncBaseRelationships(state);
+    await checkPendingSummaries(state);
+    try {
+      const clk = await callHostRpc<any>("getClockState", {}, 5000);
+      if (clk && clk.clock) {
+        _clock.enabled = clk.clock.enabled !== false;
+        _clock.currTimestamp = Number(clk.currTimestamp) || _clock.currTimestamp;
+        _clock.hour = Number(clk.clock.hour) || _clock.hour;
+        _clock.minute = Number(clk.clock.minute) || _clock.minute;
+        _clock.formatted = String(clk.clock.formatted || _clock.formatted);
+      }
+    } catch {}
+    await pushAllContextsAndSnapshots(state, true);
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  if (type === "rpc:response") {
+    const reqId = String(msg.requestId || "");
+    const pending = _pendingRpcs.get(reqId);
+    if (!pending) return;
+    _pendingRpcs.delete(reqId);
+    clearScriptTimer(pending.timer);
+    if (msg.ok) pending.resolve(msg.result);
+    else pending.reject(new Error(String(msg.error || "RPC failed")));
+    return;
+  }
+
+  if (type === "app:open") {
+    if (msg.appId && msg.appId !== APP_ID) return;
+    _isOpen = true;
+    if (msg.context && typeof msg.context.adultContentEnabled === "boolean") _adultContent = msg.context.adultContentEnabled;
+    await refreshContactsAndAdult();
+    const state = await loadState();
+    await reconcileBranchUndo(state);
+    await checkPendingSummaries(state);
+    await renderScreen();
+    return;
+  }
+
+  if (type === "app:open-settings") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = true; _screen = "settings"; await renderScreen(); return; }
+  if (type === "app:leave") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = false; return; }
+  if (type === "app:event") { if (msg.appId && msg.appId !== APP_ID) return; await handleAppEvent(msg); return; }
+
+  if (type === "host:adult-changed") {
+    _adultContent = msg.adultContentEnabled === true;
+    _dataRevision++;
+    await pushAllContextsAndSnapshots(await loadState(), true);
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  if (type === "naiphone:clock:tick") {
+    const nextTs = Number(msg.currTimestamp);
+    if (Number.isFinite(nextTs) && nextTs > 0) _clock.currTimestamp = Math.floor(nextTs);
+    if (msg.clock) {
+      _clock.enabled = msg.clock.enabled !== false;
+      _clock.hour = Number(msg.clock.hour) || 0;
+      _clock.minute = Number(msg.clock.minute) || 0;
+      _clock.formatted = String(msg.clock.formatted || _clock.formatted);
+    }
+    const state = await loadState();
+    let hexChanged = false;
+    for (const c of getNonGroupContacts()) {
+      if (await markEndedHexes(state, String(c.lorebookId))) hexChanged = true;
+    }
+    if (hexChanged) { _dataRevision++; await saveState(state); }
+    await pushAllContextsAndSnapshots(state, false);
+    return;
+  }
+
+  if (type === "naiphone:narrative:passage") { await handleNarrativePassage(msg); return; }
+  if (type === "naiphone:memory:add") { await handleMemoryAdd(msg); return; }
+  if (type === "naiphone:memory:baseChanged") { await handleBaseChanged(msg); return; }
+
+  if (type === "naiphone:persona:changed") {
+    const newPid = String(msg.personaId || "");
+    if (!newPid || newPid === _persona.personaId) return;
+    _persona = { personaId: newPid, displayName: String(msg.displayName || "Player") };
+    _dataRevision++;
+    await refreshContactsAndAdult();
+    const state = await loadState();
+    await syncBaseRelationships(state);
+    await pushAllContextsAndSnapshots(state, true);
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  if (type === "naiphone:contacts:changed") {
+    await refreshContactsAndAdult();
+    const state = await loadState();
+    await pushAllContextsAndSnapshots(state, true);
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  if (type === "naiphone:thread:messagesRemoved") {
+    const removedIds: string[] = Array.isArray(msg.msgIds) ? msg.msgIds.map(String) : [];
+    if (removedIds.length === 0) return;
+    const remSet = new Set(removedIds);
+    const state = await loadState();
+    const prevM = state.moments.length;
+    state.moments = state.moments.filter(m => !Array.isArray(m.sourceRef?.msgIds) || !m.sourceRef.msgIds.some(id => remSet.has(id)));
+    const prevF = state.facts.length;
+    state.facts = state.facts.filter(f => !Array.isArray(f.sourceRef?.msgIds) || !f.sourceRef.msgIds.some(id => remSet.has(id)));
+    if (state.moments.length !== prevM || state.facts.length !== prevF) {
+      _dataRevision++;
+      await saveState(state);
+      await pushAllContextsAndSnapshots(state, true);
+      if (_isOpen) await renderScreen();
+    }
+    return;
+  }
+}
+
+(async function initRecallr() {
+  try {
+    if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
+      api.v1.messaging.onMessage((a: any, b?: any) => { void onMessage(a, b); });
+    }
+  } catch {}
+  try {
+    if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+      api.v1.hooks.register("onScriptsLoaded", () => { void discoverHost(); });
+      api.v1.hooks.register("onHistoryNavigated", () => {
+        void (async () => {
+          const state = await loadState();
+          await reconcileBranchUndo(state);
+          await pushAllContextsAndSnapshots(state, true);
+          if (_isOpen) await renderScreen();
+        })();
+      });
+    }
+  } catch {}
+  await loadState();
+  await discoverHost();
+  setScriptTimer(() => { if (!_hostConnected) void discoverHost(); }, 1500);
+})();

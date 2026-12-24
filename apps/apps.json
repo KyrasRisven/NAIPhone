@@ -90,6 +90,15 @@
       "about": "Consumables, drinks, room auras, intoxication, and sleep depth: onset-peak-fade effects, hangovers, and wake checks, with optional adult tonics when adult content is on."
     },
     {
+      "id": "recallr",
+      "name": "Recallr",
+      "emoji": "🧠",
+      "version": "1.0.0",
+      "file": "apps/recallr/NAIPhone-ExtApp-Recallr.naiscript",
+      "lorebookDoc": "apps/recallr/Recallr-Lorebook-Data-Format.md",
+      "about": "Lasting character memories (Hook F): key moments, promises, conflicts, facts, bond summaries, Hex marks, and old summary imports across Messenger and the story."
+    },
+    {
       "id": "pulse",
       "name": "Pulse",
       "emoji": "💓",
