@@ -738,7 +738,59 @@ async function runTests() {
     console.log("PASS 13: Linked external items, 🔗 badge, strength signals, cadence updates & unregister");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (13/13)");
+  // 14. Topical zone picker modal, adult-gated zones, chosen zone in context/Pulse/defaultZone preservation
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "grounded" });
+
+    // Topical items use cabinet:pick-zone while non-topical keep cabinet:apply
+    const btns = [];
+    (function walk(n) {
+      if (!n) return;
+      if (n.kind === "button" && n.payload?.itemId) btns.push(n);
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    })(h.host.lastRender.root);
+    assert.equal(btns.find(b => b.payload.itemId === "massage_oil")?.actionId, "cabinet:pick-zone");
+    assert.equal(btns.find(b => b.payload.itemId === "coffee")?.actionId, "cabinet:apply");
+
+    // Adult zone picker includes safe + adult zones and 16px custom input
+    await h.act("cabinet:pick-zone", { itemId: "massage_oil", contactId: "char_mira" });
+    assert.equal(h.host.lastModal.modalId, "tonic_zone_picker");
+    const adultTxt = collectText({ content: h.host.lastModal.content });
+    assert.ok(adultTxt.includes("shoulders") && adultTxt.includes("inner thighs"), "Adult zone picker must show safe + adult spots");
+    const czInput = h.host.lastModal.content.find(n => n.fieldKey === "custom_zone");
+    assert.equal(czInput?.style?.fontSize, "16px");
+
+    // Underage zone picker hides adult zones
+    await h.act("cabinet:pick-zone", { itemId: "massage_oil", contactId: "char_kid" });
+    const kidTxt = collectText({ content: h.host.lastModal.content });
+    assert.ok(kidTxt.includes("shoulders") && !kidTxt.includes("inner thighs") && !kidTxt.includes("chest"), "Underage zone picker must hide adult spots");
+
+    // Applying warming_gel to chosen zone "hips" records zone, injects into context, and pushes into Pulse erogenousAdd once onset starts
+    await h.act("cabinet:apply", { itemId: "warming_gel", contactId: "char_mira", zone: "hips" });
+    const eff = h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects[0];
+    assert.equal(eff.zone, "hips");
+    assert.ok(h.host.contextSlots.tonic_intimate.body.includes("on hips"));
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1005, deltaMinutes: 5, clock: { enabled: true, hour: 16, minute: 45, formatted: "16:45" } });
+    const mod = h.host.busPackets.filter(p => p.topic === "naiphone:intimacy:setModifier").pop();
+    assert.ok(mod && mod.payload.erogenousAdd.includes("hips"), "Chosen intimate topical zone must be added to Pulse erogenousAdd");
+
+    // Custom zone text input works
+    await h.act("cabinet:apply-custom-zone", { itemId: "massage_oil", contactId: "char_mira" }, { custom_zone: "wrists" });
+    const oil = h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects.find(e => e.itemId === "massage_oil");
+    assert.equal(oil.zone, "wrists");
+
+    // Applying cool_compress without explicit zone keeps its own defaultZone ("forehead") rather than previous _applyZone ("wrists")
+    await h.act("cabinet:apply", { itemId: "cool_compress", contactId: "char_mira" });
+    const cc = h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects.find(e => e.itemId === "cool_compress");
+    assert.equal(cc.zone, "forehead");
+    console.log("PASS 14: Topical zone picker modal, adult-gated spots, custom zone & defaultZone preservation");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (14/14)");
 }
 
 runTests().catch(err => {

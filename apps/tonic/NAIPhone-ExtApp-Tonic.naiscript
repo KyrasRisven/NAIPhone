@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.4.0
+version: 1.5.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.5.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -611,6 +611,7 @@ let _cabinetFilter: ItemTier | "custom" = "grounded";
 let _applyTargetCid = "";
 let _applyAware = true;
 let _applyZone = "back";
+let _customZoneDraft = "";
 let _loreDataDraft = "";
 let _customNameDraft = "";
 let _customCueDraft = "";
@@ -1137,7 +1138,13 @@ async function refreshContactsAndAdult(): Promise<void> {
 
 const MAX_CUSTOM_ITEMS = 60;
 const MAX_LINKED_ITEMS = 60;
+const TOPICAL_ZONES_SAFE = ["forehead", "neck", "shoulders", "back", "arms", "hands", "legs", "feet"];
+const TOPICAL_ZONES_ADULT = ["collarbone", "chest", "waist", "hips", "thighs", "inner_thighs", "lower_body"];
 const TONIC_LORE_ENTRY_NAME = "Tonic Data";
+
+function formatZoneLabel(z: string): string {
+  return String(z || "").replace(/_/g, " ").trim();
+}
 const TONIC_LORE_PERMISSION_REASON = "Tonic saves profiles and custom items to a disabled <<<TONIC_DATA>>> Lorebook entry.";
 
 function sanitizeLinkedItem(raw: any, src: { appId: string; appName: string; scriptId: string; signalIntervalMin?: any; signalTopic?: any; meta?: any }): TonicCatalogItem | null {
@@ -1876,6 +1883,7 @@ async function applyTonicItem(
     existing.peakEndTs = Math.max(existing.peakEndTs, nowTs + peakMin);
     existing.fadeEndTs = existing.peakEndTs + fadeMin;
     existing.aware = aware;
+    if (zone) existing.zone = zone;
     existing.lastSignalTs = nowTs;
     existing.lastSignalPhase = getEffectWeight(existing, nowTs).phase;
     activeEffRef = existing;
@@ -2088,6 +2096,9 @@ async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonic
         if (erogenousAdd.indexOf(item.pulse.erogenousAdd[z]) === -1) erogenousAdd.push(item.pulse.erogenousAdd[z]);
       }
     }
+    if (item.delivery === "topical" && eff.zone && item.tier === "intimate") {
+      if (erogenousAdd.indexOf(eff.zone) === -1) erogenousAdd.unshift(eff.zone);
+    }
     if (Array.isArray(item.pulse.triggerWordsAdd)) {
       for (let z = 0; z < item.pulse.triggerWordsAdd.length; z++) {
         if (triggerWordsAdd.indexOf(item.pulse.triggerWordsAdd[z]) === -1) triggerWordsAdd.push(item.pulse.triggerWordsAdd[z]);
@@ -2264,7 +2275,7 @@ async function pushAllContexts(state: TonicState): Promise<void> {
       const st = getEffectWeight(eff, nowTs);
       if (st.phase === "expired") continue;
       const unawareTag = eff.aware ? "" : " (unaware of what caused it)";
-      const zoneTag = eff.zone ? ` on ${eff.zone}` : "";
+      const zoneTag = eff.zone ? ` on ${formatZoneLabel(eff.zone)}` : "";
       const line = `${name} [${item.name} • ${st.phase}]${zoneTag}: ${item.cueText}${unawareTag}.`;
       if (item.tier === "intimate") {
         if (isAdultAllowedForEntity(state, cid)) intLines.push(line);
@@ -3273,7 +3284,7 @@ function buildDetailScreen(state: TonicState, cid: string): ExtUiNode {
     activeCards.push(ui.row([
       ui.col([
         ui.text(`${it.linkedFrom ? "🔗 " : ""}${it.emoji} ${it.name} (${st.phase}${ef.stacks > 1 ? ` ×${ef.stacks}` : ""})`, { fontSize: "11px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
-        ui.text(`${Math.max(0, Math.ceil(ef.fadeEndTs - nowTs))}m left${ef.zone ? " • " + ef.zone : ""}${ef.aware ? "" : " • unaware"}${it.linkedFrom ? ` • 🔗 ${it.linkedFrom.appName}` : ""}`, { fontSize: "9px", color: "#94a3b8", margin: "1px 0 0" })
+        ui.text(`${Math.max(0, Math.ceil(ef.fadeEndTs - nowTs))}m left${ef.zone ? " • " + formatZoneLabel(ef.zone) : ""}${ef.aware ? "" : " • unaware"}${it.linkedFrom ? ` • 🔗 ${it.linkedFrom.appName}` : ""}`, { fontSize: "9px", color: "#94a3b8", margin: "1px 0 0" })
       ], { flex: "1", gap: "0px" }),
       ui.btn("Remove", "effect:remove", { payload: { contactId: cid, instanceId: ef.instanceId }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } })
     ], { alignItems: "center", padding: "6px 8px", background: "rgba(15,23,42,0.7)", borderRadius: "6px" }));
@@ -3404,7 +3415,7 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
             payload: { itemId: it.id },
             style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "5px 8px", fontSize: "10px", fontWeight: "700" }
           })] : []),
-          ui.btn(it.delivery === "aura" ? "Deploy" : "Apply", "cabinet:apply", {
+          ui.btn(it.delivery === "aura" ? "Deploy" : "Apply", it.delivery === "topical" ? "cabinet:pick-zone" : "cabinet:apply", {
             payload: { itemId: it.id, contactId: targetCid },
             style: { background: it.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "10px", fontWeight: "600" }
           })
@@ -3540,6 +3551,58 @@ async function openQuickModal(params: any): Promise<void> {
   });
 }
 
+async function openZonePickerModal(state: TonicState, item: TonicCatalogItem, cid: string): Promise<void> {
+  const allowAdult = isAdultAllowedForEntity(state, cid);
+  const zones: string[] = [];
+  if (item.defaultZone) zones.push(item.defaultZone);
+  const pool = allowAdult ? TOPICAL_ZONES_SAFE.concat(TOPICAL_ZONES_ADULT) : TOPICAL_ZONES_SAFE;
+  for (let i = 0; i < pool.length; i++) {
+    if (zones.indexOf(pool[i]) === -1) zones.push(pool[i]);
+  }
+  const rows: ExtUiNode[] = [];
+  for (let i = 0; i < zones.length; i += 3) {
+    const chunk = zones.slice(i, i + 3);
+    rows.push(ui.row(
+      chunk.map(z => ui.btn(formatZoneLabel(z), "cabinet:apply", {
+        payload: { itemId: item.id, contactId: cid, zone: z },
+        closeModalId: "tonic_zone_picker",
+        style: {
+          flex: "1",
+          background: z === item.defaultZone ? (item.tier === "intimate" ? "#9d174d" : "#0f766e") : "#1e293b",
+          color: "#f8fafc",
+          border: z === item.defaultZone ? "1px solid #5eead4" : "1px solid #334155",
+          borderRadius: "6px",
+          padding: "6px 4px",
+          fontSize: "10px",
+          fontWeight: z === item.defaultZone ? "700" : "600"
+        }
+      })),
+      { gap: "5px", marginBottom: "5px" }
+    ));
+  }
+  const content: ExtUiNode[] = [
+    ui.text(`${item.emoji} ${item.name} → ${getDisplayName(cid)}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0 0 6px" }),
+    ...rows,
+    ui.input("custom_zone", _customZoneDraft, "Or type a spot (e.g. wrists, behind ears)", {
+      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px", marginTop: "4px", marginBottom: "6px" }
+    }),
+    ui.btn("Apply to Custom Spot", "cabinet:apply-custom-zone", {
+      payload: { itemId: item.id, contactId: cid },
+      closeModalId: "tonic_zone_picker",
+      style: { width: "100%", background: item.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px", fontWeight: "700" }
+    })
+  ];
+  await sendToHost({
+    type: "app:open-modal",
+    appId: APP_ID,
+    modalId: "tonic_zone_picker",
+    title: "🧴 Where to apply?",
+    size: "small",
+    replaceExisting: true,
+    content
+  });
+}
+
 // ============================================================================
 // Action Dispatcher
 // ============================================================================
@@ -3555,6 +3618,7 @@ async function handleAppEvent(data: any): Promise<void> {
   if (typeof drafts.custom_cue === "string") _customCueDraft = drafts.custom_cue;
   if (typeof drafts.custom_intox === "string") _customIntoxDraft = drafts.custom_intox;
   if (typeof drafts.custom_sleep === "string") _customSleepDraft = drafts.custom_sleep;
+  if (typeof drafts.custom_zone === "string") _customZoneDraft = drafts.custom_zone;
 
   if (actionId === "nav:dashboard") { _screen = "dashboard"; await renderScreen(); return; }
   if (actionId === "nav:settings") { _screen = "settings"; await renderScreen(); return; }
@@ -3576,14 +3640,45 @@ async function handleAppEvent(data: any): Promise<void> {
     return;
   }
   if (actionId === "cabinet:aware") { _applyAware = data?.value === true; return; }
+  if (actionId === "cabinet:pick-zone") {
+    const item = getCatalogItem(state, String(payload.itemId || ""));
+    const cid = String(payload.contactId || _applyTargetCid || _persona.personaId);
+    if (!item) return;
+    if (item.tier === "fantasy" && !state.settings.fantasyEnabled) { toast("Fantasy tonics are disabled", "warning"); return; }
+    if (item.tier === "intimate" && !isAdultAllowedForEntity(state, cid)) { toast("Blocked by adult gate", "warning"); return; }
+    if (isItemBlockedByLimits(state, cid, item)) { toast(`Blocked by ${getDisplayName(cid)}'s limits`, "warning"); return; }
+    await openZonePickerModal(state, item, cid);
+    return;
+  }
+  if (actionId === "cabinet:apply-custom-zone") {
+    const item = getCatalogItem(state, String(payload.itemId || ""));
+    const cid = String(payload.contactId || _applyTargetCid || _persona.personaId);
+    if (!item) return;
+    const chosenZone = safeStr(drafts.custom_zone || _customZoneDraft || item.defaultZone || "back", 40);
+    _customZoneDraft = "";
+    _applyZone = chosenZone;
+    const res = await applyTonicItem(state, cid, item, { aware: _applyAware, zone: chosenZone });
+    toast(res.ok ? `${item.emoji} Applied ${item.name} to ${formatZoneLabel(chosenZone)}.` : (res.reason || "Blocked"), res.ok ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
   if (actionId === "cabinet:apply") {
     const item = getCatalogItem(state, String(payload.itemId || ""));
     const cid = String(payload.contactId || _applyTargetCid || _persona.personaId);
     if (!item) return;
+    const chosenZone = item.delivery === "topical"
+      ? safeStr(payload.zone || item.defaultZone || _applyZone || "back", 40)
+      : safeStr(payload.zone || "", 40);
+    if (chosenZone) _applyZone = chosenZone;
     const res = item.delivery === "aura"
       ? await deployRoomAura(state, item, "", "")
-      : await applyTonicItem(state, cid, item, { aware: _applyAware, zone: _applyZone });
-    toast(res.ok ? `${item.emoji} Applied ${item.name}.` : (res.reason || "Blocked"), res.ok ? "success" : "warning");
+      : await applyTonicItem(state, cid, item, { aware: _applyAware, zone: chosenZone });
+    toast(
+      res.ok
+        ? `${item.emoji} Applied ${item.name}${item.delivery === "topical" && chosenZone ? ` to ${formatZoneLabel(chosenZone)}` : ""}.`
+        : (res.reason || "Blocked"),
+      res.ok ? "success" : "warning"
+    );
     await renderScreen();
     return;
   }
