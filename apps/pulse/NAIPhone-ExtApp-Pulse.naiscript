@@ -394,6 +394,7 @@ class NAIPhoneExternalAppClient {
   private hostReadyHandler: ((hostCtx: any) => Promise<void>) | null = null;
   private hookHandler: ((type: string, data: any, fromId: string) => Promise<void>) | null = null;
   private bgTickHandler: ((probabilityFactor: number, hostCtx: any) => Promise<void>) | null = null;
+  private modalClosedHandler: ((modalId: string) => Promise<void>) | null = null;
   private fallbackActionHandler: ((ctx: ExtActionContext) => Promise<void>) | null = null;
   private hostSupportsBusSwitch = false;
 
@@ -409,6 +410,7 @@ class NAIPhoneExternalAppClient {
   onAdultChanged(fn: (enabled: boolean) => Promise<void>): void { this.adultChangedHandler = fn; }
   onHookMessage(fn: (type: string, data: any, fromId: string) => Promise<void>): void { this.hookHandler = fn; }
   onBackgroundTick(fn: (probabilityFactor: number, hostCtx: any) => Promise<void>): void { this.bgTickHandler = fn; }
+  onModalClosed(fn: (modalId: string) => Promise<void>): void { this.modalClosedHandler = fn; }
   onAnyAction(fn: (ctx: ExtActionContext) => Promise<void>): void { this.fallbackActionHandler = fn; }
 
   private async sendToHost(payload: Record<string, any>): Promise<void> {
@@ -734,6 +736,10 @@ class NAIPhoneExternalAppClient {
     }
     if (t === "app:leave" && this.leaveHandler) {
       await this.leaveHandler(String(data.nextScreen || ""), data.context || {});
+      return;
+    }
+    if (t === "app:modal-closed" && this.modalClosedHandler) {
+      await this.modalClosedHandler(String(data.modalId || "default"));
       return;
     }
     if (t === "app:open-settings" && this.settingsHandler) {
@@ -4078,7 +4084,6 @@ function handleNarrativePassage(data: any): Promise<void> {
           await writeBranchPassages((branch || []).concat([h]).slice(-MAX_APPLIED_STORY));
           await saveState(state);
           if (_isOpen) await renderActiveScreen();
-          if (_modalOpen && _quickModalParams) await openQuickModal(_quickModalParams, false);
         }
         return;
       }
@@ -4132,6 +4137,7 @@ function handleNarrativePassage(data: any): Promise<void> {
     const mode: "sexting" | "call" | "in_person" = data.inPerson === true ? "in_person" : data.channel === "call" ? "call" : "sexting";
     let bankedChat = false;
     if (data.timeHeld === true || _timeHeld) {
+      _modalOpen = false;
       const mov = Array.isArray(data.movableIds) ? data.movableIds.map(String) : _movableIds;
       if (data.timeHeld === true) {
         _timeHeld = true;
@@ -4149,7 +4155,6 @@ function handleNarrativePassage(data: any): Promise<void> {
         if (bankedChat) {
           await saveState(state);
           if (_isOpen) await renderActiveScreen();
-          if (_modalOpen && _quickModalParams) await openQuickModal(_quickModalParams, false);
         }
         return;
       }
@@ -10162,6 +10167,10 @@ extClient.onOpen(async (reason, hostCtx, params) => {
 
 extClient.onLeave(async () => {
   _isOpen = false;
+});
+
+extClient.onModalClosed(async (modalId) => {
+  if (modalId === "pulse_quick") _modalOpen = false;
 });
 
 extClient.onOpenSettings(async () => {

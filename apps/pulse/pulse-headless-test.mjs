@@ -4978,6 +4978,31 @@ test("76. Frozen-time Quick Modal shows highlighted +X/-X queued badges and clea
     assert.match(modalJson, /Time stopped · Queued:/, "queued summary line shown inside modal");
     assert.match(modalJson, /exposed: groin/, "exposed zones included in queued summary");
 
+    // Simulate dismissing modal via X/backdrop, then sending frozen Location Chat messages:
+    // Pulse must not push background updateModal calls for a potentially closed modal.
+    delete h.host.modals.pulse_quick;
+    await h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      personaId: "__PROTAGONIST__",
+      contactId: "location-chat",
+      threadId: "location-chat",
+      isGroup: true,
+      inPerson: true,
+      memberIds: ["char_mira", "__PROTAGONIST__"],
+      text: "Player kisses Mira's neck while time is stopped.",
+      timeHeld: true,
+      movableIds: ["__PROTAGONIST__"]
+    });
+    await h.sendHook({
+      type: "naiphone:intimacy:applyEvent",
+      characterId: "char_mira",
+      event: "excitation_delta",
+      delta: 15,
+      eventId: "frozen_badge_ev_bg"
+    });
+    assert.equal(h.host.modals.pulse_quick, undefined, "background frozen events must not call updateModal on a closed Quick Modal");
+
     // Thaw time -> frozen badges and summary disappear
     await h.sendHook({
       type: "naiphone:clock:tick",

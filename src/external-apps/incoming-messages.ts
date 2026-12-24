@@ -314,6 +314,28 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             }
             catch { }
         }
+        const trackExternalModal = (mh: any) => {
+            _externalModals.set(modalKey, mh);
+            try {
+                if (mh && mh.closed && typeof mh.closed.then === "function") {
+                    mh.closed.then(() => {
+                        if (_externalModals.get(modalKey) === mh)
+                            _externalModals.delete(modalKey);
+                        const sid = _externalApps.get(appId)?.ownerScriptId;
+                        if (sid) {
+                            void sendToExternalScript(sid, {
+                                protocol: NAIPHONE_EXT_PROTOCOL,
+                                apiVersion: NAIPHONE_EXT_API_VERSION,
+                                type: "app:modal-closed",
+                                appId,
+                                modalId
+                            });
+                        }
+                    });
+                }
+            }
+            catch { }
+        };
         const reopenFn = data.reopenActionId
             ? async () => { await dispatchExternalUiEvent(appId, String(data.reopenActionId), "click", undefined, undefined, modalId); }
             : async () => {
@@ -322,14 +344,14 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
                     size: (data.size === "medium" || data.size === "large") ? data.size : "small",
                     content: buildHydrated()
                 });
-                _externalModals.set(modalKey, handle2);
+                trackExternalModal(handle2);
             };
         const handle = await navModalOpen({
             title: String(data.title || _externalApps.get(appId)?.label || "App"),
             size: (data.size === "medium" || data.size === "large") ? data.size : "small",
             content: buildHydrated()
         }, reopenFn);
-        _externalModals.set(modalKey, handle);
+        trackExternalModal(handle);
         return;
     }
     if (t === "app:update-modal") {
@@ -357,7 +379,13 @@ async function handleIncomingExternalMessage(arg0: any, arg1?: any): Promise<voi
             });
         }
         catch (e) {
-            api.v1.error(`[ExtHost] updateModal failed: ${formatExtHostError(e)}`);
+            const msg = formatExtHostError(e);
+            if (/not\s+found|cannot\s+find|no\s+modal|closed/i.test(msg)) {
+                if (_externalModals.get(modalKey) === mh)
+                    _externalModals.delete(modalKey);
+                return;
+            }
+            api.v1.error(`[ExtHost] updateModal failed: ${msg}`);
         }
         return;
     }
