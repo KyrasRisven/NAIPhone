@@ -90,7 +90,7 @@ Lets external wardrobe/outfit apps override or patch what a character is wearing
 
 | Message | Direction | Payload |
 | --- | --- | --- |
-| `naiphone:outfit:pushSnapshot` | Provider → Core | `{ providerId, characterId, mode, v5Tags, suppressTags?, proseSummary?, tier?, activeItemIds?, stickyAcrossApps?, updatedAt?, priority?, reason? }` |
+| `naiphone:outfit:pushSnapshot` | Provider → Core | `{ providerId, characterId, mode, v5Tags, suppressTags?, proseSummary?, slotDetails?, tier?, activeItemIds?, stickyAcrossApps?, updatedAt?, priority?, reason? }` |
 | `naiphone:outfit:pushBatch` *(since 1.9)* | Provider → Core | `{ snapshots: [...] }` — array of `pushSnapshot` payloads processed in one pass with one debounced persistence write; unchanged snapshots are skipped |
 | `naiphone:outfit:clear` | Provider → Core | `{ characterId \| "__all__", providerId?, reason? }` |
 | `naiphone:outfit:query` | Core → Provider | `{ requestId, characterId, appId, allowIntimate, baseSheetOutfit }` (300ms timeout) |

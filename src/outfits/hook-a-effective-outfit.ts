@@ -144,6 +144,7 @@ async function resolveEffectiveOutfit(
                     ? `${res.proseSummary}, ${filled.addedTags.join(", ")}`
                     : filled.tags;
                 res.slotCoverage = filled.coverage;
+                delete res.slotDetails;
             }
         }
         return res;
@@ -306,6 +307,26 @@ async function resolveEffectiveOutfit(
             accUpdatedAt = Math.max(accUpdatedAt, upper.updatedAt || 0);
         }
 
+        let filteredSlotDetails: ExtOutfitSlotDetail[] | undefined;
+        if (chain.length === 1 && Array.isArray(anchor.slotDetails) && anchor.slotDetails.length > 0) {
+            const hasIntimateDetail = anchor.slotDetails.some(d => d.intimate === true);
+            if (hasIntimateDetail) {
+                if (!allowIntimate) {
+                    filteredSlotDetails = anchor.slotDetails.filter(d => d.intimate !== true);
+                } else {
+                    if (!adultEligibleChecked) {
+                        adultEligibleChecked = true;
+                        adultEligible = await _isContactAdultEligibleForIntimate(cid);
+                    }
+                    filteredSlotDetails = adultEligible
+                        ? anchor.slotDetails
+                        : anchor.slotDetails.filter(d => d.intimate !== true);
+                }
+            } else {
+                filteredSlotDetails = anchor.slotDetails;
+            }
+        }
+
         return await finalizeResolved({
             source: "provider",
             providerId: chain[0].providerId,
@@ -316,7 +337,8 @@ async function resolveEffectiveOutfit(
             proseSummary: accProse || accV5,
             tier: accTier,
             activeItemIds: accItemIds,
-            updatedAt: accUpdatedAt
+            updatedAt: accUpdatedAt,
+            ...(filteredSlotDetails && filteredSlotDetails.length ? { slotDetails: filteredSlotDetails } : {})
         });
     } catch (e) {
         api.v1.error(`[ExtHooks] resolveEffectiveOutfit failed: ${formatExtHostError(e)}`);
@@ -574,6 +596,61 @@ async function outfitFor(lorebookId: string | undefined, name: string, castE: Ca
         }
     } catch {}
     return await dailyOutfitWithout(lorebookId, name, suppress);
+}
+
+function formatOutfitSlotDetails(details: ExtOutfitSlotDetail[]): string[] {
+    const merged: [string, string[]][] = [];
+    const indexByLabel = new Map<string, number>();
+    for (const d of details) {
+        if (!d || !d.label || !d.text) continue;
+        const text = d.text.trim();
+        if (!text) continue;
+        const existingIdx = indexByLabel.get(d.label);
+        if (existingIdx !== undefined) {
+            merged[existingIdx][1].push(text);
+        } else {
+            indexByLabel.set(d.label, merged.length);
+            merged.push([d.label, [text]]);
+        }
+    }
+    return merged.map(([label, parts]) => `- ${label}: ${parts.join(", ")}`);
+}
+
+async function outfitContextEntryFor(
+    lorebookId: string | undefined,
+    name: string,
+    castE: CameraCastEntry | undefined,
+    appId: string = "core",
+    allowIntimate: boolean = false
+): Promise<string> {
+    if (castE && (castE.outfit || "").trim()) return `### ${name}\n- Wearing: ${(castE.outfit as string).trim()}`;
+    if (!lorebookId) return "";
+    let suppress = "";
+    try {
+        const resolved = await resolveEffectiveOutfit(lorebookId, {
+            appId,
+            allowIntimate,
+            allowLiveQuery: false
+        });
+        if (resolved && resolved.source === "provider") {
+            suppress = resolved.suppressTags || "";
+            if (resolved.mode === "patch") {
+                const daily = await dailyOutfitWithout(lorebookId, name, suppress);
+                if (daily && resolved.v5Tags) {
+                    const merged = mergeOutfitTagsBySlot(_tagList(daily), _tagList(resolved.v5Tags)).merged.join(", ");
+                    return `### ${name}\n- Wearing: ${merged}`;
+                }
+            }
+            if (resolved.slotDetails && resolved.slotDetails.length > 0) {
+                const lines = formatOutfitSlotDetails(resolved.slotDetails);
+                if (lines.length) return `### ${name}\n${lines.join("\n")}`;
+            }
+            const fromProvider = (resolved.v5Tags || (resolved.suppressTags ? "" : resolved.proseSummary) || "").trim();
+            if (fromProvider) return `### ${name}\n- Wearing: ${fromProvider}`;
+        }
+    } catch {}
+    const daily = await dailyOutfitWithout(lorebookId, name, suppress);
+    return daily ? `### ${name}\n- Wearing: ${daily}` : "";
 }
 
 // Today's outfit of a character who has "New outfit every day", or "".

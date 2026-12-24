@@ -49,6 +49,12 @@ type EnsureOutfitCoverageResult = {
     addedTags: string[];
 };
 
+type ExtOutfitSlotDetail = {
+    label: string;
+    text: string;
+    intimate?: boolean;
+};
+
 type ExtOutfitSnapshot = {
     providerId: string;
     characterId: string;
@@ -63,6 +69,7 @@ type ExtOutfitSnapshot = {
     priority?: number;
     reason?: string;
     slotCoverage?: OutfitSlotCoverageResult;
+    slotDetails?: ExtOutfitSlotDetail[];
     /** 9.1.5: narrative_sync layers from texting chats only hold for this phoneDayKey() (rolls over at 4 am) */
     dayKey?: string;
     /** 9.1.11: narrative_sync layers with a dayKey only: the story's layer, which is in effect again after that day */
@@ -93,6 +100,7 @@ type ResolvedEffectiveOutfit = {
     activeItemIds: string[];
     updatedAt: number;
     slotCoverage?: OutfitSlotCoverageResult;
+    slotDetails?: ExtOutfitSlotDetail[];
 };
 
 type LayeredCharacterTagsInput = {

@@ -1187,20 +1187,22 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     // 4.3 Current Outfits (worn only; omitted when Scene Card sets wearing)
     let _s4Outfits = "";
     const _cardClothes = !contact.isGroup && !replyAsPersona && roleplayOn(contact) && !!_scCard && !!_scCard.wearing.trim();
-    try {
-        const _castW = (await getCastEverywhere()) ? await getCameraCast() : {};
-        const _ids = contact.isGroup ? (contact.memberIds || []) : [contact.lorebookId];
-        const _bits: string[] = [];
-        const _intimateOk = await chatMembersWithIntimateOutfitLine(_ids, state.currentPersonaId);
-        for (const _id of _ids.slice(0, 8)) {
-            const _c = state.contacts.find(x => x.lorebookId === _id);
-            const _nm = String(_c?.displayName || "").trim();
-            if (!_nm) continue;
-            const _w = await outfitFor(_id, _nm, _castW[_nm.toLowerCase()], "messenger", _intimateOk.has(_id));
-            if (_w && !_cardClothes) _bits.push(`${_nm} is wearing ${_w}`);
-        }
-        if (_bits.length) _s4Outfits = `## Current Outfits\n${_bits.join("; ")}.`;
-    } catch {}
+    if (!_cardClothes) {
+        try {
+            const _castW = (await getCastEverywhere()) ? await getCameraCast() : {};
+            const _ids = contact.isGroup ? (contact.memberIds || []) : [contact.lorebookId];
+            const _entries: string[] = [];
+            const _intimateOk = await chatMembersWithIntimateOutfitLine(_ids, state.currentPersonaId);
+            for (const _id of _ids.slice(0, 8)) {
+                const _c = state.contacts.find(x => x.lorebookId === _id);
+                const _nm = String(_c?.displayName || "").trim();
+                if (!_nm) continue;
+                const _entry = await outfitContextEntryFor(_id, _nm, _castW[_nm.toLowerCase()], "messenger", _intimateOk.has(_id));
+                if (_entry) _entries.push(_entry);
+            }
+            if (_entries.length) _s4Outfits = `## Current Outfits\n${_entries.join("\n\n")}`;
+        } catch {}
+    }
 
     // 4.4 Strengthened context overrides (combined with Active Conditions in assembleSection4)
     const _strengthParts: string[] = [];

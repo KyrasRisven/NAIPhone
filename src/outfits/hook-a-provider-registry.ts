@@ -41,6 +41,23 @@ function _deleteCachedOutfitSnapshot(characterId: string, providerId: string): b
     return deleted;
 }
 
+function _normalizeOutfitSlotDetails(raw: unknown): ExtOutfitSlotDetail[] | undefined {
+    if (!Array.isArray(raw)) return undefined;
+    const out: ExtOutfitSlotDetail[] = [];
+    for (const entry of raw.slice(0, 16)) {
+        if (!entry || typeof entry !== "object") continue;
+        const label = typeof (entry as any).label === "string" ? (entry as any).label.trim().slice(0, 40) : "";
+        const text = typeof (entry as any).text === "string" ? (entry as any).text.trim().slice(0, 240) : "";
+        if (!label || !text) continue;
+        out.push((entry as any).intimate === true ? { label, text, intimate: true } : { label, text });
+    }
+    return out.length > 0 ? out : undefined;
+}
+
+function _slotDetailsKey(list?: ExtOutfitSlotDetail[]): string {
+    return (list || []).map(d => `${d.label}:${d.text}:${d.intimate ? 1 : 0}`).join("|");
+}
+
 function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
     if (!raw || typeof raw !== "object") return null;
     const characterId = typeof raw.characterId === "string" ? raw.characterId.trim() : "";
@@ -56,6 +73,7 @@ function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
         ? priorityRaw
         : undefined;
     const reason = typeof raw.reason === "string" ? raw.reason.trim() : "";
+    const slotDetails = _normalizeOutfitSlotDetails(raw.slotDetails);
     return {
         providerId,
         characterId,
@@ -69,6 +87,7 @@ function _normalizeOutfitSnapshot(raw: any): ExtOutfitSnapshot | null {
         updatedAt: typeof raw.updatedAt === "number" && isFinite(raw.updatedAt) ? raw.updatedAt : Date.now(),
         priority,
         reason,
+        ...(slotDetails ? { slotDetails } : {}),
         ...(typeof raw.dayKey === "string" && raw.dayKey ? { dayKey: raw.dayKey } : {}),
         ...(raw.under && typeof raw.under === "object" && !raw.under.under ? { under: _normalizeOutfitSnapshot(raw.under) || undefined } : {}),
         ...(typeof raw.note === "string" && raw.note ? { note: raw.note.slice(0, 200) } : {})
@@ -120,7 +139,8 @@ function _outfitSnapEquivalent(a: ExtOutfitSnapshot | null, b: ExtOutfitSnapshot
         && a.tier === b.tier
         && a.stickyAcrossApps === b.stickyAcrossApps
         && (a.priority ?? 60) === (b.priority ?? 60)
-        && (a.activeItemIds || []).join("|") === (b.activeItemIds || []).join("|");
+        && (a.activeItemIds || []).join("|") === (b.activeItemIds || []).join("|")
+        && _slotDetailsKey(a.slotDetails) === _slotDetailsKey(b.slotDetails);
 }
 
 async function _persistOutfitSnapshotCache(): Promise<void> {

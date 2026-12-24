@@ -499,7 +499,8 @@ async function getActiveExternalContextBlocks(phoneText: string = "", onlyAlways
             const secLines = entry.sections
                 .filter(s => kept.has(s.characterId) && (!isAdultOnly || !adultSources || isContactKnownAdultSync(s.characterId, adultSources)))
                 .map(s => s.body);
-            body = [body, ...secLines].filter(Boolean).join("\n");
+            const sep = secLines.some(s => s.indexOf("\n") >= 0) ? "\n\n" : "\n";
+            body = [body, ...secLines].filter(Boolean).join(sep);
         }
         if (!body) continue;
         const hdr = entry.header.trim() || "## External App Context";
@@ -531,7 +532,9 @@ async function getActiveExternalChatContextBlocks(
         if (entry.threadSections) {
             body = [body, ...entry.threadSections.filter(s => s.threadId === threadId).map(s => s.body)].filter(Boolean).join("\n");
         } else if (entry.sections) {
-            body = [body, ...entry.sections.filter(s => memberSet.has(s.characterId)).map(s => s.body)].filter(Boolean).join("\n");
+            const secLines = entry.sections.filter(s => memberSet.has(s.characterId)).map(s => s.body);
+            const sep = secLines.some(s => s.indexOf("\n") >= 0) ? "\n\n" : "\n";
+            body = [body, ...secLines].filter(Boolean).join(sep);
         }
         if (!body) continue;
         const hdr = entry.header.trim() || "## External App Context";

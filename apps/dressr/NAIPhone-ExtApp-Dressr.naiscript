@@ -4070,6 +4070,157 @@ function computeEmptySlotState(
     return out;
 }
 
+interface OutfitSlotDetail {
+    label: string;
+    text: string;
+    intimate?: boolean;
+}
+
+const INTIMATE_STATE_NOTES = new Set<string>([
+    "nude",
+    "topless",
+    "bottomless",
+    "topless and bottomless underneath",
+    "braless",
+    "no panties",
+    "no underwear",
+    "no shirt",
+    "no pants"
+]);
+
+function formatDressrItemForContext(it: DressrItem): string {
+    const base = (it.proseSummary || it.name || "").trim();
+    if (!base) return "";
+    return it.lock ? base + lockStoryNote(it.lock) : base;
+}
+
+function buildOutfitSlotDetails(
+    items: DressrItem[],
+    emptySlotProseNotes: string[],
+    emptySlotLabels: Partial<Record<DressrSlot, string>>,
+    includeIntimate: boolean
+): OutfitSlotDetail[] {
+    const out: OutfitSlotDetail[] = [];
+
+    const pushSingleSlot = (slot: DressrSlot, label: string): void => {
+        const matched = items.filter(it => it.slot === slot && (includeIntimate || !isIntimateItem(it)));
+        const texts = matched.map(formatDressrItemForContext).filter(Boolean);
+        if (!texts.length) return;
+        const hasIntimate = matched.some(it => isIntimateItem(it));
+        out.push(hasIntimate ? { label, text: texts.join(", "), intimate: true } : { label, text: texts.join(", ") });
+    };
+
+    pushSingleSlot("overwear", "Overwear");
+    pushSingleSlot("full_body", "Full Body");
+    pushSingleSlot("top", "Top");
+    pushSingleSlot("bottom", "Bottom");
+
+    // Underwear: intimate_top, intimate_bottom, lingerie in slot order.
+    const underwearOrder: DressrSlot[] = ["intimate_top", "intimate_bottom", "lingerie"];
+    const lockedUnderwearTexts: string[] = [];
+    const realUnderwearTexts: string[] = [];
+    for (const slot of underwearOrder) {
+        for (const it of items) {
+            if (it.slot !== slot) continue;
+            if (it.lockedDefault) {
+                const t = formatDressrItemForContext(it);
+                if (t) lockedUnderwearTexts.push(t);
+            } else if (includeIntimate) {
+                const t = formatDressrItemForContext(it);
+                if (t) realUnderwearTexts.push(t);
+            }
+        }
+    }
+    if (lockedUnderwearTexts.length) {
+        out.push({ label: "Underwear", text: lockedUnderwearTexts.join(", ") });
+    }
+    if (realUnderwearTexts.length) {
+        out.push({ label: "Underwear", text: realUnderwearTexts.join(", "), intimate: true });
+    }
+
+    pushSingleSlot("socks", "Socks");
+    pushSingleSlot("footwear", "Footwear");
+
+    // Accessories in wear order.
+    const accRegularTexts: string[] = [];
+    const accIntimateTexts: string[] = [];
+    for (const it of items) {
+        if (it.slot !== "accessory") continue;
+        if (isIntimateItem(it)) {
+            if (includeIntimate) {
+                const t = formatDressrItemForContext(it);
+                if (t) accIntimateTexts.push(t);
+            }
+        } else {
+            const t = formatDressrItemForContext(it);
+            if (t) accRegularTexts.push(t);
+        }
+    }
+    if (accRegularTexts.length) {
+        out.push({ label: "Accessories", text: accRegularTexts.join(", ") });
+    }
+    if (accIntimateTexts.length) {
+        out.push({ label: "Accessories", text: accIntimateTexts.join(", "), intimate: true });
+    }
+
+    // State notes.
+    const notes: string[] = [];
+    const seenNotes = new Set<string>();
+    const addNote = (n: string): void => {
+        const clean = String(n || "").trim();
+        if (!clean || seenNotes.has(clean)) return;
+        seenNotes.add(clean);
+        notes.push(clean);
+    };
+    for (const n of emptySlotProseNotes) addNote(n);
+    if (emptySlotLabels.top === "no shirt"
+        && !seenNotes.has("no shirt")
+        && !seenNotes.has("topless")
+        && !seenNotes.has("nude")
+        && !seenNotes.has("topless and bottomless underneath")) {
+        addNote("no shirt");
+    }
+    if (emptySlotLabels.bottom === "no pants"
+        && !seenNotes.has("no pants")
+        && !seenNotes.has("bottomless")
+        && !seenNotes.has("nude")
+        && !seenNotes.has("topless and bottomless underneath")) {
+        addNote("no pants");
+    }
+    if (notes.length) {
+        if (includeIntimate) {
+            const regNotes = notes.filter(n => !INTIMATE_STATE_NOTES.has(n));
+            const intNotes = notes.filter(n => INTIMATE_STATE_NOTES.has(n));
+            if (regNotes.length) out.push({ label: "State", text: regNotes.join(", ") });
+            if (intNotes.length) out.push({ label: "State", text: intNotes.join(", "), intimate: true });
+        } else {
+            const safeNotes = notes.filter(n => !INTIMATE_STATE_NOTES.has(n) || n === "no shirt" || n === "no pants");
+            if (safeNotes.length) out.push({ label: "State", text: safeNotes.join(", ") });
+        }
+    }
+
+    return out;
+}
+
+function formatOutfitSlotDetailsLines(details: OutfitSlotDetail[], includeIntimate: boolean): string[] {
+    const merged: [string, string[]][] = [];
+    const indexByLabel = new Map<string, number>();
+    for (const d of details) {
+        if (!d || !d.label || !d.text) continue;
+        if (!includeIntimate && d.intimate === true) continue;
+        const text = d.text.trim();
+        if (!text) continue;
+        const existingIdx = indexByLabel.get(d.label);
+        if (existingIdx !== undefined) {
+            merged[existingIdx][1].push(text);
+        } else {
+            indexByLabel.set(d.label, merged.length);
+            merged.push([d.label, [text]]);
+        }
+    }
+    return merged.map(([label, parts]) => `- ${label}: ${parts.join(", ")}`);
+}
+
 function assembleOutfitSnapshot(
     state: DressrState,
     characterId: string,
@@ -4086,6 +4237,7 @@ function assembleOutfitSnapshot(
     hiddenIntimateSlots: DressrSlot[];
     suppressTags: string;
     proseSummary: string;
+    slotDetails: OutfitSlotDetail[];
     tier: DressrTier;
     activeItemIds: string[];
     stickyAcrossApps: boolean;
@@ -4111,6 +4263,7 @@ function assembleOutfitSnapshot(
             hiddenIntimateSlots: [],
             suppressTags: [inferDefaultSuppressTags("full_body"), inferDefaultSuppressTags("top"), inferDefaultSuppressTags("bottom")].filter(Boolean).join(", "),
             proseSummary: "nude",
+            slotDetails: [{ label: "State", text: "nude", intimate: true }],
             tier: "intimate",
             activeItemIds: [],
             stickyAcrossApps: w.stickyAcrossApps,
@@ -4130,6 +4283,7 @@ function assembleOutfitSnapshot(
             hiddenIntimateSlots: [],
             suppressTags: "",
             proseSummary: "",
+            slotDetails: [],
             tier: "everyday",
             activeItemIds: [],
             stickyAcrossApps: w ? w.stickyAcrossApps : state.settings.stickyAcrossAppsDefault,
@@ -4272,6 +4426,10 @@ function assembleOutfitSnapshot(
     });
 
     const fullProse = [...proseParts, ...emptyState.proseNotes].filter(Boolean).join(", ");
+    // Context sub-entries include real worn underwear (marked intimate) even when covered,
+    // while synthetic locked default underwear only appears when exposed. v5Tags stays unchanged.
+    const contextWearable = orderedWearable.filter(it => !(it.lockedDefault && hiddenIntimateSlots.includes(it.slot)));
+    const slotDetails = buildOutfitSlotDetails(contextWearable, emptyState.proseNotes, emptyState.bySlotLabel, allowInt);
 
     return {
         providerId: DRESSR_PROVIDER_ID,
@@ -4285,6 +4443,7 @@ function assembleOutfitSnapshot(
         hiddenIntimateSlots,
         suppressTags: suppressClean.join(", "),
         proseSummary: fullProse,
+        slotDetails,
         tier,
         activeItemIds: activeIds,
         stickyAcrossApps: w.stickyAcrossApps,
@@ -4310,6 +4469,7 @@ function buildCorePushSnapshotPayload(
         v5Tags: snap.v5Tags,
         suppressTags: snap.suppressTags,
         proseSummary: snap.proseSummary,
+        ...(snap.slotDetails && snap.slotDetails.length ? { slotDetails: snap.slotDetails } : {}),
         tier: snap.tier,
         activeItemIds: snap.activeItemIds,
         stickyAcrossApps: snap.stickyAcrossApps,
@@ -9541,38 +9701,29 @@ async function syncDressrStoryContext(state: DressrState): Promise<void> {
     // all the lines for an older NAIPhone, which ignores sections.
     const sections: { characterId: string; body: string }[] = [];
     for (const [cid] of Object.entries(state.wardrobes)) {
-        const lines: string[] = [];
         // A wardrobe whose contact is gone (or a stray id) has no name to show.
         const contact = getContactById(cid);
         if (!contact) continue;
+        const extOv = _externalOverrideByChar[cid];
+        if (extOv && extOv.mode === "override") continue;
+        const allowInt = isIntimateAllowed(state, cid);
         const { wearable } = getEquippedItemsForCharacter(state, cid);
         const charName = contact.displayName;
         const snap = assembleOutfitSnapshot(state, cid);
-        const extOv = _externalOverrideByChar[cid];
-        const suppressedByExternalOverride = !!(extOv && extOv.mode === "override");
-        // 1.1.4: hidden intimate pieces never reach the story text. Locked
-        // underwear shows only when it is what the outfit shows.
-        const closetWearable = wearable.filter(it => !it.isBaseItem && (isIntimateAllowed(state, cid) || !isIntimateItem(it)));
-        if (!isIntimateAllowed(state, cid) && closetWearable.length > 0) {
-            const lockedShown = Object.values(getLockedUnderwear(state, cid, false))
-                .filter(it => !snap.hiddenIntimateSlots.includes(it!.slot)) as DressrItem[];
-            closetWearable.push(...lockedShown);
+        const hasNonBaseOrLocked = wearable.some(it => (!it.isBaseItem || !!it.lock) && (allowInt || !isIntimateItem(it)));
+        const isUndressed = snap.mode !== "default" && (
+            snap.emptySlotProseNotes.some(n => n === "nude" || n === "topless" || n === "bottomless" || n === "topless and bottomless underneath")
+            || snap.emptySlotLabels.top === "no shirt"
+            || snap.emptySlotLabels.bottom === "no pants"
+        );
+        if (!hasNonBaseOrLocked && !isUndressed) continue;
+        const bullets = formatOutfitSlotDetailsLines(snap.slotDetails, allowInt);
+        if (bullets.length > 0) {
+            sections.push({ characterId: cid, body: `### ${charName}\n${bullets.join("\n")}` });
         }
-        const stateNoteStr = snap.emptySlotProseNotes.length > 0 ? ` (${snap.emptySlotProseNotes.join(", ")})` : "";
-        if (!suppressedByExternalOverride) {
-            if (closetWearable.length > 0) {
-                // 1.5.0: the story is told which pieces are locked on.
-                const desc = closetWearable.map(it => (it.proseSummary || it.name) + (it.lock ? lockStoryNote(it.lock) : "")).join(", ");
-                lines.push(`- ${charName} is wearing ${desc}${stateNoteStr}.`);
-            } else if (snap.mode !== "default" && snap.emptySlotProseNotes.some(n => n === "nude" || n === "topless" || n === "bottomless" || n === "topless and bottomless underneath")) {
-                const pureState = /^(?:nude|topless|bottomless|barefoot|braless|no\s+)/i.test(snap.proseSummary.trim());
-                lines.push(pureState ? `- ${charName} is ${snap.proseSummary}.` : `- ${charName} is wearing ${snap.proseSummary}.`);
-            }
-        }
-        if (lines.length) sections.push({ characterId: cid, body: lines.join("\n") });
     }
 
-    const body = sections.map(s => s.body).join("\n").trim();
+    const body = sections.map(s => s.body).join("\n\n").trim();
     await sendToHost({
         type: "app:set-context",
         header: DRESSR_CONTEXT_HEADER,
