@@ -445,19 +445,49 @@ async function runTests() {
     console.log("PASS 8: Quick modal, split undo, persona switch & lorebook import");
   }
 
-  // 9. Bidirectional Needr sync (coffee & broth emit naiphone:needs:applyEvent)
+  // 9. Custom-item Needr sync (custom tiredness & hunger items emit naiphone:needs:applyEvent; built-ins delegate via itemSignal)
   {
     const h = createHarness();
     await h.boot();
     await h.open();
-    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    await h.act("lore:import", {}, {
+      lore_block: [
+        "<<<TONIC_DATA>>>",
+        "[ITEM: Custom Energy Broth]",
+        "id: custom_needr_broth",
+        "name: Custom Energy Broth",
+        "emoji: 🍲",
+        "tier: grounded",
+        "delivery: consume",
+        "onset: 5",
+        "peak: 30",
+        "fade: 20",
+        "tiredness: -22",
+        "hunger: -25",
+        "cue: warmly restored",
+        "<<<END_TONIC_DATA>>>"
+      ].join("\n")
+    });
+    await h.act("cabinet:apply", { itemId: "custom_needr_broth", contactId: "char_mira" });
     const tiredEv = h.host.busPackets.find(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "tiredness_delta" && p.payload?.characterId === "char_mira");
     assert.ok(tiredEv && tiredEv.payload.delta === -22 && tiredEv.payload.source === "tonic");
-
-    await h.act("quick:drink", { contactId: "char_mira", itemId: "tonic_broth" });
     const hungerEv = h.host.busPackets.find(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "hunger_delta" && p.payload?.characterId === "char_mira");
     assert.ok(hungerEv && hungerEv.payload.delta === -25 && hungerEv.payload.source === "tonic");
-    console.log("PASS 9: Bidirectional Needr sync (tiredness_delta & hunger_delta)");
+
+    // Built-in coffee delegates tiredness to Needr via naiphone:tonic:itemSignal rather than hardcoded delta
+    await h.sendToApp({
+      type: "naiphone:tonic:linkItem",
+      requestId: "lnk_needr_coffee",
+      senderScriptId: "naiphone-ext-needr",
+      sourceAppId: "needr",
+      sourceAppName: "Needr",
+      itemId: "coffee",
+      signalIntervalMin: 0,
+      description: "Reduces tiredness (-22) in Needr."
+    });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    assert.ok(h.host.directSends.some(s => s.target === "naiphone-ext-needr" && s.msg.type === "naiphone:tonic:itemSignal" && s.msg.itemId === "coffee"), "Built-in coffee must send itemSignal to linked Needr");
+    console.log("PASS 9: Custom-item Needr sync & built-in coffee itemSignal delegation");
   }
 
   // 10. Audit fixes: visible char buttons, 16px inputs, direct query reply, intimacy ready query, frozen ringing-call guard, room aura pause, thaw stacking/cap/Needr/sleepDepth/hangoverRelief
@@ -500,28 +530,45 @@ async function runTests() {
     await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 999, deltaMinutes: 999, clock: { enabled: true, hour: 10, minute: 0, formatted: "10:00" } });
     assert.equal(h.getState().personas.__PROTAGONIST__.roomAuras.length, aurasBefore, "Room auras must not expire during ZWRD time hold");
 
-    // Bank 2 coffees (duplicate stack), 1 broth (Needr hunger), 1 drink_light, 1 drink_standard, 1 drink_strong (exceeds MAX_ACTIVE_EFFECTS=4)
+    // Bank 2 coffees (duplicate stack), 1 custom Needr broth, 1 drink_light, 1 drink_standard, 1 drink_strong (exceeds MAX_ACTIVE_EFFECTS=4)
+    await h.act("lore:import", {}, {
+      lore_block: [
+        "<<<TONIC_DATA>>>",
+        "[ITEM: Thaw Needr Broth]",
+        "id: thaw_needr_broth",
+        "name: Thaw Needr Broth",
+        "tier: grounded",
+        "delivery: consume",
+        "onset: 5",
+        "peak: 30",
+        "fade: 20",
+        "tiredness: -15",
+        "hunger: -20",
+        "cue: warmed",
+        "<<<END_TONIC_DATA>>>"
+      ].join("\n")
+    });
     const busBefore = h.host.busPackets.length;
     await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
     await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
-    await h.act("quick:drink", { contactId: "char_mira", itemId: "tonic_broth" });
+    await h.act("cabinet:apply", { itemId: "thaw_needr_broth", contactId: "char_mira" });
     await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_light" });
     await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_standard" });
     await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" });
     await h.sendToApp({ type: "naiphone:time:thawCollect", requestId: "thaw_audit" });
     const miraAfter = h.getState().personas.__PROTAGONIST__.chars.char_mira;
     assert.ok(miraAfter.activeEffects.length <= 4, `Thaw must enforce MAX_ACTIVE_EFFECTS=4, got ${miraAfter.activeEffects.length}`);
-    assert.ok(h.host.busPackets.slice(busBefore).some(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "tiredness_delta"), "Thaw must emit Needr tiredness_delta");
-    assert.ok(h.host.busPackets.slice(busBefore).some(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "hunger_delta"), "Thaw must emit Needr hunger_delta");
+    assert.ok(h.host.busPackets.slice(busBefore).some(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "tiredness_delta"), "Thaw must emit Needr tiredness_delta for custom item");
+    assert.ok(h.host.busPackets.slice(busBefore).some(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "hunger_delta"), "Thaw must emit Needr hunger_delta for custom item");
     console.log("PASS 10: Audit fixes (visible buttons, 16px inputs, direct query, Pulse query, ZWRD guards, thaw stacking/cap/Needr)");
   }
 
-  // 11. Built-in catalog (29 items after moving 10 pure-Pulse items to Pulse), negative intoxDelta, mild_hangover, fae_wine drinking-age gate, custom Pulse fields & limits
+  // 11. Built-in catalog (27 items after moving pure-Pulse items to Pulse, satiety_lozenge to Needr, and chrono_anchor to ZWRD), negative intoxDelta, mild_hangover, fae_wine drinking-age gate & limits
   {
-    // Verify 29 unique built-in items across 4 tiers
+    // Verify 27 unique built-in items across 4 tiers
     const ids = Array.from(scriptBody.matchAll(/id:\s*"([a-z0-9_]+)",\s*name:/g)).map(m => m[1]);
-    assert.equal(ids.length, 29, `Expected 29 built-in catalog items, got ${ids.length}`);
-    assert.equal(new Set(ids).size, 29, "Built-in catalog item IDs must be unique");
+    assert.equal(ids.length, 27, `Expected 27 built-in catalog items, got ${ids.length}`);
+    assert.equal(new Set(ids).size, 27, "Built-in catalog item IDs must be unique");
 
     const h = createHarness();
     await h.boot();

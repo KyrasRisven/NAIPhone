@@ -4,7 +4,7 @@ id: naiphone-ext-needr
 name: NAIPhone ExtApp — Needr
 createdAt: 1797200000000
 updatedAt: 1797200000000
-version: 1.4.0
+version: 1.5.0
 author: Kyras
 description: Needs tracker external app for NAIPhone. Tracks hunger, social need, tiredness, intimacy and arousal for each character on the phone's clock, from Mapr presence and from story passages, and shares them with Mapr so the needs shape where characters go and which room they use.
 memoryLimit: 8
@@ -22,7 +22,7 @@ memoryLimit: 8
 // needs only bias choices in other apps and the story context.
 
 const APP_ID = "needr";
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.5.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.3";
 const HOOKS_API_VERSION = "1.5";
@@ -519,7 +519,7 @@ async function registerAppWithHost() {
             skipCachedLaunchRender: true
         },
         bus: {
-            subscribe: ["naiphone:clock:tick", "naiphone:location:invalidated", "naiphone:narrative:passage", "naiphone:presence:*", "naiphone:needs:*"],
+            subscribe: ["naiphone:clock:tick", "naiphone:location:invalidated", "naiphone:narrative:passage", "naiphone:presence:*", "naiphone:needs:*", "naiphone:tonic:ready", "naiphone:tonic:itemSignal"],
             provides: [
                 { topic: "naiphone:needs:*", priority: 60, providerId: APP_ID },
                 { topic: "naiphone:presence:*", priority: 60, providerId: APP_ID }
@@ -2242,6 +2242,168 @@ function revertAppliedEvent(rec, cid, eventId, d, source, why, ts) {
 }
 
 // ============================================================================
+// Tonic Integration — Needr-owned Satiety Lozenge & Linked Items (1.5.0)
+// ============================================================================
+
+const NEEDR_TONIC_ITEMS = [
+    {
+        id: "satiety_lozenge",
+        name: "Satiety Lozenge",
+        emoji: "🍬",
+        tier: "fantasy",
+        delivery: "consume",
+        price: 40,
+        onsetMin: 5,
+        peakMin: 60,
+        fadeMin: 30,
+        cueText: "magically nourished as if after a full feast",
+        visualTags: [],
+        hungerDelta: -60,
+        tirednessDelta: -15
+    }
+];
+
+const NEEDR_TONIC_LINKS = [
+    { itemId: "drink_spiked_warm", hungerDelta: -10, description: "Lightly eases hunger in Needr." },
+    { itemId: "coffee", tirednessDelta: -22, description: "Reduces tiredness (-22) in Needr." },
+    { itemId: "energy_drink", tirednessDelta: -35, description: "Strongly reduces tiredness (-35) in Needr." },
+    { itemId: "chamomile_tea", tirednessDelta: 12, description: "Gently raises tiredness (+12) in Needr." },
+    { itemId: "electrolytes", tirednessDelta: -10, hungerDelta: -12, description: "Eases mild tiredness and hunger in Needr." },
+    { itemId: "tonic_broth", hungerDelta: -25, tirednessDelta: -8, description: "Soothes hunger (-25) and light fatigue in Needr." },
+    { itemId: "sleep_aid", tirednessDelta: 22, description: "Raises tiredness (+22) in Needr." },
+    { itemId: "ginger_tea", hungerDelta: -8, description: "Settles light hunger in Needr." },
+    { itemId: "hearty_meal", hungerDelta: -55, tirednessDelta: -10, description: "Strongly satisfies hunger (-55) and restores energy in Needr." },
+    { itemId: "citrus_diffuser", tirednessDelta: -10, description: "Refreshes room occupants, easing tiredness (-10) in Needr." },
+    { itemId: "clarity_draught", tirednessDelta: -20, description: "Clears fatigue (-20 tiredness) in Needr." },
+    { itemId: "alchemical_balm", tirednessDelta: -25, description: "Relieves physical tiredness (-25) in Needr." }
+];
+
+const _needrTonicMap = {};
+for (let i = 0; i < NEEDR_TONIC_ITEMS.length; i++) {
+    const it = NEEDR_TONIC_ITEMS[i];
+    _needrTonicMap[it.id] = { label: it.name, hungerDelta: it.hungerDelta || 0, tirednessDelta: it.tirednessDelta || 0 };
+}
+for (let i = 0; i < NEEDR_TONIC_LINKS.length; i++) {
+    const ln = NEEDR_TONIC_LINKS[i];
+    _needrTonicMap[ln.itemId] = { label: ln.itemId, hungerDelta: ln.hungerDelta || 0, tirednessDelta: ln.tirednessDelta || 0 };
+}
+
+const _needrTonicSeen = [];
+function markNeedrTonicSeen(key) {
+    if (!key) return false;
+    if (_needrTonicSeen.indexOf(key) !== -1) return false;
+    _needrTonicSeen.push(key);
+    if (_needrTonicSeen.length > 120) _needrTonicSeen.shift();
+    return true;
+}
+
+async function sendTonicServicePacket(topic, payload) {
+    const msgApi = api && api.v1 ? api.v1.messaging : null;
+    if (!msgApi) return;
+    const selfId = getSelfScriptId();
+    const inner = buildEnvelope(Object.assign({}, payload, {
+        sourceAppId: APP_ID,
+        sourceAppName: "Needr",
+        sourceScriptId: selfId
+    }), "");
+    if (_hostSupportsBusSwitch && _hostScriptId && typeof msgApi.send === "function") {
+        try {
+            await msgApi.send(_hostScriptId, buildEnvelope({
+                type: "naiphone:bus:packet",
+                mode: "service",
+                topic: String(topic),
+                payload: inner
+            }, _hostScriptId));
+            return;
+        } catch (e) {
+            logError("tonic service packet failed (" + String(topic) + ")", e);
+        }
+    }
+    await broadcastBus(Object.assign({ type: String(topic) }, inner));
+}
+
+async function syncNeedrItemsToTonic() {
+    await sendTonicServicePacket("naiphone:tonic:registerItems", {
+        requestId: "needr_reg_" + Date.now(),
+        signalIntervalMin: 0,
+        signalTopic: "naiphone:tonic:itemSignal",
+        items: NEEDR_TONIC_ITEMS.map(function (it) {
+            return {
+                id: it.id,
+                name: it.name,
+                emoji: it.emoji,
+                tier: it.tier,
+                delivery: it.delivery,
+                price: it.price,
+                onsetMin: it.onsetMin,
+                peakMin: it.peakMin,
+                fadeMin: it.fadeMin,
+                cueText: it.cueText,
+                visualTags: it.visualTags.slice()
+            };
+        })
+    });
+    await sendTonicServicePacket("naiphone:tonic:linkItems", {
+        requestId: "needr_lnk_" + Date.now(),
+        links: NEEDR_TONIC_LINKS.map(function (ln) {
+            return {
+                itemId: ln.itemId,
+                description: ln.description,
+                signalIntervalMin: 0,
+                signalTopic: "naiphone:tonic:itemSignal"
+            };
+        })
+    });
+}
+
+function enqueueTonicSignal(data) {
+    _tickQueue = _tickQueue.catch(function () {}).then(function () {
+        return processTonicSignal(data);
+    }).catch(function (e) { logError("tonic signal failed", e); });
+}
+
+async function processTonicSignal(d) {
+    if (!d || typeof d !== "object") return;
+    const itemId = String(d.itemId || "");
+    const spec = _needrTonicMap[itemId];
+    if (!spec) return;
+    const ev = String(d.event || "");
+    if (ev !== "applied" && ev !== "stacked" && ev !== "thawed" && ev !== "aura_deployed") return;
+    const cid = String(d.characterId || "");
+    if (!cid) return;
+    const dedupeKey = itemId + ":" + cid + ":" + String(d.instanceId || d.auraId || "") + ":" + ev + ":" + String(d.stacks || 1);
+    if (!markNeedrTonicSeen(dedupeKey)) return;
+
+    const state = await loadState();
+    const rec = state.chars[cid];
+    if (!rec) return;
+    const ts = _clock.currTs || 0;
+    const tags = tagsFor(cid);
+    const label = String(d.itemName || spec.label || itemId).slice(0, 80);
+    let changed = false;
+
+    const pairs = [
+        { need: "hunger", delta: Math.round(spec.hungerDelta || 0) },
+        { need: "tiredness", delta: Math.round(spec.tirednessDelta || 0) }
+    ];
+    for (let i = 0; i < pairs.length; i++) {
+        const need = pairs[i].need;
+        const delta = pairs[i].delta;
+        if (!delta) continue;
+        if (typeof rec.needs[need] !== "number" || isFixed(tags, need)) continue;
+        if (typeof rec.holdUntilTs[need] === "number" && ts < rec.holdUntilTs[need]) continue;
+        if (delta > 0 && typeof rec.noRiseUntilTs[need] === "number" && ts < rec.noRiseUntilTs[need]) continue;
+        const v0 = rec.needs[need];
+        rec.needs[need] = clampNum(v0 + delta, 0, 100, v0);
+        if (rec.needs[need] === v0) continue;
+        addLog(rec, "tonic", need, v0, rec.needs[need], label, ts);
+        changed = true;
+    }
+
+    if (changed) await afterChange(state, true);
+}
+
+// ============================================================================
 // Incoming Message Router & Initialization
 // ============================================================================
 
@@ -2276,6 +2438,7 @@ async function handleIncomingMessage(arg0, arg1) {
         ensureChars(state);
         if (state.lastTimestamp === null) state.lastTimestamp = _clock.currTs || 0;
         await announceBus();
+        await syncNeedrItemsToTonic();
         await afterChange(state, true);
         return;
     }
@@ -2310,6 +2473,9 @@ async function handleIncomingMessage(arg0, arg1) {
         if (cb) cb(data.segments);
         return;
     }
+
+    if (t === "naiphone:tonic:ready") { await syncNeedrItemsToTonic(); return; }
+    if (t === "naiphone:tonic:itemSignal") { enqueueTonicSignal(data); return; }
 
     if (t === "naiphone:needs:applyEvent") { enqueueApplyEvent(data); return; }
 

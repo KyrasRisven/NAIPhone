@@ -4,7 +4,7 @@ id: naiphone-ext-zwrd
 name: NAIPhone ExtApp — ZWRD
 createdAt: 1797984000000
 updatedAt: 1797984000000
-version: 1.0.0
+version: 1.1.0
 author: Kyras
 description: Stops time on the phone. The clock stands still, nobody texts, posts or calls, and only the characters that you choose can move. The story and the chats know it. Needs NAIPhone 9.1.12 or newer.
 memoryLimit: 8
@@ -24,7 +24,7 @@ memoryLimit: 8
 // somebody frozen. Real seconds would run out before the player finished typing.
 
 const APP_ID = "zwrd";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.19";
 const HOOKS_API_VERSION = "1.9";
@@ -103,6 +103,7 @@ function normalizeState(raw) {
         version: 1,
         settings: { limit: LIMITS.indexOf(s.limit) !== -1 ? s.limit : 0, chatButton: s.chatButton !== false, narrateFrozen: s.narrateFrozen !== false },
         movers: (Array.isArray(r.movers) ? r.movers : []).map(String),
+        tonicMovers: (Array.isArray(r.tonicMovers) ? r.tonicMovers : []).map(String),
         active: a ? { wielderId: String(a.wielderId || ""), wielderName: String(a.wielderName || "Player"), seconds: count(a.seconds) } : null,
         after: f ? {
             wielderName: String(f.wielderName || "Player"),
@@ -222,7 +223,7 @@ async function registerAppWithHost() {
             homePartId: "chat-sim-home-app-icon-zwrd",
             skipCachedLaunchRender: true
         },
-        bus: { subscribe: ["naiphone:time:*", "naiphone:clock:tick", "naiphone:narrative:passage", "naiphone:contacts:changed", "naiphone:thread:messagesRemoved", "naiphone:persona:changed"] }
+        bus: { subscribe: ["naiphone:time:*", "naiphone:clock:tick", "naiphone:narrative:passage", "naiphone:contacts:changed", "naiphone:thread:messagesRemoved", "naiphone:persona:changed", "naiphone:tonic:ready", "naiphone:tonic:itemSignal"] }
     });
 }
 
@@ -255,10 +256,80 @@ function nameOf(id) {
     return c ? String(c.displayName || "Someone") : "";
 }
 
+const ZWRD_TONIC_ITEMS = [
+    {
+        id: "chrono_anchor",
+        name: "Chrono-Anchor Tincture",
+        emoji: "⏳",
+        tier: "fantasy",
+        delivery: "consume",
+        price: 110,
+        onsetMin: 5,
+        peakMin: 120,
+        fadeMin: 60,
+        cueText: "anchored against frozen time with an eerie sense of temporal flow",
+        visualTags: []
+    }
+];
+
+async function sendTonicServicePacket(topic, payload) {
+    const selfId = getSelfScriptId();
+    const inner = Object.assign({}, payload, {
+        protocol: APP_PROTOCOL,
+        senderScriptId: selfId,
+        sourceAppId: APP_ID,
+        sourceAppName: "ZWRD",
+        sourceScriptId: selfId
+    });
+    if (_hostScriptId && api.v1.messaging && typeof api.v1.messaging.send === "function") {
+        try {
+            await api.v1.messaging.send(_hostScriptId, {
+                protocol: APP_PROTOCOL,
+                type: "naiphone:bus:packet",
+                mode: "service",
+                topic: String(topic),
+                senderScriptId: selfId,
+                targetScriptId: _hostScriptId,
+                payload: inner
+            });
+            return;
+        } catch (e) {
+            logError("tonic service packet failed (" + String(topic) + ")", e);
+        }
+    }
+    try {
+        await api.v1.messaging.broadcast(Object.assign({ type: String(topic) }, inner));
+    } catch (e) {}
+}
+
+async function syncZwrdItemsToTonic() {
+    await sendTonicServicePacket("naiphone:tonic:registerItems", {
+        requestId: "zwrd_reg_" + Date.now(),
+        signalIntervalMin: 0,
+        signalTopic: "naiphone:tonic:itemSignal",
+        items: ZWRD_TONIC_ITEMS.slice()
+    });
+}
+
+function effectiveMovers(state) {
+    const out = [];
+    const seen = {};
+    const lists = [state.movers || [], state.tonicMovers || []];
+    for (let i = 0; i < lists.length; i++) {
+        for (let j = 0; j < lists[i].length; j++) {
+            const id = String(lists[i][j] || "");
+            if (!id || seen[id]) continue;
+            seen[id] = true;
+            out.push(id);
+        }
+    }
+    return out;
+}
+
 // The names of everybody who can move, the wielder first.
 function moverNames(state) {
     const w = state.active;
-    return [w.wielderName].concat(state.movers.filter(function (id) { return id !== w.wielderId; }).map(nameOf).filter(Boolean));
+    return [w.wielderName].concat(effectiveMovers(state).filter(function (id) { return id !== w.wielderId; }).map(nameOf).filter(Boolean));
 }
 
 // ============================================================================
@@ -270,7 +341,7 @@ function errorText(e) { return String((e && e.message) || e); }
 // Asks NAIPhone to hold time. Returns false (with a message) when it does not.
 async function requestHold(state) {
     try {
-        await rpcCall("holdTime", { movableIds: [state.active.wielderId].concat(state.movers), narrateInPerson: state.settings.narrateFrozen !== false });
+        await rpcCall("holdTime", { movableIds: [state.active.wielderId].concat(effectiveMovers(state)), narrateInPerson: state.settings.narrateFrozen !== false });
         _hostTooOld = false;
         return true;
     } catch (e) {
@@ -656,7 +727,42 @@ async function handleIncomingMessage(arg0, arg1) {
             await refreshHostData();
             // After a reload NAIPhone does not know that time is stopped.
             if (state.active && !(await requestHold(state))) state.active = null;
+            await syncZwrdItemsToTonic();
             await afterChange();
+        });
+    }
+    if (t === "naiphone:tonic:ready") {
+        await syncZwrdItemsToTonic();
+        return;
+    }
+    if (t === "naiphone:tonic:itemSignal") {
+        if (String(data.itemId || "") !== "chrono_anchor") return;
+        const cid = String(data.characterId || "");
+        if (!cid) return;
+        const ev = String(data.event || "");
+        return enqueue(async function () {
+            const state = await loadState();
+            if (!Array.isArray(state.tonicMovers)) state.tonicMovers = [];
+            let changed = false;
+            if (ev === "expired" || ev === "removed" || ev === "washed_off" || ev === "cleared") {
+                const next = state.tonicMovers.filter(function (id) { return id !== cid; });
+                if (next.length !== state.tonicMovers.length) {
+                    state.tonicMovers = next;
+                    changed = true;
+                }
+            } else if (ev === "applied" || ev === "stacked" || ev === "peak" || ev === "thawed") {
+                if (ev === "applied" || Number(data.strength) > 0) {
+                    if (state.tonicMovers.indexOf(cid) === -1) {
+                        state.tonicMovers.push(cid);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                await saveState(true);
+                if (state.active) await requestHold(state);
+                await afterChange();
+            }
         });
     }
     if (t === "naiphone:time:messageHeld") return enqueue(function () { return onMessageHeld(data); });
@@ -687,13 +793,14 @@ async function handleIncomingMessage(arg0, arg1) {
             for (let i = 0; i < _contacts.length; i++) {
                 if (_contacts[i] && _contacts[i].lorebookId) validIds[_contacts[i].lorebookId] = true;
             }
-            const prevMovers = state.movers.join("\n");
+            const prevMovers = effectiveMovers(state).join("\n");
             state.movers = state.movers.filter(function (id) { return !!validIds[id]; });
+            state.tonicMovers = (state.tonicMovers || []).filter(function (id) { return id === _persona.personaId || !!validIds[id]; });
             state.waiting = state.waiting.filter(function (w) { return w.contactId === "location-chat" || !!validIds[w.contactId]; });
             if (state.active) {
                 const freshName = nameOf(state.active.wielderId);
                 if (freshName) state.active.wielderName = freshName;
-                if (state.movers.join("\n") !== prevMovers) await requestHold(state);
+                if (effectiveMovers(state).join("\n") !== prevMovers) await requestHold(state);
             }
             await afterChange();
         });

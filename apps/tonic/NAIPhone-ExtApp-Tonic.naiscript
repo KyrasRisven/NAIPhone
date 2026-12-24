@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.7.0
+version: 1.8.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.7.0";
+const APP_VERSION = "1.8.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -277,7 +277,7 @@ type ExtUiNode = {
 };
 
 // ============================================================================
-// Built-In Catalog (39 items across 4 tiers)
+// Built-In Catalog (27 items across 4 tiers)
 // ============================================================================
 
 const BUILTIN_CATALOG: TonicCatalogItem[] = [
@@ -304,33 +304,33 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
   },
   {
     id: "drink_spiked_warm", name: "Hot Toddy / Spiked Cocoa", emoji: "🍵", tier: "drink", delivery: "drink",
-    price: 28, onsetMin: 15, peakMin: 45, fadeMin: 40, intoxDelta: 15, sleepDepthDelta: 18, hungerDelta: -10,
+    price: 28, onsetMin: 15, peakMin: 45, fadeMin: 40, intoxDelta: 15, sleepDepthDelta: 18,
     cueText: "cozily warmed and drowsy from a spiked hot drink", visualTags: ["blush", "relaxed"]
   },
   // Grounded (all-ages)
   {
     id: "coffee", name: "Espresso / Coffee", emoji: "☕", tier: "grounded", delivery: "consume",
-    price: 15, onsetMin: 10, peakMin: 90, fadeMin: 60, sleepDepthDelta: -30, tirednessDelta: -22, afterEffect: "crash",
+    price: 15, onsetMin: 10, peakMin: 90, fadeMin: 60, sleepDepthDelta: -30, afterEffect: "crash",
     cueText: "alert and caffeinated", visualTags: []
   },
   {
     id: "energy_drink", name: "Energy Drink", emoji: "⚡", tier: "grounded", delivery: "consume",
-    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 60, sleepDepthDelta: -45, tirednessDelta: -35, afterEffect: "crash",
+    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 60, sleepDepthDelta: -45, afterEffect: "crash",
     cueText: "wired and jittery with caffeine", visualTags: []
   },
   {
     id: "chamomile_tea", name: "Chamomile Tea", emoji: "🍵", tier: "grounded", delivery: "consume",
-    price: 12, onsetMin: 15, peakMin: 60, fadeMin: 45, sleepDepthDelta: 22, tirednessDelta: 12,
+    price: 12, onsetMin: 15, peakMin: 60, fadeMin: 45, sleepDepthDelta: 22,
     cueText: "warm, relaxed, and softly sleepy", visualTags: ["relaxed"]
   },
   {
     id: "electrolytes", name: "Water & Electrolytes", emoji: "💧", tier: "grounded", delivery: "consume",
-    price: 10, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 120, tirednessDelta: -10, hungerDelta: -12,
+    price: 10, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 120,
     cueText: "rehydrated and clearing up", visualTags: []
   },
   {
     id: "tonic_broth", name: "Warm Broth & Snacks", emoji: "🍲", tier: "grounded", delivery: "consume",
-    price: 18, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 45, hungerDelta: -25, tirednessDelta: -8,
+    price: 18, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 45,
     cueText: "comforted and steadied by a warm snack", visualTags: []
   },
   {
@@ -345,12 +345,12 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
   },
   {
     id: "sleep_aid", name: "Sleep Aid / Melatonin", emoji: "💊", tier: "grounded", delivery: "consume",
-    price: 20, onsetMin: 20, peakMin: 120, fadeMin: 60, sleepDepthDelta: 38, tirednessDelta: 22, afterEffect: "mild_hangover",
+    price: 20, onsetMin: 20, peakMin: 120, fadeMin: 60, sleepDepthDelta: 38, afterEffect: "mild_hangover",
     cueText: "heavy-lidded and drifting steadily toward sleep", visualTags: ["sleepy"]
   },
   {
     id: "ginger_tea", name: "Ginger Mint Tea", emoji: "🫚", tier: "grounded", delivery: "consume",
-    price: 12, onsetMin: 10, peakMin: 40, fadeMin: 30, hangoverReliefMin: 90, hungerDelta: -8,
+    price: 12, onsetMin: 10, peakMin: 40, fadeMin: 30, hangoverReliefMin: 90,
     cueText: "settled stomach and fresh, clear breath", visualTags: []
   },
   {
@@ -360,12 +360,12 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
   },
   {
     id: "hearty_meal", name: "Hearty Meal", emoji: "🍳", tier: "grounded", delivery: "consume",
-    price: 35, onsetMin: 15, peakMin: 60, fadeMin: 45, hungerDelta: -55, hangoverReliefMin: 90, sleepDepthDelta: 12, tirednessDelta: -10,
+    price: 35, onsetMin: 15, peakMin: 60, fadeMin: 45, hangoverReliefMin: 90, sleepDepthDelta: 12,
     cueText: "full, content, and comfortably slowed by a hearty meal", visualTags: ["relaxed"]
   },
   {
     id: "citrus_diffuser", name: "Crisp Citrus Diffuser", emoji: "🍊", tier: "grounded", delivery: "aura",
-    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 30, sleepDepthDelta: -15, tirednessDelta: -10,
+    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 30, sleepDepthDelta: -15,
     cueText: "refreshed and perked up by bright citrus scent in the room", visualTags: []
   },
   // Fantasy (opt-in toggle)
@@ -386,7 +386,7 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
   },
   {
     id: "clarity_draught", name: "Clarity / Sobriety Draught", emoji: "💧", tier: "fantasy", delivery: "consume",
-    price: 65, onsetMin: 3, peakMin: 45, fadeMin: 30, intoxDelta: -60, sleepDepthDelta: -40, hangoverReliefMin: 360, tirednessDelta: -20,
+    price: 65, onsetMin: 3, peakMin: 45, fadeMin: 30, intoxDelta: -60, sleepDepthDelta: -40, hangoverReliefMin: 360,
     cueText: "snapped into razor-sharp, sober clarity", visualTags: []
   },
   {
@@ -401,23 +401,13 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
   },
   {
     id: "alchemical_balm", name: "Alchemical Soothing Balm", emoji: "🍃", tier: "fantasy", delivery: "topical",
-    price: 55, onsetMin: 5, peakMin: 60, fadeMin: 40, defaultZone: "shoulders", tirednessDelta: -25, sleepDepthDelta: -15,
+    price: 55, onsetMin: 5, peakMin: 60, fadeMin: 40, defaultZone: "shoulders", sleepDepthDelta: -15,
     cueText: "muscle tension melting away under cool alchemical balm", visualTags: ["relaxed"]
   },
   {
     id: "bravado_vial", name: "Liquid Courage / Bravado Vial", emoji: "🫧", tier: "fantasy", delivery: "consume",
     price: 60, onsetMin: 5, peakMin: 45, fadeMin: 30, afterEffect: "crash",
     cueText: "bold, outspoken, and unbothered by hesitation", visualTags: []
-  },
-  {
-    id: "chrono_anchor", name: "Chrono-Anchor Tincture", emoji: "⏳", tier: "fantasy", delivery: "consume",
-    price: 110, onsetMin: 5, peakMin: 120, fadeMin: 60, sleepDepthDelta: -30, tirednessDelta: -30,
-    cueText: "anchored against fatigue with an eerie sense of time's flow", visualTags: []
-  },
-  {
-    id: "satiety_lozenge", name: "Satiety Lozenge", emoji: "🍬", tier: "fantasy", delivery: "consume",
-    price: 40, onsetMin: 5, peakMin: 60, fadeMin: 30, hungerDelta: -60, tirednessDelta: -15,
-    cueText: "magically nourished as if after a full feast", visualTags: []
   },
   // Intimate hybrids (3-check adult gate + adultItemsEnabled; pure-Pulse intimate tonics are registered by Pulse)
   {

@@ -4,7 +4,7 @@ id: naiphone-ext-drift
 name: NAIPhone ExtApp — Drift
 createdAt: 1797620000000
 updatedAt: 1797620000000
-version: 1.2.1
+version: 1.3.0
 author: NAIPhone
 description: Erotic hypnosis, trance depth, planted triggers, audio loops, and conditioning simulator for NAIPhone (18+ adult-only). Defaults to Sandbox mode with opt-in Game Rolls (opposed willpower rolls, eyewitness checks, and progression).
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "drift";
-const APP_VERSION = "1.2.1";
+const APP_VERSION = "1.3.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "drift_state_v1";
@@ -698,6 +698,8 @@ function getBusRoutes() {
       "naiphone:time:holdChanged",
       "naiphone:time:thawCollect",
       "naiphone:tonic:pushSnapshot",
+      "naiphone:tonic:ready",
+      "naiphone:tonic:itemSignal",
       "naiphone:drift:*"
     ],
     provides: [{ topic: "naiphone:drift:*", priority: 60, providerId: APP_ID }]
@@ -706,6 +708,52 @@ function getBusRoutes() {
 
 async function registerApp(): Promise<void> {
   await sendToHost({ type: "app:register", manifest: getManifestPayload(), bus: getBusRoutes() });
+}
+
+const DRIFT_TONIC_LINKS: Array<{
+  itemId: string;
+  description: string;
+  subRollDelta: number;
+  tranceTickBonus?: number;
+  tranceSnap?: number;
+  tranceClear?: boolean;
+}> = [
+  { itemId: "haze_incense", subRollDelta: -22, tranceTickBonus: 8, description: "Lowers hypnosis resistance and deepens trance while exposed in Drift." },
+  { itemId: "dreamweaver_incense", subRollDelta: -18, tranceTickBonus: 6, description: "Softens willpower and eases dream-state induction in Drift." },
+  { itemId: "coffee", subRollDelta: 15, tranceSnap: 10, description: "Raises trance resistance (+15) and nudges away light drift in Drift." },
+  { itemId: "energy_drink", subRollDelta: 25, tranceSnap: 18, description: "Strongly raises trance resistance (+25) and disrupts light trance in Drift." },
+  { itemId: "clarity_draught", subRollDelta: 35, tranceClear: true, description: "Snaps subjects out of trance and strongly resists hypnosis in Drift." }
+];
+
+const _driftTonicMap: Record<string, (typeof DRIFT_TONIC_LINKS)[number]> = {};
+for (let i = 0; i < DRIFT_TONIC_LINKS.length; i++) {
+  _driftTonicMap[DRIFT_TONIC_LINKS[i].itemId] = DRIFT_TONIC_LINKS[i];
+}
+
+let _tonicEffectsById: Record<string, Record<string, number>> = {};
+
+async function syncDriftLinksToTonic(): Promise<void> {
+  const ownId = getOwnScriptId();
+  const payload = {
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    senderScriptId: ownId,
+    sourceAppId: APP_ID,
+    sourceAppName: "Drift",
+    sourceScriptId: ownId,
+    requestId: `drift_lnk_${Date.now()}`,
+    links: DRIFT_TONIC_LINKS.map(l => ({
+      itemId: l.itemId,
+      description: l.description,
+      signalIntervalMin: 15,
+      signalTopic: "naiphone:tonic:itemSignal"
+    }))
+  };
+  await sendToHost({
+    type: "naiphone:bus:packet",
+    mode: "service",
+    topic: "naiphone:tonic:linkItems",
+    payload
+  });
 }
 
 async function discoverHost(): Promise<void> {
@@ -974,6 +1022,15 @@ function evaluateCastRoll(state: DriftState, cid: string, sub: SubjectRecord): {
   if (tonic) {
     subScore -= 0.4 * (Number(tonic.intox) || 0);
     if (tonic.sleepState === "drowsy") subScore -= 15;
+    const fx = _tonicEffectsById[cid];
+    if (fx) {
+      const fxKeys = Object.keys(fx);
+      for (let i = 0; i < fxKeys.length; i++) {
+        const spec = _driftTonicMap[fxKeys[i]];
+        const str = Number(fx[fxKeys[i]]) || 0;
+        if (spec && str > 0) subScore += Math.round(spec.subRollDelta * Math.max(0.5, str));
+      }
+    }
   }
   if (sub.consented) subScore *= 0.5;
 
@@ -1576,6 +1633,7 @@ async function handleAdultChanged(enabled: boolean): Promise<void> {
   _adultContent = enabled === true;
   const state = await loadState();
   if (!_adultContent) {
+    _tonicEffectsById = {};
     for (const pid of Object.keys(state.personas)) {
       if (state.personas[pid]) state.personas[pid].playerTrance = null;
     }
@@ -2249,6 +2307,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     await pushChatButton(state);
     if (state.settings.integrations.pulse) await queryServiceTopic("naiphone:intimacy:query");
     if (state.settings.integrations.vibes) await queryServiceTopic("naiphone:vibes:query");
+    await syncDriftLinksToTonic();
     if (_isOpen) await renderScreen();
     return;
   }
@@ -2315,6 +2374,65 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
         focusBrake: Number(msg.focusBrake) || 0,
         limits: Array.isArray(msg.profileSummary?.limits) ? msg.profileSummary.limits.map(String) : (_pulseById[String(msg.characterId)]?.limits || [])
       };
+    }
+    return;
+  }
+
+  if (type === "naiphone:tonic:ready") {
+    await syncDriftLinksToTonic();
+    return;
+  }
+
+  if (type === "naiphone:tonic:itemSignal") {
+    const itemId = String(msg.itemId || "");
+    const spec = _driftTonicMap[itemId];
+    if (!spec) return;
+    const cid = String(msg.characterId || "");
+    if (!cid) return;
+    const ev = String(msg.event || "");
+    const isEnd = ev === "expired" || ev === "removed" || ev === "washed_off" || ev === "cleared" || ev === "aura_expired";
+    if (isEnd || !isGateOpen() || !isContactEligible(cid)) {
+      if (_tonicEffectsById[cid]) {
+        delete _tonicEffectsById[cid][itemId];
+        if (Object.keys(_tonicEffectsById[cid]).length === 0) delete _tonicEffectsById[cid];
+      }
+      return;
+    }
+    const rawStr = msg.strength !== undefined ? Number(msg.strength) : (msg.exposurePct !== undefined ? Number(msg.exposurePct) / 100 : 0);
+    const w = clamp(Number.isFinite(rawStr) ? rawStr : 0, 0, 1.5);
+    if (w > 0) {
+      if (!_tonicEffectsById[cid]) _tonicEffectsById[cid] = {};
+      _tonicEffectsById[cid][itemId] = w;
+    }
+    const state = await loadState();
+    if (!state.settings.integrations.tonic || !canActInTime(cid)) return;
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    let changed = false;
+    if (spec.tranceClear && (ev === "applied" || ev === "peak" || ev === "thawed")) {
+      if (sub.tranceDepth > 0 || sub.tranceStartedTs !== null) {
+        sub.tranceDepth = 0;
+        sub.tranceStartedTs = null;
+        changed = true;
+      }
+    } else if (spec.tranceSnap && (ev === "peak" || ev === "thawed") && sub.tranceDepth > 0) {
+      const next = clamp(sub.tranceDepth - Math.round(spec.tranceSnap * Math.max(0.5, w)), 0, 100);
+      if (next !== sub.tranceDepth) {
+        sub.tranceDepth = next;
+        if (next === 0) sub.tranceStartedTs = null;
+        changed = true;
+      }
+    } else if (spec.tranceTickBonus && (ev === "peak" || ev === "aura_tick" || ev === "thawed") && sub.tranceDepth > 0) {
+      const next = clamp(sub.tranceDepth + Math.round(spec.tranceTickBonus * Math.max(0.5, w)), 0, 100);
+      if (next !== sub.tranceDepth) {
+        sub.tranceDepth = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      await saveState(state);
+      await syncPulseForSubject(state, cid, sub);
+      await pushAllContexts(state);
+      if (_isOpen) await renderScreen();
     }
     return;
   }

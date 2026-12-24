@@ -550,7 +550,7 @@ async function main() {
     const dressrAck = observedMsgs.slice(dressrAckBefore).find((m) => m.type === "naiphone:outfit:removeItemAck");
     console.log(`[7d] Drift->Dressr removeItem ack observed: ${Boolean(dressrAck)}`);
 
-    // 10. Live Bus Router Probe D: Tonic -> Needr tiredness_delta
+    // 10. Live Bus Router Probe D: Tonic -> Needr coffee itemSignal
     const needrBefore = observedMsgs.length;
     const tonicHost = appHosts.get("tonic");
     routeMessage(coreHost.scriptId, tonicHost.scriptId, {
@@ -561,10 +561,9 @@ async function main() {
         payload: { contactId: realCid, itemId: "coffee" }
     });
     await new Promise((r) => setTimeout(r, 350));
-    const tonicNeedrPkt = observedMsgs.slice(needrBefore).find((m) => m.type === "naiphone:bus:packet" && m.topic === "naiphone:needs:applyEvent");
-    const needrRecv = observedMsgs.slice(needrBefore).find((m) => m.type === "naiphone:needs:applyEvent" && m.targetId === "naiphone-ext-needr");
-    console.log(`[8] Tonic->Needr coffee event emitted: ${Boolean(tonicNeedrPkt)}, routed to Needr: ${Boolean(needrRecv)}`);
-    assert(tonicNeedrPkt, "Tonic coffee did not emit naiphone:needs:applyEvent");
+    const needrSig = observedMsgs.slice(needrBefore).find((m) => m.type === "naiphone:tonic:itemSignal" && m.targetId === "naiphone-ext-needr" && m.data?.itemId === "coffee");
+    console.log(`[8] Tonic->Needr coffee itemSignal routed to Needr: ${Boolean(needrSig)}`);
+    assert(needrSig, "Tonic coffee did not send naiphone:tonic:itemSignal to Needr");
 
     // 11. Live ZWRD Time-Stop Probe: holdTime -> Tonic banking -> releaseTime -> thawReport
     const holdBefore = observedMsgs.length;
@@ -606,17 +605,49 @@ async function main() {
     console.log(`[11] Tonic sent naiphone:time:thawReport on ZWRD resume: ${Boolean(thawReport)}`);
     assert(thawReport, "Tonic did not send naiphone:time:thawReport on ZWRD release");
 
-    // Verify Pulse registered its 10 pure-Pulse items and linked the 2 hybrid items in Tonic
+    // Verify Pulse, Needr, ZWRD, and Drift all registered/linked their Tonic items
     await waitFor(() => {
         try {
             const st = JSON.parse(tonicHost.store.storyStorage.get("tonic_state_v1") || "{}");
-            const linkedCount = (st.linkedItems || []).filter((it) => it && it.linkedFrom?.appId === "pulse").length;
-            const hasVelvet = (st.itemLinks?.velvet_nectar || []).some((s) => s && s.appId === "pulse");
-            const hasHaze = (st.itemLinks?.haze_incense || []).some((s) => s && s.appId === "pulse");
-            return linkedCount === 10 && hasVelvet && hasHaze;
+            const linked = st.linkedItems || [];
+            const links = st.itemLinks || {};
+            const pulseItems = linked.filter((it) => it && it.linkedFrom?.appId === "pulse").length;
+            const needrItems = linked.filter((it) => it && it.linkedFrom?.appId === "needr" && it.id === "satiety_lozenge").length;
+            const zwrdItems = linked.filter((it) => it && it.linkedFrom?.appId === "zwrd" && it.id === "chrono_anchor").length;
+            const hasVelvet = (links.velvet_nectar || []).some((s) => s && s.appId === "pulse");
+            const hasHaze = (links.haze_incense || []).some((s) => s && s.appId === "pulse");
+            const needrLinkCount = ["drink_spiked_warm","coffee","energy_drink","chamomile_tea","electrolytes","tonic_broth","sleep_aid","ginger_tea","hearty_meal","citrus_diffuser","clarity_draught","alchemical_balm"].filter((id) => (links[id] || []).some((s) => s && s.appId === "needr")).length;
+            const driftLinkCount = ["haze_incense","dreamweaver_incense","coffee","energy_drink","clarity_draught"].filter((id) => (links[id] || []).some((s) => s && s.appId === "drift")).length;
+            return pulseItems === 10 && needrItems === 1 && zwrdItems === 1 && hasVelvet && hasHaze && needrLinkCount === 12 && driftLinkCount === 5;
         } catch { return false; }
-    }, "Pulse registered 10 items and linked velvet_nectar + haze_incense in Tonic", 5000);
-    console.log(`[12] Pulse registered 10 pure-Pulse tonics and linked velvet_nectar + haze_incense in Tonic OK`);
+    }, "Pulse (10+2), Needr (1+12), ZWRD (1), and Drift (5) Tonic registrations/links", 5000);
+    console.log(`[12] Pulse (10+2), Needr (1+12), ZWRD (1), and Drift (5) Tonic items/links verified OK`);
+
+    // Re-enable fantasy tier (disabled earlier by the settings toggle test) and apply ZWRD's chrono_anchor
+    routeMessage(coreHost.scriptId, tonicHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "app:event",
+        appId: "tonic",
+        actionId: "settings:toggle",
+        payload: { key: "fantasyEnabled" },
+        value: true
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    routeMessage(coreHost.scriptId, tonicHost.scriptId, {
+        protocol: "naiphone-ext/1.0",
+        type: "app:event",
+        appId: "tonic",
+        actionId: "quick:drink",
+        payload: { contactId: realCid, itemId: "chrono_anchor" }
+    });
+    await waitFor(() => {
+        try {
+            const raw = zwrdHost.store.storyStorage.get("zwrd_state_v1");
+            const zst = typeof raw === "string" ? JSON.parse(raw) : (raw || {});
+            return Array.isArray(zst.tonicMovers) && zst.tonicMovers.includes(realCid);
+        } catch { return false; }
+    }, "ZWRD recorded realCid in tonicMovers after chrono_anchor applied", 5000);
+    console.log(`[13] ZWRD recorded ${realCid} in tonicMovers after chrono_anchor applied OK`);
 
     // Print route audit summary
     console.log("\n=== Bus Route Subscriptions (4 New Apps) ===");

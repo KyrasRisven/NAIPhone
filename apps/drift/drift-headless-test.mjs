@@ -485,7 +485,43 @@ async function runTests() {
     console.log("PASS 9: Audit fixes (visible buttons, 16px inputs, direct query, Vibes/Dressr payloads, ZWRD guards & thawReport)");
   }
 
-  console.log("ALL DRIFT HEADLESS TESTS PASSED (9/9)");
+  // 10. Drift 1.3.0: links 5 Tonic items, responds to itemSignal (haze_incense, coffee, clarity_draught) & cleans up on expiry
+  {
+    const h = createHarness();
+    await h.boot();
+    const lnkPkt = h.host.busPackets.find(p => p.topic === "naiphone:tonic:linkItems");
+    assert.ok(lnkPkt, "Drift must send naiphone:tonic:linkItems on app:registered");
+    assert.equal(lnkPkt.payload.links.length, 5, `Expected 5 Drift Tonic links, got ${lnkPkt.payload.links.length}`);
+    const ids = lnkPkt.payload.links.map(l => l.itemId).sort();
+    assert.equal(JSON.stringify(ids), JSON.stringify(["clarity_draught", "coffee", "dreamweaver_incense", "energy_drink", "haze_incense"]));
+
+    // Put Mira into trance first
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "induce" });
+    const d0 = h.getState().personas.__PROTAGONIST__.subjects.char_mira.tranceDepth;
+    assert.ok(d0 > 0, "Expected Mira in trance");
+
+    // haze_incense deepens trance on peak
+    await h.sendToApp({ type: "naiphone:tonic:itemSignal", event: "peak", itemId: "haze_incense", characterId: "char_mira", strength: 1.0 });
+    const d1 = h.getState().personas.__PROTAGONIST__.subjects.char_mira.tranceDepth;
+    assert.ok(d1 > d0, `haze_incense must deepen trance (${d0} -> ${d1})`);
+
+    // coffee nudges trance depth down
+    await h.sendToApp({ type: "naiphone:tonic:itemSignal", event: "peak", itemId: "coffee", characterId: "char_mira", strength: 1.0 });
+    const d2 = h.getState().personas.__PROTAGONIST__.subjects.char_mira.tranceDepth;
+    assert.ok(d2 < d1, `coffee must reduce trance depth (${d1} -> ${d2})`);
+
+    // clarity_draught snaps trance cleanly to 0
+    await h.sendToApp({ type: "naiphone:tonic:itemSignal", event: "peak", itemId: "clarity_draught", characterId: "char_mira", strength: 1.0 });
+    assert.equal(h.getState().personas.__PROTAGONIST__.subjects.char_mira.tranceDepth, 0, "clarity_draught must clear trance to 0");
+
+    // Expiry removes active modifier cleanly (smoke check)
+    await h.sendToApp({ type: "naiphone:tonic:itemSignal", event: "expired", itemId: "haze_incense", characterId: "char_mira", strength: 0 });
+    await h.sendToApp({ type: "naiphone:tonic:itemSignal", event: "expired", itemId: "coffee", characterId: "char_mira", strength: 0 });
+    await h.sendToApp({ type: "naiphone:tonic:itemSignal", event: "expired", itemId: "clarity_draught", characterId: "char_mira", strength: 0 });
+    console.log("PASS 10: Drift 1.3.0 Tonic item links & itemSignal trance effects");
+  }
+
+  console.log("ALL DRIFT HEADLESS TESTS PASSED (10/10)");
 }
 
 runTests().catch(err => {
