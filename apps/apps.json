@@ -84,7 +84,7 @@
       "id": "tonic",
       "name": "Tonic",
       "emoji": "🧪",
-      "version": "1.6.0",
+      "version": "1.7.0",
       "file": "apps/tonic/NAIPhone-ExtApp-Tonic.naiscript",
       "lorebookDoc": "apps/tonic/Tonic-Lorebook-Data-Format.md",
       "about": "Consumables, drinks, room auras, intoxication, and sleep depth: onset-peak-fade effects, hangovers, and wake checks, with optional adult tonics when adult content is on."
@@ -102,7 +102,7 @@
       "id": "pulse",
       "name": "Pulse",
       "emoji": "💓",
-      "version": "1.4.3",
+      "version": "1.5.0",
       "file": "apps/pulse/NAIPhone-ExtApp-Pulse.naiscript",
       "lorebookDoc": "apps/pulse/Pulse-Lorebook-Data-Format.md",
       "about": "Intimate scenes: arousal, stamina and chemistry for each adult character, so texting and in-person scenes keep their pace.",

@@ -4,19 +4,19 @@ id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
 updatedAt: 1798010000000
-version: 1.4.3
+version: 1.5.0
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.4.3 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.5.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.4.3";
+const APP_VERSION = "1.5.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -449,7 +449,9 @@ class NAIPhoneExternalAppClient {
           "naiphone:stream:*",
           "naiphone:thread:*",
           "naiphone:time:thawCollect",
-          "naiphone:intimacy:*"
+          "naiphone:intimacy:*",
+          "naiphone:tonic:ready",
+          "naiphone:tonic:itemSignal"
         ],
         provides: [{ topic: "naiphone:intimacy:*", priority: 60, providerId: this.manifest.appId }]
       }
@@ -8503,6 +8505,491 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
   }
 }
 
+// ============================================================================
+// Tonic Integration — Pulse-owned Intimate Tonics & Hybrid Item Links (1.5.0)
+// ============================================================================
+
+interface PulseTonicEffectSpec {
+  scaleMods?: Record<string, number>;
+  traitsAdd?: string[];
+  traitsSuppress?: string[];
+  erogenousAdd?: string[];
+  triggerWordsAdd?: string[];
+  excitationBurst?: number;
+  brakeRelease?: { kind: "focus" | "risk"; delta: number };
+  stimulus?: { intensity: number; pattern: string; edgingCap?: boolean; audibleRisk?: string; label: string };
+  empathyLink?: boolean;
+  linkConfig?: {
+    direction?: string;
+    strength?: string;
+    resonance?: boolean;
+    climaxMode?: string;
+    feel?: string;
+    note?: string;
+  };
+}
+
+interface PulseTonicDef {
+  id: string;
+  tonic: Record<string, any>;
+  pulse: PulseTonicEffectSpec;
+}
+
+const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
+  {
+    id: "warming_gel",
+    tonic: {
+      id: "warming_gel", name: "Warming Gel", emoji: "🔥", tier: "intimate", delivery: "topical",
+      price: 45, onsetMin: 5, peakMin: 45, fadeMin: 40, defaultZone: "thighs",
+      cueText: "tingling warmth spreading across applied skin",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["sweat sheen", "glossy skin"]
+    },
+    pulse: {
+      scaleMods: { sensitivity: 1.35, toyResponse: 1.25 },
+      erogenousAdd: ["thighs", "neck"],
+      excitationBurst: 12
+    }
+  },
+  {
+    id: "aphrodisiac_tea",
+    tonic: {
+      id: "aphrodisiac_tea", name: "Heat-Inducing Tea", emoji: "🫖", tier: "intimate", delivery: "consume",
+      price: 80, onsetMin: 20, peakMin: 75, fadeMin: 45,
+      cueText: "deep flushing heat pulsing gently through the body",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["sweat sheen", "heavy breathing"]
+    },
+    pulse: {
+      scaleMods: { drive: 1.45, focus: 0.70, sensitivity: 1.30 },
+      traitsAdd: ["heat_cycle"],
+      excitationBurst: 16,
+      brakeRelease: { kind: "focus", delta: 15 }
+    }
+  },
+  {
+    id: "pheromone_mist",
+    tonic: {
+      id: "pheromone_mist", name: "Pheromone Mist", emoji: "💜", tier: "intimate", delivery: "aura",
+      price: 90, onsetMin: 15, peakMin: 90, fadeMin: 45,
+      cueText: "sweet intoxicating scent lowering poise in the room",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["sweat sheen"]
+    },
+    pulse: {
+      scaleMods: { drive: 1.35, risk: 0.75, focus: 0.80 },
+      traitsAdd: ["pheromone_aura"]
+    }
+  },
+  {
+    id: "empathy_draught",
+    tonic: {
+      id: "empathy_draught", name: "Empathy Draught", emoji: "💞", tier: "intimate", delivery: "consume",
+      price: 120, onsetMin: 15, peakMin: 60, fadeMin: 45,
+      cueText: "faint sympathetic link echoing shared physical warmth",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["glowing markings"]
+    },
+    pulse: {
+      scaleMods: { sensitivity: 1.25, focus: 0.85 },
+      empathyLink: true
+    }
+  },
+  {
+    id: "conductive_serum",
+    tonic: {
+      id: "conductive_serum", name: "Conductive Tingle Serum", emoji: "⚡", tier: "intimate", delivery: "topical",
+      price: 65, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "inner_thighs",
+      cueText: "electrifying tingle amplifying every vibration and touch",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["glossy skin", "trembling"]
+    },
+    pulse: {
+      scaleMods: { toyResponse: 1.85, sensitivity: 1.40 },
+      erogenousAdd: ["inner_thighs", "hips"],
+      excitationBurst: 10
+    }
+  },
+  {
+    id: "composure_mist",
+    tonic: {
+      id: "composure_mist", name: "Cooling Composure Mist", emoji: "❄️", tier: "intimate", delivery: "topical",
+      price: 50, onsetMin: 3, peakMin: 45, fadeMin: 30, defaultZone: "neck",
+      cueText: "cool, crisp relief steadying racing nerves and breath",
+      visualTags: [],
+      adultVisualTags: []
+    },
+    pulse: {
+      scaleMods: { drive: 0.60, focus: 1.45, sensitivity: 0.70 },
+      excitationBurst: -20
+    }
+  },
+  {
+    id: "edging_elixir",
+    tonic: {
+      id: "edging_elixir", name: "Edge / Frustration Elixir", emoji: "🔒", tier: "intimate", delivery: "consume",
+      price: 100, onsetMin: 15, peakMin: 75, fadeMin: 45,
+      cueText: "simmering right below the edge with aching, denied sensitivity",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["sweat sheen", "heavy breathing"]
+    },
+    pulse: {
+      scaleMods: { sensitivity: 1.50, drive: 1.40 },
+      stimulus: { intensity: 45, pattern: "tease", edgingCap: true, label: "Edge Elixir simmer" }
+    }
+  },
+  {
+    id: "sensation_oil",
+    tonic: {
+      id: "sensation_oil", name: "Wax / Sensation Oil", emoji: "🕯️", tier: "intimate", delivery: "topical",
+      price: 70, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "chest",
+      cueText: "heightened heat-and-sting contrast across oiled skin",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["glossy skin", "sweat sheen"]
+    },
+    pulse: {
+      scaleMods: { sensitivity: 1.60 },
+      erogenousAdd: ["back", "collarbone", "chest"],
+      traitsSuppress: ["stoic", "numb"]
+    }
+  },
+  {
+    id: "resonance_draught",
+    tonic: {
+      id: "resonance_draught", name: "Resonance Draught", emoji: "⛓️", tier: "intimate", delivery: "consume",
+      price: 130, onsetMin: 15, peakMin: 60, fadeMin: 45,
+      cueText: "one-way sympathetic resonance echoing intense sensations",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["glowing markings"]
+    },
+    pulse: {
+      scaleMods: { sensitivity: 1.30, focus: 0.80 },
+      empathyLink: true,
+      linkConfig: {
+        direction: "one_way",
+        strength: "amplified",
+        resonance: true,
+        climaxMode: "force_sync",
+        feel: "phantom_touch",
+        note: "Alchemical Resonance Draught"
+      }
+    }
+  },
+  {
+    id: "siren_perfume",
+    tonic: {
+      id: "siren_perfume", name: "Siren Whisper Perfume", emoji: "🌹", tier: "intimate", delivery: "topical",
+      price: 75, onsetMin: 5, peakMin: 75, fadeMin: 45, defaultZone: "neck",
+      cueText: "heady floral perfume heightening response to close whispers",
+      visualTags: ["flushed cheeks"],
+      adultVisualTags: ["blush"]
+    },
+    pulse: {
+      scaleMods: { drive: 1.25, focus: 0.85 },
+      triggerWordsAdd: ["good", "closer", "listen"]
+    }
+  }
+];
+
+const PULSE_TONIC_HYBRID_LINKS: Array<{ itemId: string; description: string; pulse: PulseTonicEffectSpec }> = [
+  {
+    itemId: "velvet_nectar",
+    description: "Lowers risk and focus brakes while heightening touch sensitivity in Pulse.",
+    pulse: {
+      scaleMods: { sensitivity: 1.55, focus: 0.75, risk: 0.80 },
+      brakeRelease: { kind: "risk", delta: 18 }
+    }
+  },
+  {
+    itemId: "haze_incense",
+    description: "Softens focus and risk brakes while building dreamy arousal in Pulse.",
+    pulse: {
+      scaleMods: { focus: 0.55, risk: 0.70, drive: 1.20 }
+    }
+  }
+];
+
+const _pulseTonicSpecMap: Record<string, { label: string; pulse: PulseTonicEffectSpec }> = {};
+for (let i = 0; i < PULSE_TONIC_ITEMS.length; i++) {
+  const def = PULSE_TONIC_ITEMS[i];
+  _pulseTonicSpecMap[def.id] = { label: String(def.tonic.name || def.id), pulse: def.pulse };
+}
+for (let i = 0; i < PULSE_TONIC_HYBRID_LINKS.length; i++) {
+  const h = PULSE_TONIC_HYBRID_LINKS[i];
+  _pulseTonicSpecMap[h.itemId] = { label: h.itemId, pulse: h.pulse };
+}
+
+const _pulseTonicPeakSeen: string[] = [];
+
+function markPulseTonicPeakSeen(key: string): boolean {
+  if (!key) return false;
+  if (_pulseTonicPeakSeen.indexOf(key) !== -1) return false;
+  _pulseTonicPeakSeen.push(key);
+  if (_pulseTonicPeakSeen.length > 200) _pulseTonicPeakSeen.shift();
+  return true;
+}
+
+async function sendTonicBusPacket(topic: string, payload: Record<string, any>): Promise<void> {
+  if (_quietReplay) return;
+  const ownId = getOwnScriptId();
+  const fullPayload = {
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    senderScriptId: ownId,
+    sourceAppId: APP_ID,
+    sourceAppName: "Pulse",
+    sourceScriptId: ownId,
+    ...payload
+  };
+  const hostId = String((extClient as any).hostScriptId || "");
+  const msgApi = (api.v1 as any).messaging;
+  if (hostId && msgApi && typeof msgApi.send === "function") {
+    try {
+      await msgApi.send(hostId, {
+        protocol: NAIPHONE_EXT_PROTOCOL,
+        type: "naiphone:bus:packet",
+        mode: "service",
+        topic,
+        senderScriptId: ownId,
+        targetScriptId: hostId,
+        payload: fullPayload
+      });
+      return;
+    } catch {}
+  }
+  await broadcastIntimacyMessage({ type: topic, ...fullPayload });
+}
+
+async function syncPulseItemsToTonic(): Promise<void> {
+  await sendTonicBusPacket("naiphone:tonic:registerItems", {
+    requestId: `pulse_reg_${Date.now()}`,
+    signalIntervalMin: 5,
+    signalTopic: "naiphone:tonic:itemSignal",
+    items: PULSE_TONIC_ITEMS.map(d => ({ ...d.tonic }))
+  });
+  await sendTonicBusPacket("naiphone:tonic:linkItems", {
+    requestId: `pulse_lnk_${Date.now()}`,
+    links: PULSE_TONIC_HYBRID_LINKS.map(l => ({
+      itemId: l.itemId,
+      description: l.description,
+      signalIntervalMin: 5,
+      signalTopic: "naiphone:tonic:itemSignal"
+    }))
+  });
+}
+
+function clearPulseTonicEffectsForChar(state: PulseState, personaId: string, cid: string, itemId?: string): boolean {
+  const pData = state.personas[personaId];
+  if (!pData) return false;
+  const modPrefix = itemId ? `pulse_tonic:${itemId}:${cid}` : "pulse_tonic:";
+  const stimPrefix = itemId ? `pulse_tonic_stim:${itemId}:${cid}` : "pulse_tonic_stim:";
+  const linkPrefix = itemId ? `pulse_tonic_link:${itemId}:${cid}` : "pulse_tonic_link:";
+  let changed = false;
+  const phy = pData.physiology?.[cid];
+  if (phy) {
+    if (Array.isArray(phy.modifiers)) {
+      const next = phy.modifiers.filter((m: any) => {
+        const id = String(m?.modifierId || "");
+        return itemId ? id !== modPrefix : id.indexOf(modPrefix) !== 0;
+      });
+      if (next.length !== phy.modifiers.length) { phy.modifiers = next; changed = true; }
+    }
+    if (Array.isArray(phy.stimuli)) {
+      const next = phy.stimuli.filter((s: any) => {
+        const id = String(s?.stimulusId || "");
+        return itemId ? id !== stimPrefix : id.indexOf(stimPrefix) !== 0;
+      });
+      if (next.length !== phy.stimuli.length) { phy.stimuli = next; changed = true; }
+    }
+  }
+  if (Array.isArray(pData.links)) {
+    const nextLinks = pData.links.filter((l: any) => {
+      const id = String(l?.linkId || "");
+      return itemId ? id !== linkPrefix : id.indexOf(linkPrefix) !== 0;
+    });
+    if (nextLinks.length !== pData.links.length) {
+      pData.links = nextLinks;
+      if (Array.isArray(pData.pendingLinkEchoes)) {
+        pData.pendingLinkEchoes = pData.pendingLinkEchoes.filter((e: any) => {
+          const id = String(e?.linkId || "");
+          return itemId ? id !== linkPrefix : id.indexOf(linkPrefix) !== 0;
+        });
+      }
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function clearAllPulseTonicEffects(state: PulseState): boolean {
+  let changed = false;
+  const pKeys = Object.keys(state.personas || {});
+  for (let i = 0; i < pKeys.length; i++) {
+    const pid = pKeys[i];
+    const pData = state.personas[pid];
+    if (!pData) continue;
+    const cKeys = Object.keys(pData.physiology || {});
+    for (let j = 0; j < cKeys.length; j++) {
+      if (clearPulseTonicEffectsForChar(state, pid, cKeys[j])) changed = true;
+    }
+    if (Array.isArray(pData.links)) {
+      const nextLinks = pData.links.filter((l: any) => String(l?.linkId || "").indexOf("pulse_tonic_link:") !== 0);
+      if (nextLinks.length !== pData.links.length) {
+        pData.links = nextLinks;
+        if (Array.isArray(pData.pendingLinkEchoes)) {
+          pData.pendingLinkEchoes = pData.pendingLinkEchoes.filter((e: any) => String(e?.linkId || "").indexOf("pulse_tonic_link:") !== 0);
+        }
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+async function handleTonicItemSignal(data: any): Promise<void> {
+  if (!data || typeof data !== "object") return;
+  const itemId = String(data.itemId || "");
+  const specEntry = _pulseTonicSpecMap[itemId];
+  if (!specEntry) return;
+  const cid = String(data.characterId || "");
+  if (!cid) return;
+  const state = await loadState();
+  const personaId = String(data.personaId || _persona.personaId);
+  const ev = String(data.event || "");
+  const nowTs = nowMinutes(state);
+
+  const isEndEvent = ev === "expired" || ev === "removed" || ev === "washed_off" || ev === "cleared" || ev === "aura_expired";
+  const adultOk = _adultContent && isPersonaAdult() && isEntityAdult(cid);
+
+  if (isEndEvent || !adultOk) {
+    if (clearPulseTonicEffectsForChar(state, personaId, cid, itemId)) {
+      await saveState(state);
+      await pushAllContexts(state);
+      if (_isOpen) await renderActiveScreen();
+    }
+    return;
+  }
+
+  const rawStrength = data.strength !== undefined ? Number(data.strength) : (data.exposurePct !== undefined ? Number(data.exposurePct) / 100 : 0);
+  const w = clamp(Number.isFinite(rawStrength) ? rawStrength : 0, 0, 1.5);
+  const ps = specEntry.pulse;
+  const phy = ensurePhysiology(state, personaId, cid);
+  const modId = `pulse_tonic:${itemId}:${cid}`;
+  const stimId = `pulse_tonic_stim:${itemId}:${cid}`;
+  const linkId = `pulse_tonic_link:${itemId}:${cid}`;
+  const itemName = String(data.itemName || specEntry.label || itemId);
+
+  if (w <= 0) {
+    // At t=0 before onset builds up, clear any stale modifiers without applying yet
+    if (ev === "applied") return;
+    if (clearPulseTonicEffectsForChar(state, personaId, cid, itemId)) {
+      await saveState(state);
+      await pushAllContexts(state);
+    }
+    return;
+  }
+
+  const scaledMods: Record<string, number> = {};
+  if (ps.scaleMods) {
+    const keys = Object.keys(ps.scaleMods);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      scaledMods[k] = clamp(Number((1 + (ps.scaleMods[k] - 1) * w).toFixed(2)), 0.25, 2.5);
+    }
+  }
+
+  const erogList: string[] = Array.isArray(ps.erogenousAdd) ? ps.erogenousAdd.slice() : [];
+  const chosenZone = String(data.zone || "").trim().toLowerCase().replace(/[^a-z0-9_ -]/g, "").slice(0, 32);
+  if (chosenZone && erogList.indexOf(chosenZone) === -1) erogList.unshift(chosenZone);
+
+  const modRec = {
+    modifierId: modId,
+    source: "tonic",
+    traitsAdd: Array.isArray(ps.traitsAdd) ? ps.traitsAdd.slice(0, 6) : [],
+    traitsSuppress: Array.isArray(ps.traitsSuppress) ? ps.traitsSuppress.slice(0, 6) : [],
+    erogenousAdd: erogList.slice(0, 5),
+    triggerWordsAdd: Array.isArray(ps.triggerWordsAdd) ? ps.triggerWordsAdd.slice(0, 6) : [],
+    scaleMods: scaledMods,
+    note: String(itemName).slice(0, 120),
+    expiresAt: nowTs + 240,
+    updatedAt: nowTs
+  };
+  const mIdx = phy.modifiers.findIndex((m: any) => m.modifierId === modId);
+  if (mIdx >= 0) phy.modifiers[mIdx] = modRec;
+  else phy.modifiers.push(modRec);
+
+  if (ps.stimulus) {
+    const stimIntensity = clamp(Math.round(ps.stimulus.intensity * w), 0, 100);
+    const stimRec = {
+      stimulusId: stimId,
+      source: "tonic",
+      intensity: stimIntensity,
+      pattern: String(ps.stimulus.pattern || "steady"),
+      audibleRisk: String(ps.stimulus.audibleRisk || "silent"),
+      edgingCap: ps.stimulus.edgingCap === true,
+      label: cutAtWord(String(ps.stimulus.label || `${itemName} simmer`), 110),
+      expiresAt: nowTs + 240,
+      updatedAt: nowTs
+    };
+    const sIdx = phy.stimuli.findIndex((s: any) => s.stimulusId === stimId);
+    if (sIdx >= 0) phy.stimuli[sIdx] = { ...stimRec, doseMinutes: Number(phy.stimuli[sIdx].doseMinutes) || 0 };
+    else phy.stimuli.push(stimRec);
+  }
+
+  if (ps.empathyLink) {
+    const partnerId = String(data.appliedById || personaId);
+    if (partnerId && partnerId !== cid && isEntityAdult(partnerId)) {
+      const cfg = ps.linkConfig || {};
+      const pData = ensurePersonaData(state, personaId);
+      const linkRec = {
+        linkId,
+        source: "tonic",
+        fromId: partnerId,
+        toId: cid,
+        direction: pickOne(cfg.direction || "two_way", VALID_LINK_DIRECTION, "two_way"),
+        transfer: "mirror",
+        strength: normalizeLinkStrength(cfg.strength || "equal"),
+        feel: pickOne(cfg.feel || "vague_arousal", VALID_LINK_FEEL, "vague_arousal"),
+        scope: "full_body",
+        scopeZones: [],
+        climaxMode: pickOne(cfg.climaxMode || "edge_only", VALID_LINK_CLIMAX, "edge_only"),
+        anatomyMap: "vague",
+        bleed: "physical_only",
+        polarity: "normal",
+        resonance: cfg.resonance === true,
+        activeWhen: "always",
+        delay: normalizeLinkDelay("instant"),
+        knowsSource: true,
+        note: String(cfg.note || itemName).slice(0, 120),
+        expiresAt: nowTs + 240,
+        updatedAt: nowTs
+      };
+      const lIdx = pData.links.findIndex((l: any) => l.linkId === linkId);
+      if (lIdx >= 0) pData.links[lIdx] = linkRec;
+      else pData.links.push(linkRec);
+    }
+  }
+
+  // Peak/thaw one-shot burst & brake release (deduped by instanceId/auraId + event)
+  if (ev === "peak" || ev === "thawed") {
+    const peakKey = `${String(data.instanceId || data.auraId || itemId)}:${cid}:${ev}`;
+    if (markPulseTonicPeakSeen(peakKey)) {
+      if (typeof ps.excitationBurst === "number" && ps.excitationBurst !== 0) {
+        const d = clamp(Math.round(ps.excitationBurst * Math.max(0.5, w)), -40, 40);
+        applyExcitationDelta(state, personaId, cid, d, 0, 0, 0, null, nowTs);
+      }
+      if (ps.brakeRelease && ps.brakeRelease.delta) {
+        const d = clamp(Math.abs(Math.round(ps.brakeRelease.delta * Math.max(0.5, w))), 1, 40);
+        if (ps.brakeRelease.kind === "risk") applyExcitationDelta(state, personaId, cid, 0, 0, 0, -d, null, nowTs);
+        else applyExcitationDelta(state, personaId, cid, 0, 0, -d, 0, null, nowTs);
+      }
+    }
+  }
+
+  await saveState(state);
+  await pushAllContexts(state);
+  if (_isOpen) await renderActiveScreen();
+}
+
 // --- Tier 2 AI Analyzer & Profile Suggestion ---
 
 function extractJsonObject(raw: string): any | null {
@@ -10189,6 +10676,7 @@ extClient.onHostConnected(async () => {
     }, 8000);
   } catch {}
   await broadcastIntimacyMessage({ type: "naiphone:intimacy:ready", providerId: APP_ID, apiVersion: "1.0" });
+  await syncPulseItemsToTonic();
   const state = await loadState();
   await pushAllContexts(state);
   void loadChannels();
@@ -10197,6 +10685,9 @@ extClient.onHostConnected(async () => {
 extClient.onAdultChanged(async (enabled) => {
   _adultContent = enabled;
   const state = await loadState();
+  if (!enabled && clearAllPulseTonicEffects(state)) {
+    await saveState(state);
+  }
   await pushAllContexts(state);
   if (_modalOpen && !enabled) {
     _modalOpen = false;
@@ -10330,6 +10821,10 @@ extClient.onHookMessage(async (type, data, fromId) => {
       _streamrOwners.clear();
       void enqueue(async () => syncVisualTags(await loadState()));
     }
+  } else if (type === "naiphone:tonic:ready") {
+    await syncPulseItemsToTonic();
+  } else if (type === "naiphone:tonic:itemSignal") {
+    await enqueue(() => handleTonicItemSignal(data));
   } else if (type.indexOf("naiphone:intimacy:") === 0) {
     // A query changes nothing, so it does not wait.
     if (type === "naiphone:intimacy:query") await handleIntimacyMessage(type, data, fromId);

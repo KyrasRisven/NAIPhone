@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.6.0
+version: 1.7.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.6.0";
+const APP_VERSION = "1.7.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -419,150 +419,20 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
     price: 40, onsetMin: 5, peakMin: 60, fadeMin: 30, hungerDelta: -60, tirednessDelta: -15,
     cueText: "magically nourished as if after a full feast", visualTags: []
   },
-  // Intimate (3-check adult gate + adultItemsEnabled)
-  {
-    id: "warming_gel", name: "Warming Gel", emoji: "🔥", tier: "intimate", delivery: "topical",
-    price: 45, onsetMin: 5, peakMin: 45, fadeMin: 40, defaultZone: "thighs",
-    cueText: "tingling warmth spreading across applied skin",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["sweat sheen", "glossy skin"],
-    pulse: {
-      scaleMods: { sensitivity: 1.35, toyResponse: 1.25 },
-      erogenousAdd: ["thighs", "neck"],
-      excitationBurst: 12
-    }
-  },
-  {
-    id: "aphrodisiac_tea", name: "Heat-Inducing Tea", emoji: "🫖", tier: "intimate", delivery: "consume",
-    price: 80, onsetMin: 20, peakMin: 75, fadeMin: 45,
-    cueText: "deep flushing heat pulsing gently through the body",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["sweat sheen", "heavy breathing"],
-    pulse: {
-      scaleMods: { drive: 1.45, focus: 0.70, sensitivity: 1.30 },
-      traitsAdd: ["heat_cycle"],
-      excitationBurst: 16,
-      brakeRelease: { kind: "focus", delta: 15 }
-    }
-  },
-  {
-    id: "pheromone_mist", name: "Pheromone Mist", emoji: "💜", tier: "intimate", delivery: "aura",
-    price: 90, onsetMin: 15, peakMin: 90, fadeMin: 45,
-    cueText: "sweet intoxicating scent lowering poise in the room",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["sweat sheen"],
-    pulse: {
-      scaleMods: { drive: 1.35, risk: 0.75, focus: 0.80 },
-      traitsAdd: ["pheromone_aura"]
-    }
-  },
-  {
-    id: "empathy_draught", name: "Empathy Draught", emoji: "💞", tier: "intimate", delivery: "consume",
-    price: 120, onsetMin: 15, peakMin: 60, fadeMin: 45,
-    cueText: "faint sympathetic link echoing shared physical warmth",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["glowing markings"],
-    pulse: {
-      scaleMods: { sensitivity: 1.25, focus: 0.85 },
-      empathyLink: true
-    }
-  },
-  {
-    id: "conductive_serum", name: "Conductive Tingle Serum", emoji: "⚡", tier: "intimate", delivery: "topical",
-    price: 65, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "inner_thighs",
-    cueText: "electrifying tingle amplifying every vibration and touch",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["glossy skin", "trembling"],
-    pulse: {
-      scaleMods: { toyResponse: 1.85, sensitivity: 1.40 },
-      erogenousAdd: ["inner_thighs", "hips"],
-      excitationBurst: 10
-    }
-  },
+  // Intimate hybrids (3-check adult gate + adultItemsEnabled; pure-Pulse intimate tonics are registered by Pulse)
   {
     id: "velvet_nectar", name: "Velvet Honey Nectar", emoji: "🍯", tier: "intimate", delivery: "consume",
     price: 85, onsetMin: 15, peakMin: 65, fadeMin: 45, intoxDelta: 12,
     cueText: "warm, syrupy flush melting caution and heightening touch",
     visualTags: ["flushed cheeks", "blush"],
-    adultVisualTags: ["sweat sheen"],
-    pulse: {
-      scaleMods: { sensitivity: 1.55, focus: 0.75, risk: 0.80 },
-      brakeRelease: { kind: "risk", delta: 18 }
-    }
-  },
-  {
-    id: "composure_mist", name: "Cooling Composure Mist", emoji: "❄️", tier: "intimate", delivery: "topical",
-    price: 50, onsetMin: 3, peakMin: 45, fadeMin: 30, defaultZone: "neck",
-    cueText: "cool, crisp relief steadying racing nerves and breath",
-    visualTags: [],
-    adultVisualTags: [],
-    pulse: {
-      scaleMods: { drive: 0.60, focus: 1.45, sensitivity: 0.70 },
-      excitationBurst: -20
-    }
+    adultVisualTags: ["sweat sheen"]
   },
   {
     id: "haze_incense", name: "Haze / Trance Incense", emoji: "🌀", tier: "intimate", delivery: "aura",
     price: 95, onsetMin: 15, peakMin: 90, fadeMin: 45, sleepDepthDelta: 15,
     cueText: "heavy, velvety haze softening focus into dreamy suggestibility",
     visualTags: ["flushed cheeks", "half-closed eyes"],
-    adultVisualTags: ["glazed eyes"],
-    pulse: {
-      scaleMods: { focus: 0.55, risk: 0.70, drive: 1.20 }
-    }
-  },
-  {
-    id: "edging_elixir", name: "Edge / Frustration Elixir", emoji: "🔒", tier: "intimate", delivery: "consume",
-    price: 100, onsetMin: 15, peakMin: 75, fadeMin: 45,
-    cueText: "simmering right below the edge with aching, denied sensitivity",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["sweat sheen", "heavy breathing"],
-    pulse: {
-      scaleMods: { sensitivity: 1.50, drive: 1.40 },
-      stimulus: { intensity: 45, pattern: "tease", edgingCap: true, label: "Edge Elixir simmer" }
-    }
-  },
-  {
-    id: "sensation_oil", name: "Wax / Sensation Oil", emoji: "🕯️", tier: "intimate", delivery: "topical",
-    price: 70, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "chest",
-    cueText: "heightened heat-and-sting contrast across oiled skin",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["glossy skin", "sweat sheen"],
-    pulse: {
-      scaleMods: { sensitivity: 1.60 },
-      erogenousAdd: ["back", "collarbone", "chest"],
-      traitsSuppress: ["stoic", "numb"]
-    }
-  },
-  {
-    id: "resonance_draught", name: "Resonance Draught", emoji: "⛓️", tier: "intimate", delivery: "consume",
-    price: 130, onsetMin: 15, peakMin: 60, fadeMin: 45,
-    cueText: "one-way sympathetic resonance echoing intense sensations",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["glowing markings"],
-    pulse: {
-      scaleMods: { sensitivity: 1.30, focus: 0.80 },
-      empathyLink: true,
-      linkConfig: {
-        direction: "one_way",
-        strength: "amplified",
-        resonance: true,
-        climaxMode: "mirror",
-        feel: "vivid_sensation",
-        note: "Alchemical Resonance Draught"
-      }
-    }
-  },
-  {
-    id: "siren_perfume", name: "Siren Whisper Perfume", emoji: "🌹", tier: "intimate", delivery: "topical",
-    price: 75, onsetMin: 5, peakMin: 75, fadeMin: 45, defaultZone: "neck",
-    cueText: "heady floral perfume heightening response to close whispers",
-    visualTags: ["flushed cheeks"],
-    adultVisualTags: ["blush"],
-    pulse: {
-      scaleMods: { drive: 1.25, focus: 0.85 },
-      triggerWordsAdd: ["good", "closer", "listen"]
-    }
+    adultVisualTags: ["glazed eyes"]
   }
 ];
 
@@ -1109,7 +979,7 @@ function isItemBlockedByLimits(state: TonicState, cid: string, item: TonicCatalo
     if (lim === "alcohol" && item.tier === "drink") return true;
     if (lim === "aphrodisiacs" && item.id === "aphrodisiac_tea") return true;
     if (lim === "sedatives" && (item.sleepDepthDelta || 0) >= 20) return true;
-    if ((lim === "edging" || lim === "denial") && item.pulse?.stimulus?.edgingCap === true) return true;
+    if ((lim === "edging" || lim === "denial") && (item.id === "edging_elixir" || item.pulse?.stimulus?.edgingCap === true)) return true;
     if (lim === "hypnosis" && item.id === "haze_incense") return true;
     if (lim && (itemName.indexOf(lim) !== -1 || itemId.indexOf(lim) !== -1)) return true;
   }

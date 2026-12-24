@@ -298,7 +298,8 @@ async function main() {
         { id: "zwrd", file: "apps/zwrd/NAIPhone-ExtApp-ZWRD.naiscript" },
         { id: "needr", file: "apps/needr/NAIPhone-ExtApp-Needr.naiscript" },
         { id: "dressr", file: "apps/dressr/NAIPhone-ExtApp-Dressr.naiscript" },
-        { id: "vibes", file: "apps/vibes/NAIPhone-ExtApp-Vibes.naiscript" }
+        { id: "vibes", file: "apps/vibes/NAIPhone-ExtApp-Vibes.naiscript" },
+        { id: "pulse", file: "apps/pulse/NAIPhone-ExtApp-Pulse.naiscript" }
     ];
 
     const logs = [];
@@ -604,6 +605,18 @@ async function main() {
     const thawReport = observedMsgs.slice(thawBefore).find((m) => m.type === "naiphone:time:thawReport" && m.data?.appId === "tonic");
     console.log(`[11] Tonic sent naiphone:time:thawReport on ZWRD resume: ${Boolean(thawReport)}`);
     assert(thawReport, "Tonic did not send naiphone:time:thawReport on ZWRD release");
+
+    // Verify Pulse registered its 10 pure-Pulse items and linked the 2 hybrid items in Tonic
+    await waitFor(() => {
+        try {
+            const st = JSON.parse(tonicHost.store.storyStorage.get("tonic_state_v1") || "{}");
+            const linkedCount = (st.linkedItems || []).filter((it) => it && it.linkedFrom?.appId === "pulse").length;
+            const hasVelvet = (st.itemLinks?.velvet_nectar || []).some((s) => s && s.appId === "pulse");
+            const hasHaze = (st.itemLinks?.haze_incense || []).some((s) => s && s.appId === "pulse");
+            return linkedCount === 10 && hasVelvet && hasHaze;
+        } catch { return false; }
+    }, "Pulse registered 10 items and linked velvet_nectar + haze_incense in Tonic", 5000);
+    console.log(`[12] Pulse registered 10 pure-Pulse tonics and linked velvet_nectar + haze_incense in Tonic OK`);
 
     // Print route audit summary
     console.log("\n=== Bus Route Subscriptions (4 New Apps) ===");

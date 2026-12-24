@@ -335,18 +335,44 @@ async function runTests() {
     console.log("PASS 4: Sleep depth, call ring wake-up & coffee crash");
   }
 
-  // 5. Strict 3-check adult gate: Empathy Draught setLink/clearLink + adult-off cleanup
+  // 5. Strict 3-check adult gate: Empathy item setLink/clearLink + adult-off cleanup
   {
     const h = createHarness();
     await h.boot();
     await h.open();
+    // Import a custom intimate item with pulse_link + Pulse-linked warming_gel
+    await h.act("lore:import", {}, {
+      lore_block: [
+        "<<<TONIC_DATA>>>",
+        "[ITEM: Test Empathy Tonic]",
+        "id: test_empathy",
+        "name: Test Empathy Tonic",
+        "emoji: 💞",
+        "tier: intimate",
+        "delivery: consume",
+        "onset: 15",
+        "peak: 60",
+        "fade: 45",
+        "cue: faint sympathetic link",
+        "pulse_link: direction=both, strength=moderate, climaxMode=edge_only, feel=vague_arousal, note=Test Empathy",
+        "<<<END_TONIC_DATA>>>"
+      ].join("\n")
+    });
+    await h.sendToApp({
+      type: "naiphone:tonic:registerItem",
+      requestId: "reg_wg",
+      senderScriptId: "naiphone-ext-pulse",
+      sourceAppId: "pulse",
+      sourceAppName: "Pulse",
+      item: { id: "warming_gel", name: "Warming Gel", emoji: "🔥", tier: "intimate", delivery: "topical", price: 45, onsetMin: 5, peakMin: 45, fadeMin: 40, defaultZone: "thighs", cueText: "tingling warmth" }
+    });
     await h.act("nav:cabinet", { targetCid: "char_mira" });
     await h.act("cabinet:filter", { filter: "intimate" });
-    await h.act("cabinet:apply", { itemId: "empathy_draught", contactId: "char_mira" });
+    await h.act("cabinet:apply", { itemId: "test_empathy", contactId: "char_mira" });
     assert.ok(h.host.contextSlots.tonic_intimate.enabled, "tonic_intimate enabled when adult gate passes");
-    // Advance past 15m onset so Empathy Draught reaches peak and emits Pulse setLink
+    // Advance past 15m onset so empathy item reaches peak and emits Pulse setLink
     await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 15, deltaMinutes: 15, clock: { enabled: true, hour: 16, minute: 55, formatted: "16:55" } });
-    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:setLink"), "Empathy draught emits Pulse setLink");
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:setLink"), "Empathy item emits Pulse setLink");
 
     // Kid contact cannot see/receive intimate items
     await h.act("cabinet:apply", { itemId: "warming_gel", contactId: "char_kid" });
@@ -490,12 +516,12 @@ async function runTests() {
     console.log("PASS 10: Audit fixes (visible buttons, 16px inputs, direct query, Pulse query, ZWRD guards, thaw stacking/cap/Needr)");
   }
 
-  // 11. Expanded catalog (39 items), negative intoxDelta, mild_hangover, fae_wine drinking-age gate, new Pulse fields (setStimulus/clearStimulus, traitsSuppress, triggerWordsAdd, linkConfig, negative excitationBurst) & limits
+  // 11. Built-in catalog (29 items after moving 10 pure-Pulse items to Pulse), negative intoxDelta, mild_hangover, fae_wine drinking-age gate, custom Pulse fields & limits
   {
-    // Verify 39 unique built-in items across 4 tiers
+    // Verify 29 unique built-in items across 4 tiers
     const ids = Array.from(scriptBody.matchAll(/id:\s*"([a-z0-9_]+)",\s*name:/g)).map(m => m[1]);
-    assert.equal(ids.length, 39, `Expected 39 built-in catalog items, got ${ids.length}`);
-    assert.equal(new Set(ids).size, 39, "Built-in catalog item IDs must be unique");
+    assert.equal(ids.length, 29, `Expected 29 built-in catalog items, got ${ids.length}`);
+    assert.equal(new Set(ids).size, 29, "Built-in catalog item IDs must be unique");
 
     const h = createHarness();
     await h.boot();
@@ -522,41 +548,23 @@ async function runTests() {
     await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 250, deltaMinutes: 250, clock: { enabled: true, hour: 21, minute: 0, formatted: "21:00" } });
     assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_nora.hangoverLevel, "mild", "sleep_aid must trigger mild_hangover on fade");
 
-    // New 18+ Pulse bus extensions: edging_elixir (setStimulus/clearStimulus), sensation_oil (traitsSuppress), siren_perfume (triggerWordsAdd), resonance_draught (linkConfig), composure_mist (negative burst)
-    await h.act("nav:cabinet", { targetCid: "char_mira" });
-    await h.act("cabinet:filter", { filter: "intimate" });
-    await h.act("cabinet:apply", { itemId: "edging_elixir", contactId: "char_mira" });
-    await h.act("cabinet:apply", { itemId: "sensation_oil", contactId: "char_mira" });
-    await h.act("cabinet:apply", { itemId: "siren_perfume", contactId: "char_mira" });
-    await h.act("cabinet:apply", { itemId: "resonance_draught", contactId: "char_mira" });
-    // Advance 15m so all 4 reach peak
-    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 265, deltaMinutes: 15, clock: { enabled: true, hour: 21, minute: 15, formatted: "21:15" } });
-    const stim = h.host.busPackets.find(p => p.topic === "naiphone:intimacy:setStimulus" && p.payload?.edgingCap === true);
-    assert.ok(stim && stim.payload.intensity > 0, "edging_elixir must emit setStimulus with edgingCap: true");
-    const mod = h.host.busPackets.filter(p => p.topic === "naiphone:intimacy:setModifier").pop();
-    assert.ok(mod && Array.isArray(mod.payload.traitsSuppress) && mod.payload.traitsSuppress.includes("stoic"), "sensation_oil must send traitsSuppress");
-    assert.ok(mod && Array.isArray(mod.payload.triggerWordsAdd) && mod.payload.triggerWordsAdd.includes("closer"), "siren_perfume must send triggerWordsAdd");
-    const lnk = h.host.busPackets.filter(p => p.topic === "naiphone:intimacy:setLink").pop();
-    assert.ok(lnk && lnk.payload.direction === "one_way" && lnk.payload.resonance === true && lnk.payload.strength === "amplified", "resonance_draught must send one_way resonance linkConfig");
-
-    // composure_mist emits negative excitationBurst at peak
-    await h.act("cabinet:apply", { itemId: "composure_mist", contactId: "char_nora" });
-    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 270, deltaMinutes: 5, clock: { enabled: true, hour: 21, minute: 20, formatted: "21:20" } });
-    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:applyEvent" && p.payload?.characterId === "char_nora" && p.payload?.delta < 0), "composure_mist must emit negative excitation_delta");
-
-    // Adult OFF clears pushed stimuli cleanly without tease_cut reason
-    await h.sendToApp({ type: "host:adult-changed", adultContentEnabled: false });
-    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:clearStimulus" && !("reason" in p.payload)), "adult-off must emit clearStimulus with no tease_cut reason");
-
-    // Hard limit blocking on edging_elixir (denial) and haze_incense (hypnosis)
+    // Hard limit blocking on registered edging_elixir (denial) and built-in haze_incense (hypnosis)
     const h2 = createHarness();
     await h2.boot();
     await h2.open();
+    await h2.sendToApp({
+      type: "naiphone:tonic:registerItem",
+      requestId: "reg_edge",
+      senderScriptId: "naiphone-ext-pulse",
+      sourceAppId: "pulse",
+      sourceAppName: "Pulse",
+      item: { id: "edging_elixir", name: "Edge / Frustration Elixir", emoji: "🔒", tier: "intimate", delivery: "consume", price: 100, onsetMin: 15, peakMin: 75, fadeMin: 45, cueText: "simmering right below the edge" }
+    });
     await h2.sendToApp({ type: "naiphone:intimacy:pushSnapshot", characterId: "char_mira", profileSummary: { limits: ["denial", "hypnosis"] } });
     await h2.act("cabinet:apply", { itemId: "edging_elixir", contactId: "char_mira" });
     await h2.act("cabinet:apply", { itemId: "haze_incense", contactId: "char_mira" });
     assert.equal(h2.getState()?.personas?.__PROTAGONIST__?.chars?.char_mira?.activeEffects?.length || 0, 0, "Limits must block edging_elixir and haze_incense");
-    console.log("PASS 11: Expanded 39-item catalog, negative intoxDelta, mild_hangover, new Pulse bus extensions & limits");
+    console.log("PASS 11: 29-item built-in catalog, negative intoxDelta, mild_hangover, fae_wine age gate & limits");
   }
 
   // 12. Custom items creator, [ITEM: ...] export/import (including pulse_*), built-in ID collision prefixing, direct lorebook save/update/load/auto-load & delete
@@ -769,8 +777,26 @@ async function runTests() {
     const kidTxt = collectText({ content: h.host.lastModal.content });
     assert.ok(kidTxt.includes("shoulders") && !kidTxt.includes("inner thighs") && !kidTxt.includes("chest"), "Underage zone picker must hide adult spots");
 
-    // Applying warming_gel to chosen zone "hips" records zone, injects into context, and pushes into Pulse erogenousAdd once onset starts
-    await h.act("cabinet:apply", { itemId: "warming_gel", contactId: "char_mira", zone: "hips" });
+    // Applying a custom intimate topical item to chosen zone "hips" records zone, injects into context, and pushes into Pulse erogenousAdd once onset starts
+    await h.act("lore:import", {}, {
+      lore_block: [
+        "<<<TONIC_DATA>>>",
+        "[ITEM: Custom Warming Gel]",
+        "id: custom_gel",
+        "name: Custom Warming Gel",
+        "emoji: 🔥",
+        "tier: intimate",
+        "delivery: topical",
+        "zone: thighs",
+        "onset: 5",
+        "peak: 45",
+        "fade: 40",
+        "cue: tingling warmth",
+        "pulse_scales: sensitivity=1.3",
+        "<<<END_TONIC_DATA>>>"
+      ].join("\n")
+    });
+    await h.act("cabinet:apply", { itemId: "custom_gel", contactId: "char_mira", zone: "hips" });
     const eff = h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects[0];
     assert.equal(eff.zone, "hips");
     assert.ok(h.host.contextSlots.tonic_intimate.body.includes("on hips"));

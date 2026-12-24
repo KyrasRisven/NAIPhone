@@ -171,6 +171,11 @@ function createPulseHarness(opts = {}) {
       hostState.broadcasts.push(msg);
       return;
     }
+    if (t === "naiphone:bus:packet") {
+      hostState.busPackets = hostState.busPackets || [];
+      hostState.busPackets.push(msg);
+      return;
+    }
     if (t === "app:set-context") {
       const slot = msg.slot || "default";
       if (msg.enabled === false) {
@@ -612,7 +617,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.4.3");
+    assert.equal(h.host.manifest.version, "1.5.0");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -5158,6 +5163,109 @@ test("78. Frozen-time switch-back (A -> B -> A) credits destination character ev
     const mira4 = h.getState().personas.__PROTAGONIST__.physiology.char_mira?.frozenBank;
     assert.ok(mira4.turns > mira3.turns, "step 4: short pleasure-her switch back credits Mira");
     assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.frozenBank.turns, nyx2.turns, "step 4: Nyx still unchanged");
+  } finally { h.dispose(); }
+});
+
+test("Pulse 1.5.0: registers 10 pure-Pulse tonics, links 2 hybrids, handles itemSignal effects & cleanup", async () => {
+  const h = createPulseHarness();
+  try {
+    await h.boot();
+    const packets = h.host.busPackets || [];
+    const regPkt = packets.find(p => p.topic === "naiphone:tonic:registerItems");
+    const lnkPkt = packets.find(p => p.topic === "naiphone:tonic:linkItems");
+    assert.ok(regPkt, "Pulse must send naiphone:tonic:registerItems on connect");
+    assert.equal(regPkt.payload.items.length, 10, `Expected 10 Pulse-owned tonics, got ${regPkt.payload.items.length}`);
+    assert.ok(lnkPkt, "Pulse must send naiphone:tonic:linkItems on connect");
+    const linkedIds = lnkPkt.payload.links.map(l => l.itemId).sort();
+    assert.equal(JSON.stringify(linkedIds), JSON.stringify(["haze_incense", "velvet_nectar"]));
+
+    // Topical warming_gel with chosen zone "hips"
+    await h.sendHook({
+      type: "naiphone:tonic:itemSignal",
+      event: "peak",
+      itemId: "warming_gel",
+      itemName: "Warming Gel",
+      instanceId: "inst_wg_1",
+      characterId: "char_mira",
+      personaId: "__PROTAGONIST__",
+      zone: "hips",
+      strength: 1.0
+    });
+    const miraPhy = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+    const wgMod = miraPhy.modifiers.find(m => m.modifierId === "pulse_tonic:warming_gel:char_mira");
+    assert.ok(wgMod && wgMod.erogenousAdd.includes("hips"), "warming_gel modifier must include chosen zone hips");
+
+    // edging_elixir adds edgingCap stimulus
+    await h.sendHook({
+      type: "naiphone:tonic:itemSignal",
+      event: "peak",
+      itemId: "edging_elixir",
+      itemName: "Edge / Frustration Elixir",
+      instanceId: "inst_ee_1",
+      characterId: "char_mira",
+      personaId: "__PROTAGONIST__",
+      strength: 1.0
+    });
+    const eeStim = h.getState().personas.__PROTAGONIST__.physiology.char_mira.stimuli.find(s => s.stimulusId === "pulse_tonic_stim:edging_elixir:char_mira");
+    assert.ok(eeStim && eeStim.edgingCap === true && eeStim.intensity > 0, "edging_elixir must add edgingCap stimulus");
+
+    // resonance_draught creates one_way amplified resonance link
+    await h.sendHook({
+      type: "naiphone:tonic:itemSignal",
+      event: "peak",
+      itemId: "resonance_draught",
+      itemName: "Resonance Draught",
+      instanceId: "inst_rd_1",
+      characterId: "char_mira",
+      personaId: "__PROTAGONIST__",
+      appliedById: "__PROTAGONIST__",
+      strength: 1.0
+    });
+    const rdLink = h.getState().personas.__PROTAGONIST__.links.find(l => l.linkId === "pulse_tonic_link:resonance_draught:char_mira");
+    assert.ok(rdLink && rdLink.direction === "one_way" && rdLink.resonance === true && rdLink.strength === 1.5 && rdLink.climaxMode === "force_sync" && rdLink.feel === "phantom_touch", "resonance_draught must create one_way resonance link");
+
+    // velvet_nectar hybrid link applies modifier & risk brake release
+    await h.sendHook({
+      type: "naiphone:tonic:itemSignal",
+      event: "peak",
+      itemId: "velvet_nectar",
+      itemName: "Velvet Honey Nectar",
+      instanceId: "inst_vn_1",
+      characterId: "char_mira",
+      personaId: "__PROTAGONIST__",
+      strength: 1.0
+    });
+    assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_mira.modifiers.some(m => m.modifierId === "pulse_tonic:velvet_nectar:char_mira"));
+
+    // composure_mist negative burst
+    const excBefore = h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal;
+    await h.sendHook({
+      type: "naiphone:tonic:itemSignal",
+      event: "peak",
+      itemId: "composure_mist",
+      itemName: "Cooling Composure Mist",
+      instanceId: "inst_cm_1",
+      characterId: "char_mira",
+      personaId: "__PROTAGONIST__",
+      strength: 1.0
+    });
+    assert.ok(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal <= excBefore, "composure_mist must not increase arousal");
+
+    // expired / removed cleans up modifiers, stimuli, and links
+    for (const id of ["warming_gel", "edging_elixir", "resonance_draught", "velvet_nectar", "composure_mist"]) {
+      await h.sendHook({
+        type: "naiphone:tonic:itemSignal",
+        event: "expired",
+        itemId: id,
+        characterId: "char_mira",
+        personaId: "__PROTAGONIST__",
+        strength: 0
+      });
+    }
+    const afterPhy = h.getState().personas.__PROTAGONIST__.physiology.char_mira;
+    assert.equal(afterPhy.modifiers.filter(m => m.modifierId.startsWith("pulse_tonic:")).length, 0);
+    assert.equal(afterPhy.stimuli.filter(s => s.stimulusId.startsWith("pulse_tonic_stim:")).length, 0);
+    assert.equal(h.getState().personas.__PROTAGONIST__.links.filter(l => l.linkId.startsWith("pulse_tonic_link:")).length, 0);
   } finally { h.dispose(); }
 });
 
