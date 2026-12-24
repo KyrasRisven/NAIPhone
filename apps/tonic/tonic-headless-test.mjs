@@ -91,6 +91,7 @@ function createHarness(opts = {}) {
     hostMessages: [],
     lastRender: null,
     lastModal: null,
+    directSends: [],
     toasts: []
   };
 
@@ -116,7 +117,10 @@ function createHarness(opts = {}) {
       messaging: {
         onMessage: fn => { appListener = fn; },
         broadcast: async msg => { await dispatchToHost(msg); },
-        send: async (_t, msg) => { await dispatchToHost(msg); }
+        send: async (target, msg) => {
+          if (msg && msg.type === "naiphone:tonic:result") host.directSends.push({ target, msg });
+          await dispatchToHost(msg);
+        }
       }
     }
   };
@@ -160,6 +164,7 @@ function createHarness(opts = {}) {
       const respond = async (ok, result, error) => {
         await sendToApp({ type: "rpc:response", requestId: msg.requestId, ok, result, error });
       };
+      if (msg.method === "getHostInfo") return respond(true, { adultContentEnabled: host.adultContentEnabled, timeHold: host.timeHold || { held: false, movableIds: [] } });
       if (msg.method === "getContacts") return respond(true, { contacts: host.contacts });
       if (msg.method === "getPersona") return respond(true, host.persona);
       if (msg.method === "isAdult") {
@@ -407,7 +412,63 @@ async function runTests() {
     console.log("PASS 9: Bidirectional Needr sync (tiredness_delta & hunger_delta)");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (9/9)");
+  // 10. Audit fixes: visible char buttons, 16px inputs, direct query reply, intimacy ready query, frozen ringing-call guard, room aura pause, thaw stacking/cap/Needr/sleepDepth/hangoverRelief
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    const charBtns = [];
+    (function walk(n) {
+      if (!n) return;
+      if (n.kind === "button" && n.actionId === "char:open") charBtns.push(n);
+      if (n.kind === "textInput" || n.kind === "multilineTextInput") {
+        assert.equal(n.style?.fontSize, "16px", `Input ${n.fieldKey} must use fontSize 16px for iOS Safari`);
+      }
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    })(h.host.lastRender.root);
+    assert.ok(charBtns.length > 0 && charBtns.every(b => typeof b.text === "string" && b.text.trim().length > 0), "All char:open buttons must have visible text");
+
+    // Intimacy service query sent on app:registered
+    assert.ok(h.host.busPackets.some(p => p.mode === "service" && p.topic === "naiphone:intimacy:query"), "Should query Pulse on app:registered");
+
+    // Direct query reply routed to requester scriptId
+    await h.sendToApp({ type: "naiphone:tonic:query", requestId: "tq_1", senderScriptId: "naiphone-ext-needr", characterId: "char_mira" });
+    assert.equal(h.host.directSends.length, 1);
+    assert.equal(h.host.directSends[0].target, "naiphone-ext-needr");
+    assert.equal(h.host.directSends[0].msg.requestId, "tq_1");
+
+    // Put Mira to sleep, deploy room aura, freeze time via holdChanged
+    await h.act("sleep:set", { contactId: "char_mira", mode: "light_sleep" });
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:apply", { itemId: "slumber_mist", contactId: "char_mira" });
+    await h.sendToApp({ type: "naiphone:time:holdChanged", held: true, hold: { movableIds: ["__PROTAGONIST__"] } });
+
+    // Frozen ringing call must NOT wake Mira
+    await h.sendToApp({ type: "naiphone:thread:channelChanged", requestId: "call_frozen", contactId: "char_mira", callState: "ringing" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.sleepState, "light_sleep", "Frozen character must stay asleep during ringing call");
+
+    // Room aura must NOT expire while time is held
+    const aurasBefore = h.getState().personas.__PROTAGONIST__.roomAuras.length;
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 999, deltaMinutes: 999, clock: { enabled: true, hour: 10, minute: 0, formatted: "10:00" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.roomAuras.length, aurasBefore, "Room auras must not expire during ZWRD time hold");
+
+    // Bank 2 coffees (duplicate stack), 1 broth (Needr hunger), 1 drink_light, 1 drink_standard, 1 drink_strong (exceeds MAX_ACTIVE_EFFECTS=4)
+    const busBefore = h.host.busPackets.length;
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "tonic_broth" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_light" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_standard" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" });
+    await h.sendToApp({ type: "naiphone:time:thawCollect", requestId: "thaw_audit" });
+    const miraAfter = h.getState().personas.__PROTAGONIST__.chars.char_mira;
+    assert.ok(miraAfter.activeEffects.length <= 4, `Thaw must enforce MAX_ACTIVE_EFFECTS=4, got ${miraAfter.activeEffects.length}`);
+    assert.ok(h.host.busPackets.slice(busBefore).some(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "tiredness_delta"), "Thaw must emit Needr tiredness_delta");
+    assert.ok(h.host.busPackets.slice(busBefore).some(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "hunger_delta"), "Thaw must emit Needr hunger_delta");
+    console.log("PASS 10: Audit fixes (visible buttons, 16px inputs, direct query, Pulse query, ZWRD guards, thaw stacking/cap/Needr)");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (10/10)");
 }
 
 runTests().catch(err => {
