@@ -273,6 +273,8 @@ async function main() {
     const homePartIds = new Map();
     const providers = new Set();
     const busEvents = [];
+    const packRoutesWithFlag = [];
+    const coreRoutedIntraPack = [];
     const hosts = new Map();
 
     const routeMessage = (fromId, targetId, data) => {
@@ -295,6 +297,10 @@ async function main() {
         }
         if (data?.type === "naiphone:bus:routes") {
             busEvents.push(`routes:${fromId}:${(data.subscribe || []).length}s/${(data.provides || []).length}p`);
+            if (data.isPack === true) packRoutesWithFlag.push(fromId);
+        }
+        if (fromId === "chat-simulator-v3" && targetId && targetId.startsWith("naiphone-pack-") && data?.routedByHost === "chat-simulator-v3") {
+            coreRoutedIntraPack.push({ targetId, type: data?.type, fromApp: data?.packOriginAppId || "", toApp: data?.targetMemberAppId || "" });
         }
         for (const [id, h] of hosts.entries()) {
             if (targetId && id !== targetId) continue;
@@ -396,10 +402,36 @@ async function main() {
         console.log(`[4] Opened & rendered ${appId} through Core bridge OK`);
     }
 
-    // 5. Verify Hook D (Mapr) and Hook A (Dressr) providers registered
+    // 5. Verify Hook D (Mapr) and Hook A (Dressr) providers registered and Core-routed pack traffic
     await new Promise((r) => setTimeout(r, 300));
     console.log(`[5] Providers registered: ${[...providers].sort().join(", ") || "(none seen on bus directly)"}`);
     console.log(`    Bus switch route registrations: ${busEvents.filter((e) => e.startsWith("routes:")).join(", ")}`);
+    assert(packRoutesWithFlag.includes("naiphone-pack-world") && packRoutesWithFlag.includes("naiphone-pack-extras") && packRoutesWithFlag.includes("naiphone-pack-adult"),
+        `Expected all 3 packs to register routes with isPack: true (got: ${[...new Set(packRoutesWithFlag)].join(", ")})`);
+    // Verify Core routes an intra-pack service packet (e.g. vibes -> pulse inside naiphone-pack-adult)
+    const beforeRouted = coreRoutedIntraPack.length;
+    coreHost.deliverMessage("naiphone-pack-adult", {
+        protocol: "naiphone-ext/1.0",
+        type: "naiphone:bus:packet",
+        mode: "service",
+        topic: "naiphone:intimacy:query",
+        requestId: "test_intra_pack_route_1",
+        packOriginScriptId: "naiphone-ext-vibes",
+        packOriginAppId: "vibes",
+        senderScriptId: "naiphone-pack-adult",
+        payload: {
+            protocol: "naiphone-ext/1.0",
+            type: "naiphone:intimacy:query",
+            requestId: "test_intra_pack_route_1"
+        }
+    });
+    await waitFor(
+        () => coreRoutedIntraPack.slice(beforeRouted).some((h) => h.targetId === "naiphone-pack-adult" && h.fromApp === "vibes"),
+        "Core did not route intra-pack vibes->pulse service packet back to naiphone-pack-adult",
+        5000
+    );
+    const intraHop = coreRoutedIntraPack.slice(beforeRouted).find((h) => h.targetId === "naiphone-pack-adult" && h.fromApp === "vibes");
+    console.log(`[5b] Core-routed intra-pack hop verified: ${intraHop.fromApp} -> ${intraHop.toApp || "?"} via Core (${intraHop.type})`);
 
     // 6. Verify storage isolation across apps inside World Pack
     const worldKeys = [...packHosts[0].host.store.storyStorage.keys()];

@@ -8,6 +8,8 @@ type BusServiceRoute = {
     topic: string;
     priority: number;
     providerId: string;
+    memberScriptId?: string;
+    memberAppId?: string;
 };
 
 type BusScriptRoutes = {
@@ -15,6 +17,7 @@ type BusScriptRoutes = {
     subscribe: string[];
     provides: BusServiceRoute[];
     legacy: boolean;
+    isPack?: boolean;
     updatedAt: number;
 };
 
@@ -67,7 +70,17 @@ function _sanitizeBusProvides(raw: any, fallbackProviderId: string): BusServiceR
         const pRaw = entry && typeof entry === "object" ? Number(entry.priority) : NaN;
         const priority = isFinite(pRaw) ? pRaw : 60;
         const providerId = String((entry && typeof entry === "object" && entry.providerId) || fallbackProviderId).trim() || fallbackProviderId;
-        byTopic.set(topic, { topic, priority, providerId });
+        const memberScriptId = String((entry && typeof entry === "object" && entry.memberScriptId) || "").trim();
+        const memberAppId = String((entry && typeof entry === "object" && entry.memberAppId) || "").trim();
+        const route: BusServiceRoute = {
+            topic,
+            priority,
+            providerId,
+            ...(memberScriptId ? { memberScriptId } : {}),
+            ...(memberAppId ? { memberAppId } : {})
+        };
+        const routeKey = `${topic}\0${memberScriptId}`;
+        byTopic.set(routeKey, route);
     }
     for (const r of byTopic.values()) out.push(r);
     return out;
@@ -99,6 +112,7 @@ async function registerBusRoutes(fromScriptId: string, data: any, sendAck = true
         subscribe,
         provides,
         legacy: false,
+        ...(data && data.isPack === true ? { isPack: true } : {}),
         updatedAt: Date.now()
     };
     _busRoutes.set(scriptId, rec);
@@ -119,14 +133,14 @@ function unregisterBusScript(scriptId: string): void {
     if (id) _busRoutes.delete(id);
 }
 
-async function _sendBusEnvelopeDirect(targetScriptId: string, envelope: Record<string, any>): Promise<void> {
+async function _sendBusEnvelopeDirect(targetScriptId: string, envelope: Record<string, any>, trafficApp?: string): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
     if (!msgApi) return;
     const msg = { ...envelope, targetScriptId };
     try {
         if (typeof msgApi.send === "function") {
             await msgApi.send(targetScriptId, msg);
-            trackTraffic("out", targetScriptId, envelope.type);
+            trackTraffic("out", trafficApp || targetScriptId, envelope.type);
             return;
         }
     } catch (e) {
@@ -139,13 +153,16 @@ async function dispatchBusEvent(
     topic: string,
     envelope: Record<string, any>,
     originScriptId = "",
-    excludeSelf = true
+    excludeSelf = true,
+    packOriginScriptId = ""
 ): Promise<void> {
     const msgApi = (api.v1 as any).messaging;
     if (!msgApi) return;
+    const hostId = getNaiphoneHostScriptId();
+    const routedEnvelope = envelope.routedByHost ? envelope : { ...envelope, routedByHost: hostId };
     if (_busRoutes.size === 0) {
         if (typeof msgApi.broadcast === "function") {
-            try { await msgApi.broadcast(envelope); trackTraffic("out", TRAFFIC_ALL_APPS, topic); }
+            try { await msgApi.broadcast(routedEnvelope); trackTraffic("out", TRAFFIC_ALL_APPS, topic); }
             catch (e) {
                 api.v1.error(`[BusSwitch] fallback broadcast failed (${topic}): ${formatExtHostError(e)}`);
             }
@@ -154,13 +171,13 @@ async function dispatchBusEvent(
     }
     const targets: string[] = [];
     for (const rec of _busRoutes.values()) {
-        if (excludeSelf && originScriptId && rec.scriptId === originScriptId) continue;
+        if (excludeSelf && originScriptId && rec.scriptId === originScriptId && !(rec.isPack && packOriginScriptId)) continue;
         if (rec.legacy || rec.subscribe.some(p => busTopicMatches(p, topic))) {
             targets.push(rec.scriptId);
         }
     }
     for (let i = 0; i < targets.length; i++) {
-        await _sendBusEnvelopeDirect(targets[i], envelope);
+        await _sendBusEnvelopeDirect(targets[i], routedEnvelope);
     }
 }
 
@@ -171,25 +188,50 @@ async function routeBusPacket(fromScriptId: string, data: any): Promise<void> {
     if (!sender || !topic || !payload) return;
     const mode = String((data && data.mode) || "event").trim().toLowerCase();
     const requestId = String((data && data.requestId) || payload.requestId || "").trim();
+    const packOriginScriptId = String((data && data.packOriginScriptId) || "").trim();
+    const packOriginAppId = String((data && data.packOriginAppId) || "").trim();
+    const hostId = getNaiphoneHostScriptId();
     const forwarded: Record<string, any> = {
         ...payload,
         type: String(payload.type || topic),
         protocol: String(payload.protocol || NAIPHONE_EXT_PROTOCOL),
         apiVersion: NAIPHONE_EXT_API_VERSION,
         extHooksVersion: EXT_HOOKS_VERSION,
-        senderScriptId: sender
+        senderScriptId: packOriginScriptId || sender,
+        routedByHost: hostId,
+        ...(packOriginScriptId ? { packOriginScriptId } : {}),
+        ...(packOriginAppId ? { packOriginAppId } : {})
     };
+    if (mode === "direct") {
+        const targetScript = String((data && data.targetScriptId) || sender).trim();
+        const targetMemberScriptId = String((data && data.targetMemberScriptId) || "").trim();
+        const targetMemberAppId = String((data && data.targetMemberAppId) || "").trim();
+        if (targetMemberScriptId) forwarded.targetMemberScriptId = targetMemberScriptId;
+        if (targetMemberAppId) forwarded.targetMemberAppId = targetMemberAppId;
+        await _sendBusEnvelopeDirect(targetScript, forwarded, targetMemberAppId || targetScript);
+        return;
+    }
+    if (mode === "pack_siblings") {
+        const targetScript = String((data && data.targetScriptId) || sender).trim();
+        await _sendBusEnvelopeDirect(targetScript, forwarded, targetScript);
+        return;
+    }
     if (mode === "service") {
         const wantProvider = String((data && data.targetProviderId) || "").trim();
         let candidates: { rec: BusScriptRoutes; svc: BusServiceRoute }[] = [];
         for (const rec of _busRoutes.values()) {
-            if (rec.scriptId === sender) continue;
             for (const svc of rec.provides) {
+                if (rec.scriptId === sender && (!rec.isPack || !packOriginScriptId || svc.memberScriptId === packOriginScriptId)) continue;
                 if (busTopicMatches(svc.topic, topic)) candidates.push({ rec, svc });
             }
         }
         if (wantProvider) {
-            candidates = candidates.filter(c => c.svc.providerId === wantProvider || c.rec.scriptId === wantProvider);
+            candidates = candidates.filter(c =>
+                c.svc.providerId === wantProvider ||
+                c.rec.scriptId === wantProvider ||
+                c.svc.memberScriptId === wantProvider ||
+                c.svc.memberAppId === wantProvider
+            );
         }
         candidates.sort((a, b) => (b.svc.priority - a.svc.priority) || (b.rec.updatedAt - a.rec.updatedAt));
         if (!candidates.length) {
@@ -204,10 +246,13 @@ async function routeBusPacket(fromScriptId: string, data: any): Promise<void> {
             }
             return;
         }
-        await _sendBusEnvelopeDirect(candidates[0].rec.scriptId, forwarded);
+        const best = candidates[0];
+        if (best.svc.memberScriptId) forwarded.targetMemberScriptId = best.svc.memberScriptId;
+        if (best.svc.memberAppId) forwarded.targetMemberAppId = best.svc.memberAppId;
+        await _sendBusEnvelopeDirect(best.rec.scriptId, forwarded, best.svc.memberAppId || best.rec.scriptId);
         return;
     }
-    await dispatchBusEvent(topic, forwarded, sender, data.excludeSelf !== false);
+    await dispatchBusEvent(topic, forwarded, sender, data.excludeSelf !== false, packOriginScriptId);
 }
 
 function getBusRoutesDebugLines(): string[] {
@@ -221,9 +266,10 @@ function getBusRoutesDebugLines(): string[] {
             details.push(`  - ${rec.scriptId}: legacy (*)`);
         } else {
             switched++;
+            const tag = rec.isPack ? " [pack]" : "";
             const sub = rec.subscribe.length ? rec.subscribe.join(", ") : "none";
-            const prov = rec.provides.length ? rec.provides.map(p => `${p.topic}@${p.priority}`).join(", ") : "none";
-            details.push(`  - ${rec.scriptId}: sub=[${sub}] prov=[${prov}]`);
+            const prov = rec.provides.length ? rec.provides.map(p => `${p.topic}@${p.priority}${p.memberAppId ? `(${p.memberAppId})` : ""}`).join(", ") : "none";
+            details.push(`  - ${rec.scriptId}${tag}: sub=[${sub}] prov=[${prov}]`);
         }
     }
     return [`- Bus switch: ${switched} switched, ${legacy} legacy`, ...details];

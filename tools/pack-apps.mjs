@@ -173,14 +173,18 @@ function __packMergeAndSendRoutes(targetId) {
             if (!topic) continue;
             const pr = p && typeof p === "object" && isFinite(Number(p.priority)) ? Number(p.priority) : 60;
             const pid = String((p && typeof p === "object" && p.providerId) || m.appId).trim() || m.appId;
-            const prev = provMap.get(topic);
-            if (!prev || pr > prev.priority) provMap.set(topic, { topic: topic, priority: pr, providerId: pid });
+            const rKey = topic + "\\0" + m.scriptId;
+            const prev = provMap.get(rKey);
+            if (!prev || pr > prev.priority) {
+                provMap.set(rKey, { topic: topic, priority: pr, providerId: pid, memberScriptId: m.scriptId, memberAppId: m.appId });
+            }
         }
     }
     if (!hasSwitched) return Promise.resolve();
     const payload = {
         protocol: "naiphone-ext/1.0",
         type: "naiphone:bus:routes",
+        isPack: true,
         replace: true,
         subscribe: Array.from(subSet),
         provides: Array.from(provMap.values()).slice(0, 32),
@@ -278,6 +282,24 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
     if (!isBroadcast && targetId) {
         const localTarget = __PACK_BY_SCRIPT.get(targetId);
         if (localTarget) {
+            if (__PACK_HOST_ID) {
+                const reqId = data.requestId ? String(data.requestId) : "";
+                if (reqId && !__packIsBusReplyType(t)) __PACK_PENDING_BUS.set(reqId, member.appId);
+                return __packHostSend(__PACK_HOST_ID, {
+                    protocol: "naiphone-ext/1.0",
+                    type: "naiphone:bus:packet",
+                    mode: "direct",
+                    topic: t || "direct",
+                    requestId: reqId || undefined,
+                    targetScriptId: selfReal || __PACK_WIRE_ID || targetId,
+                    targetMemberScriptId: localTarget.scriptId,
+                    targetMemberAppId: localTarget.appId,
+                    packOriginScriptId: member.scriptId,
+                    packOriginAppId: member.appId,
+                    senderScriptId: selfReal || member.scriptId,
+                    payload: Object.assign({}, data, { senderScriptId: member.scriptId })
+                });
+            }
             __packDeliverTo(localTarget, member.scriptId, Object.assign({}, data, { senderScriptId: member.scriptId }));
             return Promise.resolve();
         }
@@ -287,6 +309,8 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
         if (!data.params || typeof data.params !== "object") data.params = {};
         if (!data.params.appId) data.params.appId = member.appId;
         data.appId = member.appId;
+        data.packOriginAppId = member.appId;
+        data.packOriginScriptId = member.scriptId;
         data.senderScriptId = selfReal || member.scriptId;
         return (!isBroadcast && targetId && __PACK_MSG && typeof __PACK_MSG.send === "function")
             ? __packHostSend(targetId, data)
@@ -312,6 +336,8 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
     }
     if (t === "naiphone:provider:register") {
         data.scriptId = selfReal || member.scriptId;
+        data.packOriginAppId = member.appId;
+        data.packOriginScriptId = member.scriptId;
         data.senderScriptId = selfReal || member.scriptId;
         return (!isBroadcast && targetId && __PACK_MSG && typeof __PACK_MSG.send === "function")
             ? __packHostSend(targetId, data)
@@ -328,46 +354,45 @@ function __packOutgoingSend(member, targetId, rawData, isBroadcast) {
     }
     if (t === "naiphone:bus:packet") {
         const inner = (data.payload && typeof data.payload === "object") ? data.payload : {};
-        const topic = String(data.topic || inner.type || "");
         const mode = String(data.mode || "event").toLowerCase();
         const reqId = String(data.requestId || inner.requestId || "");
-        const innerOut = Object.assign({}, inner, {
-            type: String(inner.type || topic),
-            protocol: String(inner.protocol || data.protocol || "naiphone-ext/1.0"),
-            senderScriptId: member.scriptId
-        });
-        if (mode === "service") {
-            const localSvc = __packFindLocalService(topic, String(data.targetProviderId || ""), member.scriptId);
-            if (localSvc) {
-                __packDeliverTo(localSvc, member.scriptId, innerOut);
-                return Promise.resolve();
-            }
-            if (reqId) __PACK_PENDING_BUS.set(reqId, member.appId);
-        } else {
-            for (let i = 0; i < __PACK_MEMBERS.length; i++) {
-                const other = __PACK_MEMBERS[i];
-                if (data.excludeSelf !== false && other.scriptId === member.scriptId) continue;
-                if (!other.hasRoutes || other.subscribe.some(function (pat) { return __packTopicMatches(pat, topic); })) {
-                    __packDeliverTo(other, member.scriptId, innerOut);
-                }
-            }
+        if (mode === "service" && reqId) {
+            __PACK_PENDING_BUS.set(reqId, member.appId);
         }
+        data.packOriginScriptId = member.scriptId;
+        data.packOriginAppId = member.appId;
         data.senderScriptId = selfReal || member.scriptId;
-        return (!isBroadcast && targetId && __PACK_MSG && typeof __PACK_MSG.send === "function")
-            ? __packHostSend(targetId, data)
-            : __packHostBroadcast(data);
+        const hostDest = (!isBroadcast && targetId) ? targetId : __PACK_HOST_ID;
+        if (hostDest && __PACK_MSG && typeof __PACK_MSG.send === "function") {
+            return __packHostSend(hostDest, data);
+        }
+        return __packHostBroadcast(data);
     }
     if (isBroadcast) {
-        for (let i = 0; i < __PACK_MEMBERS.length; i++) {
-            const other = __PACK_MEMBERS[i];
-            if (other.scriptId === member.scriptId) continue;
-            __packDeliverTo(other, member.scriptId, Object.assign({}, data, { senderScriptId: member.scriptId }));
-        }
+        data.packOriginScriptId = member.scriptId;
+        data.packOriginAppId = member.appId;
         data.senderScriptId = selfReal || member.scriptId;
+        const isRouterMsg = (data.protocol === "naiphone-ext/1.0" || t.indexOf("naiphone:") === 0 || t.indexOf("dressr:outfit:") === 0)
+            && t.indexOf("app:") !== 0 && t.indexOf("rpc:") !== 0 && t !== "naiphone:bus:routes";
+        if (__PACK_HOST_ID && __PACK_MEMBERS.length > 1 && isRouterMsg) {
+            __packHostSend(__PACK_HOST_ID, {
+                protocol: "naiphone-ext/1.0",
+                type: "naiphone:bus:packet",
+                mode: "pack_siblings",
+                topic: t || "broadcast",
+                targetScriptId: selfReal || __PACK_WIRE_ID || "",
+                packOriginScriptId: member.scriptId,
+                packOriginAppId: member.appId,
+                senderScriptId: selfReal || member.scriptId,
+                payload: Object.assign({}, data, { senderScriptId: member.scriptId })
+            });
+        }
         return __packHostBroadcast(data);
     }
     const reqId = data.requestId ? String(data.requestId) : "";
     if (reqId && !__packIsBusReplyType(t)) __PACK_PENDING_BUS.set(reqId, member.appId);
+    data.packOriginScriptId = member.scriptId;
+    data.packOriginAppId = member.appId;
     data.senderScriptId = selfReal || member.scriptId;
     return __packHostSend(targetId, data);
 }
@@ -384,7 +409,8 @@ function __packHandleIncoming(arg0, arg1) {
     }
     if (!data || typeof data !== "object") return;
     const selfReal = __packRealScriptId();
-    if ((selfReal && fromId === selfReal) || (__PACK_WIRE_ID && fromId === __PACK_WIRE_ID)) return;
+    const isCoreRouted = !!(data.routedByHost || (fromId && __PACK_HOST_ID && fromId === __PACK_HOST_ID));
+    if (!isCoreRouted && ((selfReal && fromId === selfReal) || (__PACK_WIRE_ID && fromId === __PACK_WIRE_ID))) return;
     const t = String(data.type || "");
     const isHostControl = t === "host:ready" || t === "naiphone:core:ready" || t === "app:registered"
         || t === "app:open" || t === "app:event" || t === "app:leave" || t === "app:open-settings"
@@ -463,26 +489,40 @@ function __packHandleIncoming(arg0, arg1) {
             return;
         }
     }
+    if (data.targetMemberScriptId) {
+        const tm = __PACK_BY_SCRIPT.get(String(data.targetMemberScriptId));
+        if (tm) {
+            const replyFrom = String(data.packOriginScriptId || data.senderScriptId || fromId || "");
+            __packDeliverTo(tm, replyFrom, data, true);
+            return;
+        }
+    }
     if (data.requestId && __PACK_PENDING_BUS.has(String(data.requestId)) && __packIsBusReplyType(t)) {
         const reqId = String(data.requestId);
         const appId = __PACK_PENDING_BUS.get(reqId);
         __PACK_PENDING_BUS.delete(reqId);
         const m = appId ? __PACK_BY_APP.get(appId) : null;
-        if (m) { __packDeliverTo(m, fromId, data, true); return; }
+        if (m) {
+            const replyFrom = String(data.packOriginScriptId || fromId || "");
+            __packDeliverTo(m, replyFrom, data, true);
+            return;
+        }
     }
     if (t && !/^host:|^naiphone:(core|clock|narrative|thread|contacts|scene|stream|location:invalidated|outfit:invalidated)/.test(t)) {
-        const svcMember = __packFindLocalService(t, String(data.targetProviderId || ""), "");
+        const svcMember = __packFindLocalService(t, String(data.targetProviderId || ""), String(data.packOriginScriptId || ""));
         if (svcMember) {
-            const replyTo = String(data.senderScriptId || fromId || "");
+            const replyTo = String(data.packOriginScriptId || data.senderScriptId || fromId || "");
             __packDeliverTo(svcMember, replyTo, data, true);
             return;
         }
     }
-    const senderSid = String(data.senderScriptId || "");
+    const originSid = String(data.packOriginScriptId || data.senderScriptId || "");
+    const replyFromAll = String(data.packOriginScriptId || fromId || "");
     for (let i = 0; i < __PACK_MEMBERS.length; i++) {
         const m = __PACK_MEMBERS[i];
-        if (senderSid && m.scriptId === senderSid) continue;
-        __packDeliverTo(m, fromId, data);
+        if (originSid && m.scriptId === originSid) continue;
+        if (!isHostControl && m.hasRoutes && !m.subscribe.some(function (pat) { return __packTopicMatches(pat, t); })) continue;
+        __packDeliverTo(m, replyFromAll, data);
     }
 }
 

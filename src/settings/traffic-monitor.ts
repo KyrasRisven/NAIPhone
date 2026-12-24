@@ -111,7 +111,7 @@ function trafficRowName(c: { kind: TrafficKind; app: string; name: string }): st
     if (c.kind === "gen") return `AI generation: ${c.name}`;
     const name = c.name.replace("naiphone:", "");   // almost all names have it, and a row must fit on a phone
     // The app name comes at drawing time, because the first messages of an app come before it registers.
-    const app = c.app === TRAFFIC_ALL_APPS ? "all apps" : c.app ? resolveHookProviderAppLabel("", c.app) : "";
+    const app = c.app === TRAFFIC_ALL_APPS ? "all apps" : c.app ? resolveHookProviderAppLabel(c.app, c.app) : "";
     if (!app) return `${c.kind === "in" ? "from apps" : "to apps"}: ${name}`;
     return c.kind === "in" ? `${app} → ${name}` : `NAIPhone → ${app}: ${name}`;
 }
