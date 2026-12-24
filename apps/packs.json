@@ -1,0 +1,32 @@
+{
+  "about": "Mobile multi-app packs built by tools/pack-apps.mjs into dist/packs/. Each pack runs several external apps inside one QuickJS worker to cut mobile WebAssembly RAM overhead while keeping storage, config, hooks, and messaging isolated per app.",
+  "packs": [
+    {
+      "id": "pack-world",
+      "scriptId": "naiphone-pack-world",
+      "name": "NAIPhone Pack - World (Mapr + Dressr + Needr + Planr)",
+      "file": "dist/packs/NAIPhone-Pack-World.naiscript",
+      "memoryLimit": 16,
+      "adultOnly": false,
+      "apps": ["mapr", "dressr", "needr", "planr"]
+    },
+    {
+      "id": "pack-extras",
+      "scriptId": "naiphone-pack-extras",
+      "name": "NAIPhone Pack - Extras (Streamr + OurSpace + Discard)",
+      "file": "dist/packs/NAIPhone-Pack-Extras.naiscript",
+      "memoryLimit": 16,
+      "adultOnly": false,
+      "apps": ["streamr", "ourspace", "discard"]
+    },
+    {
+      "id": "pack-adult",
+      "scriptId": "naiphone-pack-adult",
+      "name": "NAIPhone Pack - Adult (Pulse + Vibes + Tether)",
+      "file": "dist/packs/NAIPhone-Pack-Adult.naiscript",
+      "memoryLimit": 16,
+      "adultOnly": true,
+      "apps": ["pulse", "vibes", "tether"]
+    }
+  ]
+}

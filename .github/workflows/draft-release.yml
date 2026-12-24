@@ -3,8 +3,9 @@
 # There are two types of release, and you choose one when you run the workflow:
 #
 #   full release   tag v9.1.11, text from RELEASE_NOTES.md, with NAIPhone-<version>.zip
-#                  (scripts, bridge, non-adult-only apps) and NAIPhone-Adult-<version>.zip
-#                  (adult-only apps)
+#                  (scripts, bridge, non-adult-only apps), NAIPhone-Adult-<version>.zip
+#                  (adult-only apps), NAIPhone-Mobile-Packs-<version>.zip (safe mobile
+#                  packs), and NAIPhone-Mobile-Pack-Adult-<version>.zip (adult mobile pack)
 #   one app        tag mapr-v1.0.57, text from apps/mapr/RELEASE_NOTES.md, with
 #                  the .naiscript file of that app
 #
@@ -170,6 +171,22 @@ jobs:
             zip -j "NAIPhone-Adult-$VERSION.zip" out-adult/*
             echo "adult_file=NAIPhone-Adult-$VERSION.zip" >> "$GITHUB_OUTPUT"
           fi
+          mkdir -p out-packs
+          while IFS= read -r f; do
+            cp "$f" out-packs/
+          done < <(jq -r '.packs[] | select(.adultOnly != true) | .file' apps/packs.json)
+          if [ -n "$(ls -A out-packs)" ]; then
+            zip -j "NAIPhone-Mobile-Packs-$VERSION.zip" out-packs/*
+            echo "packs_file=NAIPhone-Mobile-Packs-$VERSION.zip" >> "$GITHUB_OUTPUT"
+          fi
+          mkdir -p out-adult-packs
+          while IFS= read -r f; do
+            cp "$f" out-adult-packs/
+          done < <(jq -r '.packs[] | select(.adultOnly == true) | .file' apps/packs.json)
+          if [ -n "$(ls -A out-adult-packs)" ]; then
+            zip -j "NAIPhone-Mobile-Pack-Adult-$VERSION.zip" out-adult-packs/*
+            echo "adult_packs_file=NAIPhone-Mobile-Pack-Adult-$VERSION.zip" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create or update the draft
         env:
@@ -179,12 +196,20 @@ jobs:
           NOTES: ${{ steps.ver.outputs.notes }}
           FILE: ${{ steps.pack.outputs.file }}
           ADULT_FILE: ${{ steps.pack.outputs.adult_file }}
+          PACKS_FILE: ${{ steps.pack.outputs.packs_file }}
+          ADULT_PACKS_FILE: ${{ steps.pack.outputs.adult_packs_file }}
           EXISTS: ${{ steps.rel.outputs.exists }}
         run: |
           set -euo pipefail
           files=("$FILE")
           if [ -n "$ADULT_FILE" ]; then
             files+=("$ADULT_FILE")
+          fi
+          if [ -n "$PACKS_FILE" ]; then
+            files+=("$PACKS_FILE")
+          fi
+          if [ -n "$ADULT_PACKS_FILE" ]; then
+            files+=("$ADULT_PACKS_FILE")
           fi
           if [ "$EXISTS" = "true" ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
