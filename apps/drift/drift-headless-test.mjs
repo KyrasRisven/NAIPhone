@@ -235,9 +235,12 @@ async function runTests() {
     assert.ok(homeTxt.some(t => t.includes("Mode: Sandbox")), "Defaults to Sandbox mode");
     assert.ok(!homeTxt.some(t => t.includes("Toby")), "Underage contact must be hidden");
     const codeOnly = scriptBody.split("\n").filter(l => !l.trim().startsWith("//")).join("\n");
-    assert.ok(!codeOnly.includes("dress_habit"), "No dress_habit in Phase 1");
-    assert.ok(!codeOnly.includes("removeOutfitItem"), "No Dressr strip calls in Phase 1");
-    console.log("PASS 1: Manifest, Sandbox default & Phase 1 scope constraints");
+    assert.ok(!codeOnly.includes("removeOutfitItem"), "No legacy removeOutfitItem calls");
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "dress_habit" });
+    assert.ok(!h.host.busPackets.some(p => p.topic === "naiphone:outfit:removeItem"), "dress_habit blocked while OFF");
+    await h.act("player:induce", { contactId: "char_mira" });
+    assert.equal(h.getState()?.personas?.__PROTAGONIST__?.playerTrance || null, null, "reverse hypnosis blocked while OFF");
+    console.log("PASS 1: Manifest, Sandbox default & Phase 2 opt-in defaults OFF");
   }
 
   // 2. Underage persona lock screen
@@ -363,7 +366,30 @@ async function runTests() {
     console.log("PASS 6: Audio loops, adult-off Wake All, persona isolation & lorebook import");
   }
 
-  console.log("ALL DRIFT HEADLESS TESTS PASSED (6/6)");
+  // 7. Opt-in Dressr dress_habit & Two-Way Reverse Hypnosis
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("nav:settings");
+    await h.sendToApp({ type: "app:event", appId: "drift", actionId: "settings:toggle", payload: { key: "dressHabitEnabled" }, value: true });
+    await h.sendToApp({ type: "app:event", appId: "drift", actionId: "settings:toggle", payload: { key: "reverseHypnosisEnabled" }, value: true });
+
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "dress_habit" });
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:outfit:removeItem" && p.payload?.characterId === "char_mira"));
+    assert.ok(h.getState().personas.__PROTAGONIST__.subjects.char_mira.commands.some(c => c.cmdId === "dress_habit"));
+
+    await h.act("player:induce", { contactId: "char_mira" });
+    assert.ok(h.getState().personas.__PROTAGONIST__.playerTrance?.depth >= 35);
+    assert.ok(h.host.contextSlots.drift_live.body.includes("Player Trance"));
+
+    await h.act("player:wake");
+    assert.equal(h.getState().personas.__PROTAGONIST__.playerTrance, null);
+    assert.ok(!h.host.contextSlots.drift_live.body.includes("Player Trance"));
+    console.log("PASS 7: Opt-in dress_habit (Dressr) & two-way reverse hypnosis");
+  }
+
+  console.log("ALL DRIFT HEADLESS TESTS PASSED (7/7)");
 }
 
 runTests().catch(err => {

@@ -4,7 +4,7 @@ id: naiphone-ext-drift
 name: NAIPhone ExtApp — Drift
 createdAt: 1797620000000
 updatedAt: 1797620000000
-version: 1.0.0
+version: 1.1.0
 author: NAIPhone
 description: Erotic hypnosis, trance depth, planted triggers, audio loops, and conditioning simulator for NAIPhone (18+ adult-only). Defaults to Sandbox mode with opt-in Game Rolls (opposed willpower rolls, eyewitness checks, and progression).
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "drift";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "drift_state_v1";
@@ -46,7 +46,7 @@ const XP_LEVELS = [5, 15, 35, 70, 120, 200];
 type RollMode = "sandbox" | "game";
 type WillpowerTier = -2 | -1 | 0 | 1 | 2 | 3 | 4;
 type TranceBand = "awake" | "relaxed" | "suggestible" | "deep_drift";
-type CommandId = "induce" | "calm" | "excite" | "sensitize" | "orgasm_denial" | "common_sense" | "plant_trigger";
+type CommandId = "induce" | "calm" | "excite" | "sensitize" | "orgasm_denial" | "common_sense" | "dress_habit" | "plant_trigger";
 type TriggerKind = "drop" | "arouse" | "freeze" | "obey_cue" | "denial" | "custom";
 type ScreenId = "home" | "subject" | "triggers" | "settings";
 
@@ -116,6 +116,14 @@ type AppliedPassageRecord = {
   }>;
 };
 
+type PlayerTranceState = {
+  hypnotistId: string;
+  depth: number;
+  commands: string[];
+  triggers: Array<{ phrase: string; cue: string }>;
+  updatedTs: number;
+};
+
 type DriftState = {
   schemaVersion: 1;
   clockMode: "phone" | "real";
@@ -126,6 +134,9 @@ type DriftState = {
     dailyDecayRate: number;
     visualTags: boolean;
     showChatButton: boolean;
+    dressHabitEnabled: boolean;
+    morningDressRollover: boolean;
+    reverseHypnosisEnabled: boolean;
     integrations: {
       pulse: boolean;
       vibes: boolean;
@@ -139,6 +150,7 @@ type DriftState = {
     hypnotist: { hypnosisLv: number; hypnosisXp: number };
     subjects: Record<string, SubjectRecord>;
     mutedThreads: string[];
+    playerTrance?: PlayerTranceState | null;
   }>;
   appliedPassages: AppliedPassageRecord[];
 };
@@ -404,6 +416,9 @@ function defaultState(): DriftState {
       dailyDecayRate: 4,
       visualTags: true,
       showChatButton: true,
+      dressHabitEnabled: false,
+      morningDressRollover: false,
+      reverseHypnosisEnabled: false,
       integrations: {
         pulse: true,
         vibes: true,
@@ -494,6 +509,9 @@ function normalizeLoadedState(raw: any): DriftState {
     st.settings.dailyDecayRate = clamp(Number(s.dailyDecayRate) || 4, 0, 20);
     st.settings.visualTags = s.visualTags !== false;
     st.settings.showChatButton = s.showChatButton !== false;
+    st.settings.dressHabitEnabled = s.dressHabitEnabled === true;
+    st.settings.morningDressRollover = s.morningDressRollover === true;
+    st.settings.reverseHypnosisEnabled = s.reverseHypnosisEnabled === true;
     if (s.integrations && typeof s.integrations === "object") {
       const ig = s.integrations;
       st.settings.integrations.pulse = ig.pulse !== false;
@@ -1021,6 +1039,15 @@ async function castCommand(state: DriftState, cid: string, cmdId: Exclude<Comman
     return { ok: false, msg: `${getDisplayName(cid)} resisted (${roll.hypRoll} vs ${roll.subRoll}).` };
   }
 
+  if (cmdId === "dress_habit" && !state.settings.dressHabitEnabled) {
+    return { ok: false, msg: "Enable Dress Habits in Drift Settings first." };
+  }
+  if (cmdId === "dress_habit") {
+    const lims = getCombinedLimits(state, cid);
+    if (lims.some(l => l === "dress" || l === "stripping" || l === "outfit" || l === "hypnosis")) {
+      return { ok: false, msg: `Blocked by ${getDisplayName(cid)}'s hard limit.` };
+    }
+  }
   const crit = roll.outcome === "critical_success";
   sub.lastReinforcedTs = nowTs;
   if (sub.tranceStartedTs === null) sub.tranceStartedTs = nowTs;
@@ -1034,7 +1061,8 @@ async function castCommand(state: DriftState, cid: string, cmdId: Exclude<Comman
       excite: "Wave of Heat",
       sensitize: "Heighten Senses",
       orgasm_denial: "Hypno Denial",
-      common_sense: "Dreamy Compliance"
+      common_sense: "Dreamy Compliance",
+      dress_habit: "Subconscious Dress Habit"
     };
     const existing = sub.commands.find(c => c.cmdId === cmdId);
     const dur = cmdId === "calm" ? 120 : (cmdId === "sensitize" ? 1440 : null);
@@ -1054,6 +1082,13 @@ async function castCommand(state: DriftState, cid: string, cmdId: Exclude<Comman
       await emitBusEvent("naiphone:intimacy:applyEvent", {
         eventId: nextId("dr_ev"), source: APP_ID, characterId: cid, personaId: _persona.personaId,
         event: "excitation_delta", delta: 16, composureDelta: -10
+      });
+    } else if (cmdId === "dress_habit") {
+      await emitBusEvent("naiphone:outfit:removeItem", {
+        characterId: cid,
+        source: APP_ID,
+        reason: "Subconscious dress habit cue",
+        layer: "outer"
       });
     }
   }
@@ -1120,6 +1155,7 @@ async function wakeAllSubjects(state: DriftState): Promise<void> {
     s.audioLoop = null;
     s.pendingHit = { threadId: threadIdFor(_persona.personaId, cid), text: `${getDisplayName(cid)} snaps cleanly back to full awareness, clear-headed and grounded.`, expiresAtTs: nowTs + HIT_TTL_MIN };
   }
+  p.playerTrance = null;
   for (const modId of _pushedPulseModIds) {
     const cid = modId.replace(/^drift:/, "");
     await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
@@ -1179,20 +1215,27 @@ async function pushAllContexts(state: DriftState): Promise<void> {
     }
   }
 
+  let sharedLive = "";
+  if (isGateOpen() && state.settings.reverseHypnosisEnabled && p.playerTrance && p.playerTrance.depth >= 20) {
+    const hypName = getDisplayName(p.playerTrance.hypnotistId);
+    const cmds = p.playerTrance.commands.length ? ` Suggestions: ${p.playerTrance.commands.join(", ")}.` : "";
+    sharedLive = `[ Drift: Player Trance ] ${_persona.displayName} is in a trance induced by ${hypName} (depth ${Math.round(p.playerTrance.depth)}/100).${cmds}`;
+  }
+
   await sendToHost({
     type: "app:set-context",
     appId: APP_ID,
     slot: CONTEXT_SLOT_LIVE,
     header: "## Drift Trance State",
-    enabled: liveSections.length > 0,
+    enabled: liveSections.length > 0 || Boolean(sharedLive),
     priority: CONTEXT_PRIORITY_LIVE,
     target: "both",
     chatPlacement: "system",
     adultOnly: true,
     sections: liveSections,
     threadSections: liveThreads,
-    sharedBody: "",
-    body: liveSections.map(s => s.body).join("\n")
+    sharedBody: sharedLive,
+    body: [sharedLive, ...liveSections.map(s => s.body)].filter(Boolean).join("\n")
   });
 
   await sendToHost({
@@ -1306,7 +1349,7 @@ async function handleClockTick(data: any): Promise<void> {
       s.pendingHit = null;
     }
 
-    // Daily conditioning decay
+    // Daily conditioning decay & optional morning dress habit rollover
     if (curDay > s.lastDecayDay) {
       const days = curDay - s.lastDecayDay;
       s.lastDecayDay = curDay;
@@ -1315,6 +1358,14 @@ async function handleClockTick(data: any): Promise<void> {
       }
       s.dailyAttempts = 0;
       s.attemptResetDay = curDay;
+      if (isGateOpen() && state.settings.dressHabitEnabled && state.settings.morningDressRollover && s.conditioning >= 40 && s.commands.some(c => c.cmdId === "dress_habit")) {
+        await emitBusEvent("naiphone:outfit:removeItem", {
+          characterId: cid,
+          source: APP_ID,
+          reason: "Morning subconscious dress habit",
+          layer: "outer"
+        });
+      }
     }
 
     if (s.pendingHit && nowTs > s.pendingHit.expiresAtTs) s.pendingHit = null;
@@ -1467,6 +1518,9 @@ async function handleAdultChanged(enabled: boolean): Promise<void> {
   _adultContent = enabled === true;
   const state = await loadState();
   if (!_adultContent) {
+    for (const pid of Object.keys(state.personas)) {
+      if (state.personas[pid]) state.personas[pid].playerTrance = null;
+    }
     await wakeAllSubjects(state);
   } else {
     await pushAllContexts(state);
@@ -1582,6 +1636,15 @@ function buildHomeScreen(state: DriftState): ExtUiNode {
     ui.btn("Wake / Clear All", "wake:all", { style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "10px", fontWeight: "700" } })
   ], { alignItems: "center", gap: "6px", padding: "0 10px 8px" });
 
+  const playerTranceCard: ExtUiNode[] = (state.settings.reverseHypnosisEnabled && p.playerTrance && p.playerTrance.depth >= 20)
+    ? [ui.box([
+      ui.row([
+        ui.text(`🌀 Under ${getDisplayName(p.playerTrance.hypnotistId)}'s trance (${Math.round(p.playerTrance.depth)}/100)`, { fontSize: "11px", fontWeight: "700", color: "#f9a8d4", flex: "1", margin: "0" }),
+        ui.btn("Wake Self", "player:wake", { style: { background: "#be185d", color: "#fff", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "10px", fontWeight: "700" } })
+      ], { alignItems: "center", gap: "6px" })
+    ], { background: "rgba(131,24,67,0.45)", border: "1px solid rgba(244,114,182,0.4)", borderRadius: "8px", padding: "8px", margin: "0 10px 8px" })]
+    : [];
+
   const rows: ExtUiNode[] = [];
   if (contacts.length === 0) {
     rows.push(ui.text("No eligible 18+ contacts found.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "16px" }));
@@ -1610,7 +1673,7 @@ function buildHomeScreen(state: DriftState): ExtUiNode {
     }
   }
 
-  return ui.col([header, subBar, ui.col(rows, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })], {
+  return ui.col([header, subBar, ...playerTranceCard, ui.col(rows, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })], {
     width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc"
   });
 }
@@ -1649,7 +1712,13 @@ function buildSubjectScreen(state: DriftState, cid: string): ExtUiNode {
         ui.row([
           ui.btn("Hypno Denial", "cmd:cast", { payload: { contactId: cid, cmdId: "orgasm_denial" }, style: { flex: "1", background: "#7e22ce", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } }),
           ui.btn("Dreamy Compliance", "cmd:cast", { payload: { contactId: cid, cmdId: "common_sense" }, style: { flex: "1", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } })
-        ], { gap: "4px" })
+        ], { gap: "4px" }),
+        ...(state.settings.dressHabitEnabled ? [ui.row([
+          ui.btn("Dress Habit (Dressr)", "cmd:cast", { payload: { contactId: cid, cmdId: "dress_habit" }, style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } })
+        ], { gap: "4px", marginTop: "4px" })] : []),
+        ...(state.settings.reverseHypnosisEnabled ? [ui.row([
+          ui.btn("Let Them Induce You", "player:induce", { payload: { contactId: cid }, style: { flex: "1", background: "#831843", color: "#fce7f3", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } })
+        ], { gap: "4px", marginTop: "4px" })] : [])
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
@@ -1740,6 +1809,9 @@ function buildSettingsScreen(state: DriftState): ExtUiNode {
         ui.check("opt_ts", "Allow casts during ZWRD time stop", s.allowDuringTimeStop, "settings:toggle", { payload: { key: "allowDuringTimeStop" } }),
         ui.check("opt_vt", "Visual tags (dazed / glazed eyes)", s.visualTags, "settings:toggle", { payload: { key: "visualTags" } }),
         ui.check("opt_cb", "Messenger status-bar button", s.showChatButton, "settings:toggle", { payload: { key: "showChatButton" } }),
+        ui.check("opt_dh", "Dress Habits (Dressr strip cues)", s.dressHabitEnabled, "settings:toggle", { payload: { key: "dressHabitEnabled" } }),
+        ui.check("opt_mdr", "Morning dress habit rollover", s.morningDressRollover, "settings:toggle", { payload: { key: "morningDressRollover" } }),
+        ui.check("opt_rev", "Two-way reverse hypnosis", s.reverseHypnosisEnabled, "settings:toggle", { payload: { key: "reverseHypnosisEnabled" } }),
         ui.btn(`Clock: ${state.clockMode === "phone" ? "Phone Clock" : "Real Time"}`, "settings:clock", { style: { width: "100%", marginTop: "6px", background: "#475569", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
@@ -1871,13 +1943,39 @@ async function handleAppEvent(data: any): Promise<void> {
   }
   if (actionId === "settings:toggle") {
     const k = String(payload.key || "");
-    if (["eyewitnessCheck", "allowDuringTimeStop", "visualTags", "showChatButton"].includes(k)) {
+    if (["eyewitnessCheck", "allowDuringTimeStop", "visualTags", "showChatButton", "dressHabitEnabled", "morningDressRollover", "reverseHypnosisEnabled"].includes(k)) {
       (state.settings as any)[k] = data?.value === true;
       await saveState(state);
+      await pushAllContexts(state);
       await pushVisualTags(state);
       await pushChatButton(state);
       await renderScreen();
     }
+    return;
+  }
+  if (actionId === "player:induce") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!state.settings.reverseHypnosisEnabled) { toast("Enable two-way reverse hypnosis in Settings first.", "warning"); return; }
+    if (!isContactEligible(cid)) { toast("Contact must be 18+.", "warning"); return; }
+    const p = ensurePersona(state, _persona.personaId);
+    const cur = p.playerTrance && p.playerTrance.hypnotistId === cid ? p.playerTrance : { hypnotistId: cid, depth: 0, commands: [], triggers: [], updatedTs: getNowTs(state) };
+    cur.depth = clamp(cur.depth + 35, 0, 100);
+    cur.updatedTs = getNowTs(state);
+    if (cur.commands.indexOf("softly receptive") === -1) cur.commands.push("softly receptive");
+    p.playerTrance = cur;
+    await saveState(state);
+    await pushAllContexts(state);
+    toast(`${getDisplayName(cid)} guided you deeper into trance (${Math.round(cur.depth)}/100).`, "info");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "player:wake") {
+    const p = ensurePersona(state, _persona.personaId);
+    p.playerTrance = null;
+    await saveState(state);
+    await pushAllContexts(state);
+    toast("You snap cleanly out of trance.", "success");
+    await renderScreen();
     return;
   }
   if (actionId === "settings:ig") {

@@ -1162,9 +1162,9 @@ default_anchor_slack: short
 
 ## Drift Lorebook Data Format
 
-**Target:** Drift `1.0.0+`. **Known adults (18+) only** — tags and blocks never bypass the 3-check adult gate.
+**Target:** Drift `1.1.0+`. **Known adults (18+) only** — tags and blocks never bypass the 3-check adult gate.
 
-Drift supports inline `## drift:` comment tags on adult contact lorebook entries and an optional disabled `<<<DRIFT_DATA>>>` block for saving and loading profiles across stories.
+Drift supports inline `## drift:` comment tags on adult contact lorebook entries and an optional disabled `<<<DRIFT_DATA>>>` block for saving and loading profiles across stories. Opt-in toggles in **Drift › Settings** control **Dress Habits** (`dress_habit` / Dressr strip cues + morning rollover) and **Two-Way Reverse Hypnosis** (both OFF by default).
 
 ### 1. Inline Tags (`## drift:`)
 
