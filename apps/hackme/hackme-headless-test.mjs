@@ -128,6 +128,7 @@ function createHarness(opts = {}) {
     manifest: null,
     lastRender: null,
     registeredInstructions: null,
+    directSends: [],
     toasts: []
   };
 
@@ -163,7 +164,10 @@ function createHarness(opts = {}) {
       messaging: {
         onMessage: fn => { appListener = fn; },
         broadcast: async msg => { await dispatchToHost(msg); },
-        send: async (_target, msg) => { await dispatchToHost(msg); }
+        send: async (target, msg) => {
+          if (msg && msg.type === "naiphone:hackme:result") host.directSends.push({ target, msg });
+          await dispatchToHost(msg);
+        }
       }
     }
   };
@@ -202,6 +206,7 @@ function createHarness(opts = {}) {
       const respond = async (ok, result, error) => {
         await sendToApp({ type: "rpc:response", protocol: "naiphone-ext/1.0", requestId: msg.requestId, ok, result, error });
       };
+      if (msg.method === "getHostInfo") return respond(true, { adultContentEnabled: host.adultContentEnabled, timeHold: host.timeHold || { held: false, movableIds: [] } });
       if (msg.method === "getContacts") return respond(true, { contacts: host.contacts });
       if (msg.method === "getPersona") return respond(true, host.persona);
       if (msg.method === "isAdult") {
@@ -567,7 +572,60 @@ async function runTests() {
     console.log("PASS 10: Chat quick modal, phishing reply follow-up, manual pinned secret & Recallr payload");
   }
 
-  console.log("ALL HACKME HEADLESS TESTS PASSED (10/10)");
+  // 11. Audit fixes: non-blank target button, 16px inputs, direct query reply, Planr ready query, ZWRD guards, memberIds quick modal, empty-ledger undo
+  {
+    const h = createHarness();
+    h.host.timeHold = { held: true, movableIds: [] };
+    await h.boot();
+    await h.open();
+    // Target button must have visible text (Core ignores node.content on buttons)
+    const allBtns = [];
+    (function walk(n) {
+      if (!n) return;
+      if (n.kind === "button" && n.actionId === "target:open") allBtns.push(n);
+      if (n.kind === "textInput" || n.kind === "multilineTextInput") {
+        assert.equal(n.style?.fontSize, "16px", `Input ${n.fieldKey} must use fontSize 16px for iOS Safari`);
+      }
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    })(h.host.lastRender.root);
+    assert.ok(allBtns.length > 0 && allBtns.every(b => typeof b.text === "string" && b.text.trim().length > 0), "All target:open buttons must have visible text");
+
+    // Planr ready query emitted on app:registered & naiphone:plans:ready
+    assert.ok(h.host.busPackets.some(p => p.mode === "service" && p.topic === "naiphone:plans:query"), "Should query Planr on app:registered");
+
+    // Direct query reply goes straight to requester scriptId
+    await h.sendToApp({ type: "naiphone:hackme:query", requestId: "rq_1", senderScriptId: "naiphone-ext-needr", characterId: "char_mira" });
+    assert.equal(h.host.directSends.length, 1, "naiphone:hackme:query must reply directly to requester");
+    assert.equal(h.host.directSends[0].target, "naiphone-ext-needr");
+    assert.equal(h.host.directSends[0].msg.requestId, "rq_1");
+
+    // ZWRD timeHold synced from getHostInfo blocks access:phish & passage slip-ups
+    await h.act("access:phish", { contactId: "char_mira" });
+    assert.ok(h.host.toasts.some(t => t.msg.includes("frozen in stopped time")), "access:phish must block frozen targets");
+
+    // memberIds fallback on quick modal
+    await h.sendToApp({ type: "app:command", appId: "hackme", command: "chat_status_bar", params: { memberIds: ["__PROTAGONIST__", "char_nora"] } });
+    assert.ok(collectText({ content: h.host.lastModal.content }).some(t => t.includes("Nora")), "Quick modal must resolve contact from memberIds");
+
+    // Empty historyStorage ledger ("[]") must still prune non-pinned entries on branch rewind
+    await h.act("target:open", { contactId: "char_mira" });
+    await h.act("manual:add", { contactId: "char_mira" }, { man_title: "Pinned", man_body: "Keep me" });
+    const st = h.getState();
+    st.personas.__PROTAGONIST__.devices.char_mira.entries.push({ id: "hm_branch_only", kind: "note", title: "Temp", body: "Gone", mood: "", secretKeywords: [], ts: 1000, read: false, resolved: false, adultOnly: false, pinned: false });
+    const h2 = createHarness({ initialState: st });
+    h2.historyStorage.set("hackme_branch_v1", "[]");
+    await h2.boot();
+    const hookFn = h2.hooks.get("onHistoryNavigated");
+    assert.ok(typeof hookFn === "function");
+    hookFn();
+    await h2.flush(12);
+    const afterEntries = h2.getState().personas.__PROTAGONIST__.devices.char_mira.entries;
+    assert.ok(!afterEntries.some(e => e.id === "hm_branch_only"), "Empty branch ledger must prune non-pinned entries");
+    assert.ok(afterEntries.some(e => e.title === "Pinned"), "Pinned entries must survive empty branch rewind");
+    console.log("PASS 11: Audit fixes (visible buttons, 16px inputs, direct query, Planr query, ZWRD guards, memberIds modal, empty-ledger undo)");
+  }
+
+  console.log("ALL HACKME HEADLESS TESTS PASSED (11/11)");
 }
 
 runTests().catch(err => {

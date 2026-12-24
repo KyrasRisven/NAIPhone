@@ -4,7 +4,7 @@ id: naiphone-ext-hackme
 name: NAIPhone ExtApp — HackMe
 createdAt: 1797600000000
 updatedAt: 1797600000000
-version: 1.1.0
+version: 1.1.1
 author: NAIPhone
 description: Smartphone diary and private device snooping app for NAIPhone. Read private Notes, Unsent Drafts, Search History, Activity Trails, and Hidden Vault photos with Sandbox (default) and Game Mode (PIN cracking, sneak-peek windows, phishing links, suspicion, and slip-up detection).
 memoryLimit: 12
@@ -17,7 +17,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "hackme";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.1.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "hackme_state_v1";
@@ -252,6 +252,12 @@ let _clock: { enabled: boolean; currTimestamp: number; hour: number; minute: num
 };
 
 let _timeHold: { held: boolean; movableIds: string[] } = { held: false, movableIds: [] };
+
+function canActInTime(cid: string): boolean {
+  if (!_timeHold.held) return true;
+  if (!cid) return false;
+  return _timeHold.movableIds.indexOf(cid) !== -1;
+}
 let _locById: Record<string, any> = {};
 let _seenFirstLoc: Record<string, boolean> = {};
 let _planrBirthdays: Record<string, string> = {};
@@ -646,6 +652,13 @@ async function recordBranchItem(item: BranchItem): Promise<void> {
 }
 
 async function reconcileBranchUndo(state: HackMeState): Promise<boolean> {
+  let raw: any = null;
+  try {
+    raw = await api.v1.historyStorage.get(STORAGE_KEY_BRANCH);
+  } catch {
+    return false;
+  }
+  if (raw === null || raw === undefined) return false;
   const ledger = await getBranchLedger();
   const validEntries = new Set<string>();
   const validCaught = new Set<string>();
@@ -655,22 +668,18 @@ async function reconcileBranchUndo(state: HackMeState): Promise<boolean> {
     if (it.kind === "entry") validEntries.add(it.id);
     if (it.kind === "caught") validCaught.add(it.id);
   }
-  // If historyStorage is empty on a fresh/cleared branch, only prune entries created via branch tracking (non-pinned).
-  const hasAnyHistory = ledger.length > 0;
   let changed = false;
   for (const pid of Object.keys(state.personas)) {
     const devs = state.personas[pid]?.devices || {};
     for (const cid of Object.keys(devs)) {
       const dev = devs[cid];
       if (!dev) continue;
-      if (hasAnyHistory) {
-        const prevE = dev.entries.length;
-        dev.entries = dev.entries.filter(e => e.pinned || validEntries.has(e.id));
-        if (dev.entries.length !== prevE) changed = true;
-        const prevC = dev.caughtMemories.length;
-        dev.caughtMemories = dev.caughtMemories.filter(m => validCaught.has(m.id));
-        if (dev.caughtMemories.length !== prevC) changed = true;
-      }
+      const prevE = dev.entries.length;
+      dev.entries = dev.entries.filter(e => e.pinned || validEntries.has(e.id));
+      if (dev.entries.length !== prevE) changed = true;
+      const prevC = dev.caughtMemories.length;
+      dev.caughtMemories = dev.caughtMemories.filter(m => validCaught.has(m.id));
+      if (dev.caughtMemories.length !== prevC) changed = true;
     }
   }
   if (changed) {
@@ -836,11 +845,51 @@ function getContactName(cid: string): string {
   return (c && (c.displayName || c.name || c.rawName)) || cid || "Contact";
 }
 
+async function sendDirect(scriptId: string, payload: any): Promise<void> {
+  if (!api || !api.v1 || !api.v1.messaging || !scriptId) return;
+  const envelope = Object.assign({
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    apiVersion: "1.19",
+    extHooksVersion: "1.9",
+    senderScriptId: getOwnScriptId(),
+    targetScriptId: scriptId
+  }, payload);
+  try {
+    if (typeof api.v1.messaging.send === "function") {
+      await api.v1.messaging.send(scriptId, envelope);
+    } else if (typeof api.v1.messaging.broadcast === "function") {
+      await api.v1.messaging.broadcast(envelope);
+    }
+  } catch {}
+}
+
+async function queryPlansService(): Promise<void> {
+  const reqId = `hm_pl_${Date.now()}_${++_rpcSeq}`;
+  await sendToHost({
+    type: "naiphone:bus:packet",
+    mode: "service",
+    topic: "naiphone:plans:query",
+    requestId: reqId,
+    payload: {
+      type: "naiphone:plans:query",
+      requestId: reqId
+    }
+  });
+}
+
 async function refreshContactsAndAdult(): Promise<void> {
   try {
     const info = await callHostRpc<any>("getHostInfo", {}, 5000);
     if (info && typeof info.adultContentEnabled === "boolean") {
       _adultContent = info.adultContentEnabled;
+    }
+    if (info && info.timeHold && typeof info.timeHold === "object") {
+      _timeHold = {
+        held: info.timeHold.held === true,
+        movableIds: Array.isArray(info.timeHold.movableIds)
+          ? info.timeHold.movableIds.map(String)
+          : (Array.isArray(info.timeHold.actors) ? info.timeHold.actors.map(String) : [])
+      };
     }
   } catch {}
   try {
@@ -1881,6 +1930,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
       for (let i = 0; i < charIds.length; i++) {
         const cid = charIds[i];
         if (!cid || cid === _persona.personaId || cid === PROTAGONIST_ID) continue;
+        if (!canActInTime(cid)) continue;
         const dev = ensureDevice(state, _persona.personaId, cid);
         if (dev.pendingPhishSentTs) {
           if (/\b(?:clicked|tapped|opened (?:the|your) link|installed|looks legit|synced|ran it)\b/i.test(npcText)) {
@@ -1904,6 +1954,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
       for (let i = 0; i < charIds.length; i++) {
         const cid = charIds[i];
         if (!cid || cid === _persona.personaId || cid === PROTAGONIST_ID) continue;
+        if (!canActInTime(cid)) continue;
         const dev = ensureDevice(state, _persona.personaId, cid);
         let hitKw = "";
         let hitTitle = "";
@@ -2362,27 +2413,28 @@ function buildTargetsScreen(state: HackMeState): ExtUiNode {
       }
       if (unread > 0) badges.push(badgePill(`${unread} new`, "#d97706"));
 
-      const suspText = state.settings.mode === "game" ? `Suspicion: ${Math.round(dev.suspicion)}%` : `${dev.entries.filter(e => isEntryVisible(state, cid, e)).length} items`;
+      const statusParts: string[] = [];
+      if (activeCaught > 0) statusParts.push("🚨 Caught");
+      if (state.settings.mode === "sandbox") statusParts.push("Open");
+      else if (accessible) statusParts.push(dev.accessLevel === "remote_mirror" ? "📡 Mirror" : "👁 Peek");
+      else statusParts.push("🔒 Locked");
+      if (unread > 0) statusParts.push(`${unread} new`);
+      const suspText = state.settings.mode === "game" ? `Suspicion ${Math.round(dev.suspicion)}%` : `${dev.entries.filter(e => isEntryVisible(state, cid, e)).length} items`;
+      const btnLabel = `${getContactName(cid)}  •  ${statusParts.join(" · ")}  •  ${suspText}`;
 
-      rows.push(ui.btn("", "target:open", {
+      rows.push(ui.btn(btnLabel, "target:open", {
         payload: { contactId: cid },
         style: {
           background: "rgba(30,41,59,0.92)",
-          border: "1px solid rgba(148,163,184,0.22)",
+          border: activeCaught > 0 ? "1px solid #991b1b" : "1px solid rgba(148,163,184,0.22)",
           borderRadius: "10px",
-          padding: "8px 10px",
+          padding: "9px 12px",
           textAlign: "left",
+          color: dev.suspicion >= 70 ? "#fca5a5" : "#f1f5f9",
+          fontSize: "12px",
+          fontWeight: "600",
           width: "100%"
-        },
-        content: [
-          ui.row([
-            ui.col([
-              ui.text(getContactName(cid), { fontSize: "13px", fontWeight: "700", color: "#f1f5f9", margin: "0" }),
-              ui.text(suspText, { fontSize: "10px", color: dev.suspicion >= 70 ? "#fca5a5" : "#94a3b8", margin: "2px 0 0" })
-            ], { flex: "1", gap: "0px" }),
-            ui.row(badges, { gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" })
-          ], { alignItems: "center", width: "100%", gap: "8px" })
-        ]
+        }
       }));
     }
   }
@@ -2446,7 +2498,7 @@ function buildAccessScreen(state: HackMeState, cid: string): ExtUiNode {
         ui.row([
           ui.input("pin_guess", "", `${pinLen} digits`, {
             disabled: lockedOut || tier === "paranoid",
-            style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "12px" }
+            style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px" }
           }),
           ui.btn("Try", "access:pin", {
             disabled: lockedOut || tier === "paranoid",
@@ -2633,7 +2685,7 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
         bodyNodes.push(ui.box([
           ui.text("+ New Vault Photo", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
           ui.input("vault_hint", _lastVaultHint, "Optional scene hint (e.g. mirror selfie, late night)", {
-            style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "11px" }
+            style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px" }
           }),
           ...(adultOk ? [
             ui.check("vault_adult", "Allow spicy / intimate (18+)", _vaultAdultDraft, "vault:toggle-adult", { style: { marginTop: "4px", fontSize: "10px", color: "#f9a8d4" } })
@@ -2698,13 +2750,13 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
       })
     ], { marginBottom: "4px" }),
     ui.input("man_title", _manualTitleDraft, "Title (optional)", {
-      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" }
+      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
     }),
     ui.textarea("man_body", _manualBodyDraft, "Private note, unsent draft, or search query...", {
-      style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" }
+      style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
     }),
     ui.input("man_keywords", _manualKeywordsDraft, "Secret keywords (comma-separated)", {
-      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "6px" }
+      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "6px" }
     }),
     ui.btn("+ Save Pinned Secret", "manual:add", {
       payload: { contactId: cid },
@@ -2789,7 +2841,7 @@ function buildSettingsScreen(state: HackMeState): ExtUiNode {
       ui.box([
         ui.text("Lorebook Data (<<<HACKME_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<HACKME_DATA>>> here...", {
-          style: { width: "100%", height: "80px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+          style: { width: "100%", height: "80px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "16px" }
         }),
         ui.row([
           ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
@@ -2829,7 +2881,9 @@ async function pushChatButton(state: HackMeState): Promise<void> {
 
 async function openQuickModal(params: any): Promise<void> {
   const state = await loadState();
-  const cid = String(params?.contactId || _selectedCid || "");
+  const memberIds: string[] = Array.isArray(params?.memberIds) ? params.memberIds.map(String) : [];
+  const firstMember = memberIds.find(id => id && id !== _persona.personaId && id !== PROTAGONIST_ID) || "";
+  const cid = String(params?.contactId || firstMember || _selectedCid || "");
   const content: ExtUiNode[] = [];
   if (!cid) {
     content.push(ui.text("Open a character chat to inspect HackMe status.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
@@ -3095,6 +3149,12 @@ async function handleAppEvent(data: any): Promise<void> {
 
   if (actionId === "access:phish") {
     const cid = String(payload.contactId || _selectedCid);
+    if (!canActInTime(cid)) {
+      _statusBanner = `⏱ ${getContactName(cid)} is frozen in stopped time and cannot open a sync link right now.`;
+      toast(_statusBanner, "warning");
+      await renderScreen();
+      return;
+    }
     const dev = ensureDevice(state, _persona.personaId, cid);
     const prof = ensureProfile(state, cid);
     const basePct = prof.techSavvy === "low" ? 75 : (prof.techSavvy === "mid" ? 50 : 25);
@@ -3312,6 +3372,9 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     await reconcileBranchUndo(state);
     await pushAllContexts(state);
     await pushChatButton(state);
+    if (state.settings.integrations.planr) {
+      await queryPlansService();
+    }
     try {
       const clk = await callHostRpc<any>("getClockState", {}, 5000);
       if (clk && clk.clock) {
@@ -3419,6 +3482,12 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     return;
   }
 
+  if (type === "naiphone:plans:ready") {
+    const state = await loadState();
+    if (state.settings.integrations.planr) await queryPlansService();
+    return;
+  }
+
   if (type === "naiphone:plans:pushSnapshot" || type === "naiphone:plans:result") {
     const plans = Array.isArray(msg.plans) ? msg.plans : [];
     const bdays: Record<string, string> = {};
@@ -3466,23 +3535,22 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
 
   if (type === "naiphone:hackme:query") {
     const reqId = String(msg.requestId || "");
-    const fromId = String(msg.senderScriptId || "");
+    const fromId = String(msg.senderScriptId || env.fromScriptId || "");
     const cid = String(msg.characterId || "");
     const state = await loadState();
     const dev = cid ? ensureDevice(state, _persona.personaId, cid) : null;
-    if (fromId) {
-      await sendToHost({
-        type: "naiphone:hackme:result",
-        targetScriptId: fromId,
-        requestId: reqId,
-        ok: Boolean(dev),
-        data: dev ? {
-          accessLevel: dev.accessLevel,
-          suspicion: dev.suspicion,
-          caughtCount: dev.caughtMemories.filter(m => !m.resolved).length
-        } : null
-      });
-    }
+    const reply = {
+      type: "naiphone:hackme:result",
+      requestId: reqId,
+      ok: Boolean(dev),
+      data: dev ? {
+        accessLevel: dev.accessLevel,
+        suspicion: dev.suspicion,
+        caughtCount: dev.caughtMemories.filter(m => !m.resolved).length
+      } : null
+    };
+    if (fromId) await sendDirect(fromId, reply);
+    else await sendBusEvent("naiphone:hackme:result", reply);
     return;
   }
 }
