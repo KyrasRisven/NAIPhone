@@ -89,6 +89,7 @@ function createHarness(opts = {}) {
     hostMessages: [],
     lastRender: null,
     lastModal: null,
+    directSends: [],
     toasts: []
   };
 
@@ -114,7 +115,10 @@ function createHarness(opts = {}) {
       messaging: {
         onMessage: fn => { appListener = fn; },
         broadcast: async msg => { await dispatchToHost(msg); },
-        send: async (_t, msg) => { await dispatchToHost(msg); }
+        send: async (target, msg) => {
+          if (msg && msg.type === "naiphone:drift:result") host.directSends.push({ target, msg });
+          await dispatchToHost(msg);
+        }
       }
     }
   };
@@ -158,6 +162,7 @@ function createHarness(opts = {}) {
       const respond = async (ok, result, error) => {
         await sendToApp({ type: "rpc:response", requestId: msg.requestId, ok, result, error });
       };
+      if (msg.method === "getHostInfo") return respond(true, { adultContentEnabled: host.adultContentEnabled, timeHold: host.timeHold || { held: false, movableIds: [] } });
       if (msg.method === "getContacts") return respond(true, { contacts: host.contacts });
       if (msg.method === "getPersona") return respond(true, host.persona);
       if (msg.method === "isAdult") {
@@ -422,7 +427,65 @@ async function runTests() {
     console.log("PASS 8: Vibes stateChanged instant pattern anchor & cooldown");
   }
 
-  console.log("ALL DRIFT HEADLESS TESTS PASSED (8/8)");
+  // 9. Audit fixes: visible subject buttons, 16px inputs, direct query reply, Vibes action:"set", Dressr slot/slots, *:ready queries, ZWRD guards & thawReport
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    assert.equal(h.host.manifest.handlesTimeThaw, true);
+    const subBtns = [];
+    (function walk(n) {
+      if (!n) return;
+      if (n.kind === "button" && n.actionId === "subject:open") subBtns.push(n);
+      if (n.kind === "textInput" || n.kind === "multilineTextInput") {
+        assert.equal(n.style?.fontSize, "16px", `Input ${n.fieldKey} must use fontSize 16px for iOS Safari`);
+      }
+      if (Array.isArray(n.content)) n.content.forEach(walk);
+    })(h.host.lastRender.root);
+    assert.ok(subBtns.length > 0 && subBtns.every(b => typeof b.text === "string" && b.text.trim().length > 0), "All subject:open buttons must have visible text");
+
+    // Service queries on app:registered
+    assert.ok(h.host.busPackets.some(p => p.mode === "service" && p.topic === "naiphone:intimacy:query"));
+    assert.ok(h.host.busPackets.some(p => p.mode === "service" && p.topic === "naiphone:vibes:query"));
+
+    // Direct query reply routed to requester scriptId
+    await h.sendToApp({ type: "naiphone:drift:query", requestId: "dq_1", senderScriptId: "naiphone-ext-needr", characterId: "char_mira" });
+    assert.equal(h.host.directSends.length, 1);
+    assert.equal(h.host.directSends[0].target, "naiphone-ext-needr");
+    assert.equal(h.host.directSends[0].msg.requestId, "dq_1");
+
+    // Vibes command uses action:"set" (not command:"set")
+    await h.act("trig:cycle-anchor");
+    await h.act("trig:add", { contactId: "char_mira" }, { trig_phrase: "moon tide" });
+    const tr = h.getState().personas.__PROTAGONIST__.subjects.char_mira.triggers[0];
+    await h.act("trig:fire", { contactId: "char_mira", triggerId: tr.triggerId });
+    const vc = h.host.busPackets.find(p => p.topic === "naiphone:vibes:command");
+    assert.ok(vc && vc.payload.action === "set" && !vc.payload.command, "Vibes command must send action: 'set'");
+
+    // Dressr removeItem uses slot/slots (not layer)
+    await h.act("nav:settings");
+    await h.sendToApp({ type: "app:event", appId: "drift", actionId: "settings:toggle", payload: { key: "dressHabitEnabled" }, value: true });
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "dress_habit" });
+    const rm = h.host.busPackets.find(p => p.topic === "naiphone:outfit:removeItem");
+    assert.ok(rm && rm.payload.slot === "outerwear" && Array.isArray(rm.payload.slots) && !rm.payload.layer, "Dressr removeItem must send slot/slots");
+
+    // ZWRD time-hold blocks audio:send, vibes:stateChanged, clock tick, and passage; allowDuringTimeStop banks for thawReport
+    await h.sendToApp({ type: "naiphone:time:holdChanged", held: true, hold: { movableIds: ["__PROTAGONIST__"] } });
+    const depthFrozenBefore = h.getState().personas.__PROTAGONIST__.subjects.char_mira.tranceDepth;
+    await h.act("audio:send", { contactId: "char_mira", loopId: "spiral_drift" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.subjects.char_mira.audioLoop, null, "audio:send blocked for frozen target when allowDuringTimeStop is false");
+    await h.sendToApp({ type: "naiphone:vibes:stateChanged", deviceId: "v_1", wearerId: "char_mira", active: true, pattern: tr.patternAnchor, intensity: 60 });
+    assert.equal(h.getState().personas.__PROTAGONIST__.subjects.char_mira.tranceDepth, depthFrozenBefore, "vibes:stateChanged must skip frozen subject");
+
+    // Enable allowDuringTimeStop -> cast banks -> thawCollect emits thawReport
+    await h.sendToApp({ type: "app:event", appId: "drift", actionId: "settings:toggle", payload: { key: "allowDuringTimeStop" }, value: true });
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "calm" });
+    await h.sendToApp({ type: "naiphone:time:thawCollect", requestId: "dr_thaw_1" });
+    assert.ok(h.host.hostMessages.some(m => m.type === "naiphone:time:thawReport" && m.requestId === "dr_thaw_1" && m.appId === "drift" && m.entries.length === 1), "Drift must emit thawReport with banked command");
+    console.log("PASS 9: Audit fixes (visible buttons, 16px inputs, direct query, Vibes/Dressr payloads, ZWRD guards & thawReport)");
+  }
+
+  console.log("ALL DRIFT HEADLESS TESTS PASSED (9/9)");
 }
 
 runTests().catch(err => {
