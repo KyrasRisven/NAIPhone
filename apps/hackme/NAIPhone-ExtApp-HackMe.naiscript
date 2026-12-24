@@ -1,0 +1,3309 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-hackme
+name: NAIPhone ExtApp — HackMe
+createdAt: 1797600000000
+updatedAt: 1797600000000
+version: 1.0.0
+author: NAIPhone
+description: Smartphone diary and private device snooping app for NAIPhone. Read private Notes, Unsent Drafts, Search History, Activity Trails, and Hidden Vault photos with Sandbox (default) and Game Mode (PIN cracking, sneak-peek windows, phishing links, suspicion, and slip-up detection).
+memoryLimit: 12
+---*/
+
+// ============================================================================
+// HackMe 1.0.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.19 / hooks 1.9)
+// Smartphone diary, private Notes, Unsent Drafts, Search History, Activity Trail,
+// and Hidden Vault photos. Defaults to Sandbox mode with opt-in Game Mode.
+// ============================================================================
+
+const APP_ID = "hackme";
+const APP_VERSION = "1.0.0";
+const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
+const PROTAGONIST_ID = "__PROTAGONIST__";
+const STORAGE_KEY_STATE = "hackme_state_v1";
+const STORAGE_KEY_BRANCH = "hackme_branch_v1";
+const CONTEXT_SLOT_STATE = "hackme_state";
+const CONTEXT_SLOT_SLIPUP = "hackme_slipup";
+const CONTEXT_SLOT_PRIVATE = "hackme_private";
+const CONTEXT_PRIORITY_STATE = 52;
+const CONTEXT_PRIORITY_SLIPUP = 53;
+const CONTEXT_PRIORITY_PRIVATE = 54;
+const HACKME_DATA_START = "<<<HACKME_DATA>>>";
+const HACKME_DATA_END = "<<<END_HACKME_DATA>>>";
+
+const MAX_BRANCH_ITEMS = 200;
+const MAX_BUFFER_ITEMS = 12;
+const MAX_BUFFER_CHARS = 1200;
+const MAX_ENTRIES_PER_DEVICE = 60;
+const MAX_TRAIL_ITEMS = 25;
+const MAX_CAUGHT_MEMORIES = 3;
+const MAX_PIN_GUESSES = 5;
+const PIN_LOCKOUT_MIN = 60;
+const PHYSICAL_SESSION_MIN = 60;
+const SLIPUP_TTL_MIN = 15;
+const LARGE_SKIP_MIN = 120;
+const BUSTED_SECURITY_DAYS = 7;
+
+const INSTR_DAILY_KEY = "hackme_daily_bundle";
+const INSTR_DAILY_DEFAULT =
+  "You are generating the private smartphone contents of ${CHAR_NAME} for today (phone day ${DAY_LABEL}). " +
+  "Persona (the player): ${PERSONA_NAME}. " +
+  "Privacy style: ${PRIVACY_STYLE}. " +
+  "Adult vault allowed: ${ADULT_ALLOWED}. " +
+  "Hex state: ${HEX_LINE}. " +
+  "Needr state: ${NEEDR_LINE}. " +
+  "Planr upcoming: ${PLANR_LINE}. " +
+  "Pulse state: ${PULSE_LINE}. " +
+  "Recent buffered events:\n${BUFFER_TEXT}\n\n" +
+  "Story / context:\n${CONTEXT_TEXT}\n\n" +
+  "Write strictly ONE JSON object with no markdown fences and no extra text:\n" +
+  "{\n" +
+  '  "note": { "title": "short diary title", "mood": "one or two words", "body": "2-4 candid first-person diary sentences", "secretKeywords": ["2-4 lowercase specific words/phrases not told aloud"] },\n' +
+  '  "drafts": [ { "toName": "recipient name", "text": "unsent text message they typed and hesitated to send", "secretKeywords": ["0-2 lowercase keywords"], "adultOnly": false } ],\n' +
+  '  "searches": ["4 short realistic phone search queries"],\n' +
+  '  "vault": { "title": "short hidden item title", "caption": "short private caption", "prompt": "comma-separated Danbooru image tags matching ${CHAR_NAME}, candid phone photo, no camera/phone object tags", "aspect": "V", "adultOnly": false }\n' +
+  "}\n" +
+  "Keep vault adultOnly false unless Adult vault allowed is YES.";
+
+const INSTR_VAULT_KEY = "hackme_vault_photo";
+const INSTR_VAULT_DEFAULT =
+  "Generate ONE private hidden vault photo saved on ${CHAR_NAME}'s smartphone. " +
+  "Scene hint: ${HINT}. " +
+  "Adult/spicy allowed: ${ADULT_ALLOWED}. " +
+  "Story / context:\n${CONTEXT_TEXT}\n\n" +
+  "Reply strictly with ONE JSON object and no extra text:\n" +
+  '{ "title": "short title", "caption": "short private caption", "prompt": "comma-separated Danbooru image tags for a candid photo of ${CHAR_NAME} (no phone/camera held)", "aspect": "V", "adultOnly": false }';
+
+// ============================================================================
+// Types
+// ============================================================================
+
+type HackMeMode = "sandbox" | "game";
+type SecurityTier = "low" | "mid" | "high" | "paranoid";
+type TechSavvy = "low" | "mid" | "high";
+type PrivacyStyle = "open" | "guarded" | "secretive";
+type AccessLevel = "locked" | "physical_session" | "remote_mirror";
+type DeviceTab = "notes" | "drafts" | "search" | "trail" | "vault";
+type ScreenId = "targets" | "access" | "device" | "settings";
+
+type ContactProfile = {
+  securityTier: SecurityTier;
+  techSavvy: TechSavvy;
+  customPin: string;
+  privacyStyle: PrivacyStyle;
+};
+
+type VaultPhotoMeta = {
+  msgId: string;
+  prompt: string;
+  caption: string;
+  aspect: "V" | "S" | "H";
+  savedToGallery: boolean;
+  generated: boolean;
+};
+
+type HackMeEntry = {
+  id: string;
+  dayNum: number;
+  createdAtTs: number;
+  kind: "note" | "draft" | "search" | "vault";
+  title: string;
+  body: string;
+  toName?: string;
+  mood?: string;
+  searches?: string[];
+  photo?: VaultPhotoMeta;
+  adultOnly: boolean;
+  read: boolean;
+  pinned: boolean;
+  secretKeywords: string[];
+  resolved: boolean;
+};
+
+type CaughtMemory = {
+  id: string;
+  atTs: number;
+  dayNum: number;
+  detail: string;
+  involvedAdultVault: boolean;
+  resolved: boolean;
+};
+
+type DeviceRecord = {
+  accessLevel: AccessLevel;
+  vaultUnlocked: boolean;
+  pinCode: string;
+  pinSource: "random" | "birthday" | "custom";
+  pinGuesses: Array<{ guess: string; exact: number; misplaced: number }>;
+  lockoutUntilTs: number | null;
+  accessExpiresAtTs: number | null;
+  pausedAccessMin: number;
+  pausedLockoutMin: number;
+  suspicion: number;
+  suspicionDecayTs: number;
+  bustedUntilDay: number | null;
+  caughtMemories: CaughtMemory[];
+  lastGeneratedDay: number | null;
+  dailyBuffer: Array<{ ts: number; source: string; text: string }>;
+  entries: HackMeEntry[];
+  trail: Array<{ ts: number; locationName: string; roomName: string }>;
+  pendingSlipUp: { threadId: string; keyword: string; noteTitle: string; atTs: number; expiresAtTs: number } | null;
+  controlEpoch: number;
+  lastManualWipeEpoch: number;
+};
+
+type HackMeState = {
+  schemaVersion: 1;
+  clockMode: "phone" | "real";
+  settings: {
+    mode: HackMeMode;
+    autoGenerateMidnight: boolean;
+    slipUpDetector: boolean;
+    vaultPhotos: boolean;
+    adultVaultContent: boolean;
+    integrations: {
+      mapr: boolean;
+      planr: boolean;
+      needr: boolean;
+      pulse: boolean;
+      zwrd: boolean;
+      tonic: boolean;
+    };
+  };
+  profiles: Record<string, ContactProfile>;
+  personas: Record<string, {
+    devices: Record<string, DeviceRecord>;
+  }>;
+};
+
+type BranchItem = {
+  id: string;
+  contactId: string;
+  personaId: string;
+  kind: "entry" | "caught";
+};
+
+type ExtUiNode = {
+  kind:
+    | "column"
+    | "row"
+    | "box"
+    | "collapsibleSection"
+    | "text"
+    | "image"
+    | "button"
+    | "textInput"
+    | "multilineTextInput"
+    | "numberInput"
+    | "sliderInput"
+    | "checkboxInput";
+  id?: string;
+  text?: string;
+  title?: string;
+  label?: string;
+  src?: string;
+  alt?: string;
+  iconId?: string;
+  placeholder?: string;
+  initialValue?: any;
+  initialCollapsed?: boolean;
+  disabled?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  style?: Record<string, any>;
+  actionId?: string;
+  submitActionId?: string;
+  changeActionId?: string;
+  fieldKey?: string;
+  keepTyped?: boolean;
+  immediate?: boolean;
+  closeModalId?: string;
+  payload?: any;
+  changePayload?: any;
+  content?: ExtUiNode[];
+};
+
+// ============================================================================
+// Runtime State
+// ============================================================================
+
+let _hostScriptId = "";
+let _hostConnected = false;
+let _isOpen = false;
+let _stateCache: HackMeState | null = null;
+let _saveQueue: Promise<void> = Promise.resolve();
+let _rpcSeq = 0;
+let _idSeq = 1;
+const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }> = new Map();
+
+let _contacts: any[] = [];
+let _adultContent = false;
+let _adultById: Record<string, boolean> = {};
+let _persona: { personaId: string; displayName: string } = { personaId: PROTAGONIST_ID, displayName: "Player" };
+let _clock: { enabled: boolean; currTimestamp: number; hour: number; minute: number; formatted: string } = {
+  enabled: true,
+  currTimestamp: 0,
+  hour: 9,
+  minute: 0,
+  formatted: "09:00"
+};
+
+let _timeHold: { held: boolean; movableIds: string[] } = { held: false, movableIds: [] };
+let _locById: Record<string, any> = {};
+let _seenFirstLoc: Record<string, boolean> = {};
+let _planrBirthdays: Record<string, string> = {};
+let _planrUpcomingByChar: Record<string, string[]> = {};
+let _needrById: Record<string, any> = {};
+let _pulseById: Record<string, any> = {};
+let _tonicById: Record<string, any> = {};
+let _loreTagsById: Record<string, Partial<ContactProfile>> = {};
+let _imgMetaCache: Record<string, any> = {};
+let _defaultImageModel = "nai-diffusion-4-5-full";
+let _activeModalId = "";
+
+let _screen: ScreenId = "targets";
+let _selectedCid = "";
+let _activeTab: DeviceTab = "notes";
+let _isBusy = false;
+let _busyLabel = "";
+let _statusBanner = "";
+let _lastVaultHint = "";
+let _vaultAdultDraft = false;
+let _loreDataDraft = "";
+
+// ============================================================================
+// Utilities & Safe Helpers
+// ============================================================================
+
+function getOwnScriptId(): string {
+  try {
+    const sid = (api.v1 as any).script?.id;
+    if (typeof sid === "string" && sid.trim()) return sid.trim();
+  } catch {}
+  return "naiphone-ext-hackme";
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return lo;
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+function safeStr(v: any, maxLen: number = 300): string {
+  if (v === null || v === undefined) return "";
+  return String(v).trim().slice(0, maxLen);
+}
+
+function hashString(input: string): number {
+  const s = String(input || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function nextId(prefix: string): string {
+  _idSeq++;
+  return `${prefix}_${Date.now()}_${_idSeq}`;
+}
+
+function setScriptTimer(fn: () => void, ms: number): any {
+  try {
+    if (api && api.v1 && api.v1.timers && typeof api.v1.timers.setTimeout === "function") {
+      return api.v1.timers.setTimeout(fn, ms);
+    }
+  } catch {}
+  return setTimeout(fn, ms);
+}
+
+function clearScriptTimer(handle: any): void {
+  if (!handle) return;
+  const doClear = (id: any) => {
+    try {
+      if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
+        api.v1.timers.clearTimeout(id);
+        return;
+      }
+    } catch {}
+    try { clearTimeout(id); } catch {}
+  };
+  if (typeof handle.then === "function") {
+    handle.then(doClear).catch(() => {});
+  } else {
+    doClear(handle);
+  }
+}
+
+function nowRealMinutes(): number {
+  return Math.floor(Date.now() / 60000);
+}
+
+function getNowTs(state?: HackMeState | null): number {
+  const st = state || _stateCache;
+  if (st && st.clockMode === "real") return nowRealMinutes();
+  if (_clock && _clock.enabled && Number.isFinite(_clock.currTimestamp) && _clock.currTimestamp > 0) {
+    return Math.floor(_clock.currTimestamp);
+  }
+  return nowRealMinutes();
+}
+
+function dayFromTs(ts: number): number {
+  return Math.floor((Number(ts) || 0) / 1440);
+}
+
+function formatTsShort(ts: number): string {
+  const day = dayFromTs(ts);
+  const mins = ((Math.floor(ts) % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(mins / 60)).padStart(2, "0");
+  const mm = String(mins % 60).padStart(2, "0");
+  return `Day ${day} ${hh}:${mm}`;
+}
+
+function toast(msg: string, type: "info" | "success" | "warning" | "error" = "info"): void {
+  try {
+    if (api && api.v1 && api.v1.ui && typeof api.v1.ui.toast === "function") {
+      api.v1.ui.toast(msg, { type });
+    }
+  } catch {}
+}
+
+function threadIdFor(personaId: string, contactId: string): string {
+  return [String(personaId || PROTAGONIST_ID), String(contactId || "")].sort().join("_");
+}
+
+function escapeRegExp(s: string): string {
+  return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function containsWholePhrase(haystack: string, needle: string): boolean {
+  const cleanNeedle = String(needle || "").trim().toLowerCase();
+  if (cleanNeedle.length < 3) return false;
+  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(cleanNeedle)}(?:$|[^a-z0-9])`, "i");
+  return re.test(String(haystack || ""));
+}
+
+function parseJsonObjectLoose(raw: string): any {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  const stripped = text.replace(/```json/gi, "").replace(/```/g, "").trim();
+  try {
+    return JSON.parse(stripped);
+  } catch {}
+  const first = stripped.indexOf("{");
+  const last = stripped.lastIndexOf("}");
+  if (first >= 0 && last > first) {
+    try {
+      return JSON.parse(stripped.slice(first, last + 1));
+    } catch {}
+  }
+  return null;
+}
+
+// ============================================================================
+// Storage & Branch Undo Ledger
+// ============================================================================
+
+function defaultSettings(): HackMeState["settings"] {
+  return {
+    mode: "sandbox",
+    autoGenerateMidnight: false,
+    slipUpDetector: true,
+    vaultPhotos: true,
+    adultVaultContent: true,
+    integrations: {
+      mapr: true,
+      planr: true,
+      needr: true,
+      pulse: true,
+      zwrd: true,
+      tonic: true
+    }
+  };
+}
+
+function defaultState(): HackMeState {
+  return {
+    schemaVersion: 1,
+    clockMode: "phone",
+    settings: defaultSettings(),
+    profiles: {},
+    personas: {}
+  };
+}
+
+function defaultProfile(cid: string): ContactProfile {
+  const tag = _loreTagsById[cid] || {};
+  return {
+    securityTier: tag.securityTier || "low",
+    techSavvy: tag.techSavvy || "mid",
+    customPin: tag.customPin || "",
+    privacyStyle: tag.privacyStyle || "guarded"
+  };
+}
+
+function pinLengthForTier(tier: SecurityTier): number {
+  if (tier === "high") return 6;
+  return 4;
+}
+
+function generatePinCode(cid: string, tier: SecurityTier, customPin: string, salt: number = 0): { pin: string; source: "random" | "birthday" | "custom" } {
+  const cleanCustom = String(customPin || "").replace(/[^0-9]/g, "");
+  if (cleanCustom.length === 4 || cleanCustom.length === 6) {
+    return { pin: cleanCustom, source: "custom" };
+  }
+  const len = pinLengthForTier(tier);
+  const bday = _planrBirthdays[cid] || "";
+  if (tier === "low" && salt === 0 && /^[0-9]{2}-[0-9]{2}$/.test(bday)) {
+    const pickBday = (hashString(`bday:${cid}`) % 100) < 40;
+    if (pickBday) {
+      return { pin: bday.replace("-", ""), source: "birthday" };
+    }
+  }
+  const mod = len === 6 ? 1000000 : 10000;
+  const h = hashString(`pin:${cid}:${tier}:${salt}`);
+  const pin = String(h % mod).padStart(len, "0");
+  return { pin, source: "random" };
+}
+
+function defaultDevice(state: HackMeState, cid: string): DeviceRecord {
+  const prof = state.profiles[cid] || defaultProfile(cid);
+  const gen = generatePinCode(cid, prof.securityTier, prof.customPin, 0);
+  const nowTs = getNowTs(state);
+  return {
+    accessLevel: "locked",
+    vaultUnlocked: false,
+    pinCode: gen.pin,
+    pinSource: gen.source,
+    pinGuesses: [],
+    lockoutUntilTs: null,
+    accessExpiresAtTs: null,
+    pausedAccessMin: 0,
+    pausedLockoutMin: 0,
+    suspicion: 0,
+    suspicionDecayTs: nowTs,
+    bustedUntilDay: null,
+    caughtMemories: [],
+    lastGeneratedDay: null,
+    dailyBuffer: [],
+    entries: [],
+    trail: [],
+    pendingSlipUp: null,
+    controlEpoch: 0,
+    lastManualWipeEpoch: 0
+  };
+}
+
+function ensureProfile(state: HackMeState, cid: string): ContactProfile {
+  if (!state.profiles[cid]) {
+    state.profiles[cid] = defaultProfile(cid);
+  }
+  const p = state.profiles[cid];
+  const tag = _loreTagsById[cid];
+  if (tag) {
+    if (tag.securityTier && !["low", "mid", "high", "paranoid"].includes(p.securityTier)) p.securityTier = tag.securityTier;
+    if (tag.customPin && !p.customPin) p.customPin = tag.customPin;
+  }
+  return p;
+}
+
+function ensurePersona(state: HackMeState, personaId: string): { devices: Record<string, DeviceRecord> } {
+  const pid = String(personaId || _persona.personaId || PROTAGONIST_ID);
+  if (!state.personas[pid]) {
+    state.personas[pid] = { devices: {} };
+  }
+  if (!state.personas[pid].devices || typeof state.personas[pid].devices !== "object") {
+    state.personas[pid].devices = {};
+  }
+  return state.personas[pid];
+}
+
+function ensureDevice(state: HackMeState, personaId: string, cid: string): DeviceRecord {
+  const p = ensurePersona(state, personaId);
+  if (!p.devices[cid]) {
+    p.devices[cid] = defaultDevice(state, cid);
+  }
+  const d = p.devices[cid];
+  if (!Array.isArray(d.pinGuesses)) d.pinGuesses = [];
+  if (!Array.isArray(d.caughtMemories)) d.caughtMemories = [];
+  if (!Array.isArray(d.dailyBuffer)) d.dailyBuffer = [];
+  if (!Array.isArray(d.entries)) d.entries = [];
+  if (!Array.isArray(d.trail)) d.trail = [];
+  if (typeof d.controlEpoch !== "number") d.controlEpoch = 0;
+  if (typeof d.lastManualWipeEpoch !== "number") d.lastManualWipeEpoch = 0;
+  if (typeof d.suspicion !== "number") d.suspicion = 0;
+  if (typeof d.pausedAccessMin !== "number") d.pausedAccessMin = 0;
+  if (typeof d.pausedLockoutMin !== "number") d.pausedLockoutMin = 0;
+  if (!d.pinCode) {
+    const prof = ensureProfile(state, cid);
+    const gen = generatePinCode(cid, prof.securityTier, prof.customPin, 0);
+    d.pinCode = gen.pin;
+    d.pinSource = gen.source;
+  }
+  return d;
+}
+
+function normalizeLoadedState(raw: any): HackMeState {
+  const st = defaultState();
+  if (!raw || typeof raw !== "object") return st;
+  st.clockMode = raw.clockMode === "real" ? "real" : "phone";
+  if (raw.settings && typeof raw.settings === "object") {
+    st.settings.mode = raw.settings.mode === "game" ? "game" : "sandbox";
+    st.settings.autoGenerateMidnight = raw.settings.autoGenerateMidnight === true;
+    st.settings.slipUpDetector = raw.settings.slipUpDetector !== false;
+    st.settings.vaultPhotos = raw.settings.vaultPhotos !== false;
+    st.settings.adultVaultContent = raw.settings.adultVaultContent !== false;
+    if (raw.settings.integrations && typeof raw.settings.integrations === "object") {
+      const ig = raw.settings.integrations;
+      st.settings.integrations.mapr = ig.mapr !== false;
+      st.settings.integrations.planr = ig.planr !== false;
+      st.settings.integrations.needr = ig.needr !== false;
+      st.settings.integrations.pulse = ig.pulse !== false;
+      st.settings.integrations.zwrd = ig.zwrd !== false;
+      st.settings.integrations.tonic = ig.tonic !== false;
+    }
+  }
+  if (raw.profiles && typeof raw.profiles === "object") {
+    for (const cid of Object.keys(raw.profiles)) {
+      const rp = raw.profiles[cid];
+      if (!rp || typeof rp !== "object") continue;
+      st.profiles[cid] = {
+        securityTier: ["low", "mid", "high", "paranoid"].includes(rp.securityTier) ? rp.securityTier : "low",
+        techSavvy: ["low", "mid", "high"].includes(rp.techSavvy) ? rp.techSavvy : "mid",
+        customPin: safeStr(rp.customPin, 6).replace(/[^0-9]/g, ""),
+        privacyStyle: ["open", "guarded", "secretive"].includes(rp.privacyStyle) ? rp.privacyStyle : "guarded"
+      };
+    }
+  }
+  if (raw.personas && typeof raw.personas === "object") {
+    st.personas = raw.personas;
+  }
+  return st;
+}
+
+async function loadState(): Promise<HackMeState> {
+  if (_stateCache) return _stateCache;
+  let parsed: any = null;
+  try {
+    const raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
+    if (typeof raw === "string" && raw.trim()) {
+      parsed = JSON.parse(raw);
+    } else if (raw && typeof raw === "object") {
+      parsed = raw;
+    }
+  } catch {}
+  _stateCache = normalizeLoadedState(parsed);
+  return _stateCache;
+}
+
+function saveState(state: HackMeState): Promise<void> {
+  _stateCache = state;
+  const payload = JSON.stringify(state);
+  _saveQueue = _saveQueue.catch(() => {}).then(async () => {
+    try {
+      await api.v1.storyStorage.set(STORAGE_KEY_STATE, payload);
+    } catch {}
+  });
+  return _saveQueue;
+}
+
+async function getBranchLedger(): Promise<BranchItem[]> {
+  try {
+    const raw = await api.v1.historyStorage.get(STORAGE_KEY_BRANCH);
+    if (Array.isArray(raw)) return raw;
+    if (typeof raw === "string" && raw.trim()) {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    }
+  } catch {}
+  return [];
+}
+
+async function saveBranchLedger(items: BranchItem[]): Promise<void> {
+  const trimmed = items.slice(-MAX_BRANCH_ITEMS);
+  try {
+    await api.v1.historyStorage.set(STORAGE_KEY_BRANCH, JSON.stringify(trimmed));
+  } catch {}
+}
+
+async function recordBranchItem(item: BranchItem): Promise<void> {
+  const ledger = await getBranchLedger();
+  if (!ledger.some(x => x.id === item.id && x.kind === item.kind)) {
+    ledger.push(item);
+    await saveBranchLedger(ledger);
+  }
+}
+
+async function reconcileBranchUndo(state: HackMeState): Promise<boolean> {
+  const ledger = await getBranchLedger();
+  const validEntries = new Set<string>();
+  const validCaught = new Set<string>();
+  for (let i = 0; i < ledger.length; i++) {
+    const it = ledger[i];
+    if (!it || !it.id) continue;
+    if (it.kind === "entry") validEntries.add(it.id);
+    if (it.kind === "caught") validCaught.add(it.id);
+  }
+  // If historyStorage is empty on a fresh/cleared branch, only prune entries created via branch tracking (non-pinned).
+  const hasAnyHistory = ledger.length > 0;
+  let changed = false;
+  for (const pid of Object.keys(state.personas)) {
+    const devs = state.personas[pid]?.devices || {};
+    for (const cid of Object.keys(devs)) {
+      const dev = devs[cid];
+      if (!dev) continue;
+      if (hasAnyHistory) {
+        const prevE = dev.entries.length;
+        dev.entries = dev.entries.filter(e => e.pinned || validEntries.has(e.id));
+        if (dev.entries.length !== prevE) changed = true;
+        const prevC = dev.caughtMemories.length;
+        dev.caughtMemories = dev.caughtMemories.filter(m => validCaught.has(m.id));
+        if (dev.caughtMemories.length !== prevC) changed = true;
+      }
+    }
+  }
+  if (changed) {
+    await saveState(state);
+  }
+  return changed;
+}
+
+// ============================================================================
+// Messaging, RPC, and Bus Helpers
+// ============================================================================
+
+async function sendToHost(payload: any): Promise<void> {
+  if (!api || !api.v1 || !api.v1.messaging) return;
+  const envelope = Object.assign({
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    senderScriptId: getOwnScriptId()
+  }, payload);
+  try {
+    if (_hostScriptId) {
+      await api.v1.messaging.send(_hostScriptId, Object.assign({ targetScriptId: _hostScriptId }, envelope));
+    } else if (typeof api.v1.messaging.broadcast === "function") {
+      await api.v1.messaging.broadcast(envelope);
+    }
+  } catch {}
+}
+
+function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: number = 15000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const reqId = `hm_rpc_${++_rpcSeq}_${Date.now()}`;
+    const timer = setScriptTimer(() => {
+      _pendingRpcs.delete(reqId);
+      reject(new Error(`RPC timeout: ${method}`));
+    }, timeoutMs);
+    _pendingRpcs.set(reqId, { resolve, reject, timer });
+    void sendToHost({
+      type: "rpc:request",
+      requestId: reqId,
+      method,
+      params
+    });
+  });
+}
+
+async function emitBusEvent(topic: string, payload: any): Promise<void> {
+  await sendToHost({
+    type: "naiphone:bus:packet",
+    mode: "event",
+    topic,
+    payload
+  });
+}
+
+function getManifestPayload() {
+  return {
+    appId: APP_ID,
+    label: "HackMe",
+    emoji: "🔓",
+    iconBg: "linear-gradient(135deg, #1e293b 0%, #0f766e 100%)",
+    iconShadow: "0 4px 12px rgba(15, 118, 110, 0.35)",
+    homePartId: "ext-home-hackme",
+    adultOnly: false,
+    hasSettings: true,
+    settingsSummary: "Sandbox/Game mode, slip-ups, vault photos",
+    hasBackgroundActivity: false,
+    version: APP_VERSION
+  };
+}
+
+function getBusRoutes() {
+  return {
+    subscribe: [
+      "naiphone:clock:tick",
+      "naiphone:narrative:passage",
+      "naiphone:thread:messagesRemoved",
+      "naiphone:contacts:changed",
+      "naiphone:persona:changed",
+      "naiphone:location:invalidated",
+      "naiphone:gallery:purged",
+      "naiphone:plans:ready",
+      "naiphone:plans:pushSnapshot",
+      "naiphone:plans:result",
+      "naiphone:needs:pushSnapshot",
+      "naiphone:intimacy:pushSnapshot",
+      "naiphone:time:holdChanged",
+      "naiphone:tonic:pushSnapshot",
+      "naiphone:hackme:*"
+    ],
+    provides: [
+      { topic: "naiphone:hackme:*", priority: 60, providerId: APP_ID }
+    ]
+  };
+}
+
+async function registerApp(): Promise<void> {
+  await sendToHost({
+    type: "app:register",
+    manifest: getManifestPayload(),
+    bus: getBusRoutes()
+  });
+}
+
+async function registerInstructions(): Promise<void> {
+  try {
+    await callHostRpc("registerLlmInstructions", {
+      categoryFilters: ["hackme"],
+      instructions: [
+        {
+          key: INSTR_DAILY_KEY,
+          category: "hackme",
+          label: "HackMe: Daily Smartphone Bundle",
+          description: "Generates a character's daily Note, Unsent Drafts, Search History, and optional Hidden Vault entry as JSON.",
+          defaultText: INSTR_DAILY_DEFAULT
+        },
+        {
+          key: INSTR_VAULT_KEY,
+          category: "hackme",
+          label: "HackMe: Hidden Vault Photo",
+          description: "Generates one private hidden vault photo prompt and caption as JSON.",
+          defaultText: INSTR_VAULT_DEFAULT
+        }
+      ]
+    }, 8000);
+  } catch {}
+}
+
+// ============================================================================
+// Contacts & 3-Check Adult Gate
+// ============================================================================
+
+function getNonGroupContacts(): any[] {
+  return (_contacts || []).filter(c => c && !c.isGroup && c.lorebookId && c.lorebookId !== PROTAGONIST_ID);
+}
+
+function getContactById(cid: string): any {
+  return (_contacts || []).find(c => c && c.lorebookId === cid) || null;
+}
+
+function getContactName(cid: string): string {
+  if (cid === PROTAGONIST_ID || cid === _persona.personaId) return _persona.displayName || "Player";
+  const c = getContactById(cid);
+  return (c && (c.displayName || c.name || c.rawName)) || cid || "Contact";
+}
+
+async function refreshContactsAndAdult(): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getContacts", { includeHidden: false, includeAvatars: false }, 8000);
+    if (res && Array.isArray(res.contacts)) {
+      _contacts = res.contacts;
+    } else if (Array.isArray(res)) {
+      _contacts = res;
+    }
+  } catch {}
+  try {
+    const p = await callHostRpc<any>("getPersona", {}, 5000);
+    if (p && p.personaId) {
+      _persona = { personaId: String(p.personaId), displayName: String(p.displayName || "Player") };
+    }
+  } catch {}
+  const ids: string[] = [_persona.personaId];
+  for (let i = 0; i < _contacts.length; i++) {
+    const c = _contacts[i];
+    if (c && c.lorebookId && !c.isGroup) ids.push(String(c.lorebookId));
+  }
+  const uniqueIds = Array.from(new Set(ids)).slice(0, 200);
+  if (uniqueIds.length > 0) {
+    try {
+      const aRes = await callHostRpc<any>("isAdult", { contactIds: uniqueIds }, 5000);
+      if (aRes && aRes.results && typeof aRes.results === "object") {
+        _adultById = aRes.results;
+      }
+    } catch {}
+  }
+}
+
+function isEntityAdult(id: string): boolean {
+  if (!id) return false;
+  return _adultById[id] === true;
+}
+
+function isAdultAllowedForContact(state: HackMeState, contactId: string): boolean {
+  if (!_adultContent) return false;
+  if (!state.settings.adultVaultContent) return false;
+  if (!isEntityAdult(_persona.personaId)) return false;
+  if (!isEntityAdult(contactId)) return false;
+  return true;
+}
+
+function isEntryVisible(state: HackMeState, contactId: string, entry: HackMeEntry): boolean {
+  if (!entry) return false;
+  if (entry.adultOnly && !isAdultAllowedForContact(state, contactId)) return false;
+  return true;
+}
+
+// ============================================================================
+// Lorebook Tags (`## hackme:`) & Data Block (`<<<HACKME_DATA>>>`)
+// ============================================================================
+
+async function refreshLoreTags(): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getLorebookEntries", { useCharacterSheets: true, includePictures: false }, 8000);
+    const entries = (res && Array.isArray(res.entries)) ? res.entries : (Array.isArray(res) ? res : []);
+    const map: Record<string, Partial<ContactProfile>> = {};
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || !e.id) continue;
+      const text = String(e.text || "");
+      if (text.indexOf("## hackme:") === -1 && text.indexOf("##") === -1) continue;
+      const lines = text.split("\n");
+      const found: Partial<ContactProfile> = {};
+      for (let j = 0; j < lines.length; j++) {
+        const line = lines[j].trim();
+        if (!line.startsWith("##")) continue;
+        const re = /hackme:([a-z_]+)=([^\s]+)/gi;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(line)) !== null) {
+          const key = String(m[1] || "").toLowerCase();
+          const val = String(m[2] || "").trim().toLowerCase();
+          if (key === "security" && ["low", "mid", "high", "paranoid"].includes(val)) {
+            found.securityTier = val as SecurityTier;
+          } else if (key === "tech" && ["low", "mid", "high"].includes(val)) {
+            found.techSavvy = val as TechSavvy;
+          } else if (key === "style" && ["open", "guarded", "secretive"].includes(val)) {
+            found.privacyStyle = val as PrivacyStyle;
+          } else if (key === "pin") {
+            const digits = val.replace(/[^0-9]/g, "");
+            if (digits.length === 4 || digits.length === 6) found.customPin = digits;
+          }
+        }
+      }
+      if (Object.keys(found).length > 0) {
+        map[String(e.id)] = found;
+      }
+    }
+    _loreTagsById = map;
+  } catch {}
+}
+
+function exportLorebookBlock(state: HackMeState): string {
+  const out: string[] = [HACKME_DATA_START];
+  const p = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(state.profiles)) {
+    const prof = state.profiles[cid];
+    out.push(`[PROFILE: ${getContactName(cid)}]`);
+    out.push(`lorebook_id: ${cid}`);
+    out.push(`security: ${prof.securityTier}`);
+    out.push(`tech: ${prof.techSavvy}`);
+    out.push(`style: ${prof.privacyStyle}`);
+    if (prof.customPin) out.push(`pin: ${prof.customPin}`);
+    out.push("");
+  }
+  for (const cid of Object.keys(p.devices)) {
+    const dev = p.devices[cid];
+    const pinned = (dev.entries || []).filter(e => e.pinned);
+    for (let i = 0; i < pinned.length; i++) {
+      const e = pinned[i];
+      out.push(`[PINNED_ENTRY: ${cid}]`);
+      out.push(`kind: ${e.kind}`);
+      out.push(`title: ${e.title.replace(/\n/g, " ")}`);
+      out.push(`adult: ${e.adultOnly ? "true" : "false"}`);
+      out.push(`body: ${e.body.replace(/\n/g, " ")}`);
+      out.push("");
+    }
+  }
+  out.push(HACKME_DATA_END);
+  return out.join("\n");
+}
+
+function importLorebookBlock(state: HackMeState, text: string): number {
+  const raw = String(text || "");
+  const start = raw.indexOf(HACKME_DATA_START);
+  const end = raw.indexOf(HACKME_DATA_END);
+  if (start === -1 || end === -1 || end <= start) return 0;
+  const body = raw.slice(start + HACKME_DATA_START.length, end);
+  const lines = body.split("\n");
+  let count = 0;
+  let sec = "";
+  let secTarget = "";
+  let cur: Record<string, string> = {};
+  const flush = () => {
+    if (sec === "PROFILE") {
+      const cid = cur.lorebook_id || "";
+      if (cid) {
+        const prof = ensureProfile(state, cid);
+        if (["low", "mid", "high", "paranoid"].includes(cur.security)) prof.securityTier = cur.security as SecurityTier;
+        if (["low", "mid", "high"].includes(cur.tech)) prof.techSavvy = cur.tech as TechSavvy;
+        if (["open", "guarded", "secretive"].includes(cur.style)) prof.privacyStyle = cur.style as PrivacyStyle;
+        if (cur.pin) {
+          const digits = cur.pin.replace(/[^0-9]/g, "");
+          if (digits.length === 4 || digits.length === 6) prof.customPin = digits;
+        }
+        count++;
+      }
+    } else if (sec === "PINNED_ENTRY" && secTarget) {
+      const dev = ensureDevice(state, _persona.personaId, secTarget);
+      const kind = ["note", "draft", "search", "vault"].includes(cur.kind) ? cur.kind as HackMeEntry["kind"] : "note";
+      const title = safeStr(cur.title || "Imported Entry", 120);
+      const entryBody = safeStr(cur.body || "", 1200);
+      if (entryBody && !dev.entries.some(e => e.title === title && e.body === entryBody)) {
+        dev.entries.unshift({
+          id: nextId("hm_e"),
+          dayNum: dayFromTs(getNowTs(state)),
+          createdAtTs: getNowTs(state),
+          kind,
+          title,
+          body: entryBody,
+          adultOnly: cur.adult === "true",
+          read: true,
+          pinned: true,
+          secretKeywords: [],
+          resolved: false
+        });
+        count++;
+      }
+    }
+    cur = {};
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    const hm = line.match(/^\[(PROFILE|PINNED_ENTRY):\s*(.+)\]$/i);
+    if (hm) {
+      flush();
+      sec = hm[1].toUpperCase();
+      secTarget = hm[2].trim();
+      continue;
+    }
+    const kv = line.match(/^([a-z_]+):\s*(.*)$/i);
+    if (kv) {
+      cur[kv[1].toLowerCase()] = kv[2].trim();
+    }
+  }
+  flush();
+  return count;
+}
+
+// ============================================================================
+// Security, Physical Window, PIN Deduction, Suspicion, and Caught Memory
+// ============================================================================
+
+function getEffectiveSecurityTier(state: HackMeState, cid: string, dev: DeviceRecord): SecurityTier {
+  const base = ensureProfile(state, cid).securityTier;
+  const curDay = dayFromTs(getNowTs(state));
+  if (dev.bustedUntilDay !== null && curDay <= dev.bustedUntilDay) {
+    if (base === "low") return "mid";
+    if (base === "mid") return "high";
+    if (base === "high") return "paranoid";
+  }
+  return base;
+}
+
+function evalPinGuess(secret: string, guess: string): { exact: number; misplaced: number } {
+  let exact = 0;
+  const sRem: string[] = [];
+  const gRem: string[] = [];
+  for (let i = 0; i < secret.length; i++) {
+    if (guess[i] === secret[i]) {
+      exact++;
+    } else {
+      sRem.push(secret[i]);
+      gRem.push(guess[i]);
+    }
+  }
+  let misplaced = 0;
+  for (let i = 0; i < gRem.length; i++) {
+    const idx = sRem.indexOf(gRem[i]);
+    if (idx !== -1) {
+      misplaced++;
+      sRem.splice(idx, 1);
+    }
+  }
+  return { exact, misplaced };
+}
+
+function evaluatePhysicalWindow(state: HackMeState, cid: string): { allowed: boolean; risk: number; label: string } {
+  if (state.settings.integrations.zwrd && _timeHold.held && _timeHold.movableIds.indexOf(cid) === -1) {
+    return { allowed: true, risk: 0, label: "ZWRD Time Hold • Zero Risk" };
+  }
+  const pLoc = _locById[_persona.personaId];
+  const tLoc = _locById[cid];
+  const samePlace = Boolean(pLoc && tLoc && pLoc.locationId && pLoc.locationId === tLoc.locationId);
+  const pRoom = safeStr(pLoc?.roomName || pLoc?.areaName || "", 60).toLowerCase();
+  const tRoom = safeStr(tLoc?.roomName || tLoc?.areaName || "", 60).toLowerCase();
+  const sameRoom = samePlace && (!pRoom || !tRoom || pRoom === tRoom);
+
+  if (sameRoom) {
+    const tonic = state.settings.integrations.tonic ? _tonicById[cid] : null;
+    const sleepState = String(tonic?.sleepState || "");
+    const intox = Number(tonic?.intox) || 0;
+    if (sleepState === "light_sleep" || sleepState === "deep_sleep" || sleepState === "exhausted_collapse" || intox >= 85) {
+      return { allowed: true, risk: 5, label: "Target Asleep/Out • Low Risk (+5)" };
+    }
+    return { allowed: true, risk: 25, label: "Target Awake Nearby • High Risk (+25)" };
+  }
+
+  // Player at target's home while target is away or in another room (e.g., bath/shower).
+  const isAtTargetHome = Boolean(
+    pLoc && pLoc.locationId && (
+      (tLoc && tLoc.isHome && tLoc.locationId === pLoc.locationId) ||
+      (pLoc.isHome && pLoc.ownerId === cid)
+    )
+  );
+  if (isAtTargetHome && (!samePlace || !sameRoom)) {
+    return { allowed: true, risk: 8, label: "Unattended Device at Home • Low Risk (+8)" };
+  }
+
+  if (samePlace && !sameRoom) {
+    return { allowed: true, risk: 8, label: "Target in Another Room • Low Risk (+8)" };
+  }
+
+  return { allowed: false, risk: 0, label: "Not near target or their home. Use PIN or Sync Link." };
+}
+
+function rotateDevicePin(state: HackMeState, cid: string, dev: DeviceRecord): void {
+  const tier = getEffectiveSecurityTier(state, cid, dev);
+  const prof = ensureProfile(state, cid);
+  const salt = Date.now() % 100000;
+  const gen = generatePinCode(cid, tier, "", salt);
+  dev.pinCode = gen.pin;
+  dev.pinSource = prof.customPin ? "custom" : gen.source;
+  dev.pinGuesses = [];
+}
+
+async function triggerCaughtSnooping(state: HackMeState, cid: string, dev: DeviceRecord, detail: string, involvedAdultVault: boolean): Promise<void> {
+  const nowTs = getNowTs(state);
+  const curDay = dayFromTs(nowTs);
+  dev.accessLevel = "locked";
+  dev.vaultUnlocked = false;
+  dev.accessExpiresAtTs = null;
+  dev.pausedAccessMin = 0;
+  dev.suspicion = 100;
+  dev.bustedUntilDay = curDay + BUSTED_SECURITY_DAYS;
+  rotateDevicePin(state, cid, dev);
+
+  const mem: CaughtMemory = {
+    id: nextId("hm_caught"),
+    atTs: nowTs,
+    dayNum: curDay,
+    detail: safeStr(detail || "going through their private phone", 180),
+    involvedAdultVault: involvedAdultVault === true && isAdultAllowedForContact(state, cid),
+    resolved: false
+  };
+  dev.caughtMemories.unshift(mem);
+  if (dev.caughtMemories.length > MAX_CAUGHT_MEMORIES) {
+    dev.caughtMemories = dev.caughtMemories.slice(0, MAX_CAUGHT_MEMORIES);
+  }
+  await recordBranchItem({ id: mem.id, contactId: cid, personaId: _persona.personaId, kind: "caught" });
+
+  // Emit forward-compatible Recallr memory event (safe no-op if no memory provider is installed).
+  const charName = getContactName(cid);
+  const personaName = _persona.displayName || "Player";
+  await emitBusEvent("naiphone:memory:add", {
+    characterId: cid,
+    personaId: _persona.personaId,
+    kind: "conflict",
+    weight: 5,
+    text: `${personaName} was caught snooping through ${charName}'s private phone (${mem.detail}).`,
+    atTs: nowTs,
+    source: "app",
+    sourceRef: { appId: APP_ID, eventId: mem.id }
+  });
+
+  await saveState(state);
+  await pushAllContexts(state);
+  _statusBanner = `🚨 ${charName} caught you snooping! Strong memory recorded.`;
+  toast(`${charName} caught you snooping!`, "error");
+}
+
+async function addSuspicion(state: HackMeState, cid: string, dev: DeviceRecord, delta: number, detail: string, involvedAdultVault: boolean = false): Promise<boolean> {
+  if (state.settings.mode !== "game") return false;
+  if (delta <= 0) return false;
+  dev.suspicion = clamp(dev.suspicion + delta, 0, 100);
+  dev.suspicionDecayTs = getNowTs(state);
+  if (dev.suspicion >= 100) {
+    await triggerCaughtSnooping(state, cid, dev, detail, involvedAdultVault);
+    return true;
+  }
+  await saveState(state);
+  await pushAllContexts(state);
+  return false;
+}
+
+function isDeviceAccessible(state: HackMeState, dev: DeviceRecord): boolean {
+  if (state.settings.mode === "sandbox") return true;
+  if (dev.accessLevel === "remote_mirror") return true;
+  if (dev.accessLevel === "physical_session") {
+    const nowTs = getNowTs(state);
+    if (dev.accessExpiresAtTs === null || dev.accessExpiresAtTs > nowTs) return true;
+    dev.accessLevel = "locked";
+    dev.accessExpiresAtTs = null;
+  }
+  return false;
+}
+
+// ============================================================================
+// Context Pushing (hackme_state, hackme_slipup, hackme_private)
+// ============================================================================
+
+async function pushAllContexts(state: HackMeState): Promise<void> {
+  const pid = _persona.personaId;
+  const p = ensurePersona(state, pid);
+  const personaName = _persona.displayName || "Player";
+  const nowTs = getNowTs(state);
+
+  const stateSections: Array<{ characterId: string; body: string }> = [];
+  const stateThreads: Array<{ threadId: string; body: string }> = [];
+  const slipupThreads: Array<{ threadId: string; body: string }> = [];
+  const privateSections: Array<{ characterId: string; body: string }> = [];
+  const privateThreads: Array<{ threadId: string; body: string }> = [];
+
+  for (const cid of Object.keys(p.devices)) {
+    const dev = p.devices[cid];
+    if (!dev) continue;
+    const charName = getContactName(cid);
+    const tid = threadIdFor(pid, cid);
+
+    const activeCaught = (dev.caughtMemories || []).filter(m => !m.resolved);
+    const lines: string[] = [];
+    if (activeCaught.length > 0) {
+      const m = activeCaught[0];
+      lines.push(`[ Memory — ${charName} caught ${personaName} snooping ]`);
+      lines.push(
+        `${charName} remembers catching ${personaName} going through their private phone (${m.detail}, ${formatTsShort(m.atTs)}). ` +
+        `Trust is bruised; ${charName} guards their screen, feels wary or hurt about privacy, and does not forget it until genuinely resolved.`
+      );
+    } else if (state.settings.mode === "game" && dev.suspicion >= 40) {
+      lines.push(`[ Phone Privacy — ${charName} ]`);
+      lines.push(`${charName} feels uneasy about their phone lately (unexpected battery drain, screen unlocked, or odd activity) and keeps a closer eye on it.`);
+    }
+
+    if (lines.length > 0) {
+      const body = lines.join("\n");
+      stateSections.push({ characterId: cid, body });
+      stateThreads.push({ threadId: tid, body });
+    }
+
+    const adultCaught = activeCaught.filter(m => m.involvedAdultVault);
+    if (adultCaught.length > 0 && isAdultAllowedForContact(state, cid)) {
+      const pBody = `${charName} also remembers that ${personaName} saw their private locked vault contents/photos, sharpening the sense of violated intimacy and embarrassment.`;
+      privateSections.push({ characterId: cid, body: pBody });
+      privateThreads.push({ threadId: tid, body: pBody });
+    }
+
+    if (dev.pendingSlipUp) {
+      if (nowTs <= dev.pendingSlipUp.expiresAtTs) {
+        slipupThreads.push({
+          threadId: dev.pendingSlipUp.threadId || tid,
+          body: `[ HackMe Alert: ${personaName} just referenced "${dev.pendingSlipUp.keyword}", something ${charName} only wrote in their private phone note ("${dev.pendingSlipUp.noteTitle}") and never told ${personaName} aloud. React naturally with surprise or suspicion: "Wait — how did you know that?" ]`
+        });
+      } else {
+        dev.pendingSlipUp = null;
+      }
+    }
+  }
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_STATE,
+    header: "## HackMe Device Memory",
+    enabled: stateSections.length > 0,
+    priority: CONTEXT_PRIORITY_STATE,
+    target: "both",
+    chatPlacement: "system",
+    adultOnly: false,
+    sections: stateSections,
+    threadSections: stateThreads,
+    sharedBody: "",
+    body: stateSections.map(s => s.body).join("\n\n")
+  });
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_SLIPUP,
+    header: "## HackMe Slip-Up",
+    enabled: slipupThreads.length > 0,
+    priority: CONTEXT_PRIORITY_SLIPUP,
+    target: "chat",
+    chatPlacement: "reply_note",
+    adultOnly: false,
+    threadSections: slipupThreads,
+    sharedBody: "",
+    body: slipupThreads.map(s => s.body).join("\n")
+  });
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_PRIVATE,
+    header: "## HackMe Private Vault Memory",
+    enabled: privateSections.length > 0,
+    priority: CONTEXT_PRIORITY_PRIVATE,
+    target: "both",
+    chatPlacement: "system",
+    adultOnly: true,
+    sections: privateSections,
+    threadSections: privateThreads,
+    sharedBody: "",
+    body: privateSections.map(s => s.body).join("\n\n")
+  });
+}
+
+// ============================================================================
+// Lazy Combined Daily Generator & Vault Photo Generator
+// ============================================================================
+
+async function getPromptTemplate(key: string, vars: Record<string, string>, fallback: string): Promise<string> {
+  try {
+    const res = await callHostRpc<any>("getLlmInstruction", { key, vars }, 5000);
+    if (res && typeof res.text === "string" && res.text.trim()) return res.text;
+  } catch {}
+  let out = fallback;
+  for (const k of Object.keys(vars)) {
+    out = out.split("${" + k + "}").join(String(vars[k] || ""));
+  }
+  return out;
+}
+
+async function generateDailyBundle(cid: string): Promise<boolean> {
+  if (_isBusy) {
+    toast("HackMe is already generating.", "info");
+    return false;
+  }
+  const state = await loadState();
+  const dev = ensureDevice(state, _persona.personaId, cid);
+  const prof = ensureProfile(state, cid);
+  const nowTs = getNowTs(state);
+  const curDay = dayFromTs(nowTs);
+  const startEpoch = dev.controlEpoch;
+  const charName = getContactName(cid);
+  const adultAllowed = isAdultAllowedForContact(state, cid);
+
+  _isBusy = true;
+  _busyLabel = `Syncing ${charName}'s phone...`;
+  await renderScreen();
+
+  try {
+    let contextText = "";
+    try {
+      const bundle = await callHostRpc<any>("getRoleplayContextBundle", {
+        participantIds: [cid],
+        speakerId: cid,
+        appId: APP_ID,
+        includeLore: true,
+        includeStory: true,
+        includeEnvironment: true,
+        includeRelationships: true,
+        includeLocations: true,
+        storyMaxTokens: 500
+      }, 10000);
+      const parts: string[] = [];
+      if (bundle?.loreText) parts.push(safeStr(bundle.loreText, 800));
+      if (bundle?.relationshipText) parts.push(safeStr(bundle.relationshipText, 300));
+      if (bundle?.storyText) parts.push(safeStr(bundle.storyText, 700));
+      contextText = parts.join("\n");
+    } catch {}
+
+    // Always call getHexState with consume: false so Hex turns are never spent!
+    let hexLine = "none";
+    try {
+      const hx = await callHostRpc<any>("getHexState", { contactId: cid, consume: false }, 5000);
+      if (hx && hx.active && hx.readout) {
+        hexLine = `${safeStr(hx.readout, 180)} (awareness: ${safeStr(hx.awareness || "unaware", 20)})`;
+      }
+    } catch {}
+
+    const needrSnap = state.settings.integrations.needr ? _needrById[cid] : null;
+    const needrLine = needrSnap ? safeStr(JSON.stringify(needrSnap).slice(0, 140), 140) : "normal";
+    const planrList = state.settings.integrations.planr ? (_planrUpcomingByChar[cid] || []) : [];
+    const planrLine = planrList.length > 0 ? planrList.join("; ") : "none";
+    const pulseSnap = (state.settings.integrations.pulse && adultAllowed) ? _pulseById[cid] : null;
+    const pulseLine = pulseSnap ? safeStr(`arousal=${pulseSnap.arousal || 0}, stage=${pulseSnap.stage || "calm"}`, 100) : "none";
+    const bufferText = dev.dailyBuffer.length > 0
+      ? dev.dailyBuffer.map(b => `- (${b.source}) ${b.text}`).join("\n")
+      : "- Quiet day with no new logged messages.";
+
+    const prompt = await getPromptTemplate(INSTR_DAILY_KEY, {
+      CHAR_NAME: charName,
+      DAY_LABEL: String(curDay),
+      PERSONA_NAME: _persona.displayName || "Player",
+      PRIVACY_STYLE: prof.privacyStyle,
+      ADULT_ALLOWED: adultAllowed ? "YES" : "NO",
+      HEX_LINE: hexLine,
+      NEEDR_LINE: needrLine,
+      PLANR_LINE: planrLine,
+      PULSE_LINE: pulseLine,
+      BUFFER_TEXT: bufferText,
+      CONTEXT_TEXT: contextText || "(no extra context)"
+    }, INSTR_DAILY_DEFAULT);
+
+    const genRes = await callHostRpc<any>("budgetGenerate", {
+      messages: [{ role: "user", content: prompt }],
+      params: { maxTokens: 480, temperature: 0.8 },
+      waitForIdle: true,
+      logSource: APP_ID
+    }, 90000);
+
+    // Epoch guard: discard if Wipe All / persona switch / adult-off ran during generation.
+    const freshState = await loadState();
+    const freshDev = ensureDevice(freshState, _persona.personaId, cid);
+    if (freshDev.controlEpoch !== startEpoch) {
+      return false;
+    }
+
+    const rawText = typeof genRes === "string" ? genRes : String(genRes?.text || genRes?.content || "");
+    const parsed = parseJsonObjectLoose(rawText);
+    const createdIds: string[] = [];
+
+    if (parsed && parsed.note && typeof parsed.note === "object") {
+      const n = parsed.note;
+      const e: HackMeEntry = {
+        id: nextId("hm_note"),
+        dayNum: curDay,
+        createdAtTs: nowTs,
+        kind: "note",
+        title: safeStr(n.title || `Day ${curDay} Note`, 80),
+        mood: safeStr(n.mood || "reflective", 30),
+        body: safeStr(n.body || "...", 1000),
+        adultOnly: false,
+        read: false,
+        pinned: false,
+        secretKeywords: Array.isArray(n.secretKeywords)
+          ? n.secretKeywords.map((x: any) => safeStr(x, 40).toLowerCase()).filter(k => k.length >= 4).slice(0, 4)
+          : [],
+        resolved: false
+      };
+      freshDev.entries.unshift(e);
+      createdIds.push(e.id);
+    }
+
+    if (parsed && Array.isArray(parsed.drafts)) {
+      for (let i = 0; i < Math.min(2, parsed.drafts.length); i++) {
+        const dr = parsed.drafts[i];
+        if (!dr || !dr.text) continue;
+        const drAdult = dr.adultOnly === true;
+        if (drAdult && !isAdultAllowedForContact(freshState, cid)) continue;
+        const e: HackMeEntry = {
+          id: nextId("hm_draft"),
+          dayNum: curDay,
+          createdAtTs: nowTs,
+          kind: "draft",
+          title: `Draft to ${safeStr(dr.toName || _persona.displayName || "Someone", 40)}`,
+          toName: safeStr(dr.toName || _persona.displayName || "Someone", 40),
+          body: safeStr(dr.text, 500),
+          adultOnly: drAdult,
+          read: false,
+          pinned: false,
+          secretKeywords: Array.isArray(dr.secretKeywords)
+            ? dr.secretKeywords.map((x: any) => safeStr(x, 40).toLowerCase()).filter(k => k.length >= 4).slice(0, 3)
+            : [],
+          resolved: false
+        };
+        freshDev.entries.unshift(e);
+        createdIds.push(e.id);
+      }
+    }
+
+    if (parsed && Array.isArray(parsed.searches) && parsed.searches.length > 0) {
+      const qs = parsed.searches.map((x: any) => safeStr(x, 80)).filter(Boolean).slice(0, 6);
+      if (qs.length > 0) {
+        const e: HackMeEntry = {
+          id: nextId("hm_search"),
+          dayNum: curDay,
+          createdAtTs: nowTs,
+          kind: "search",
+          title: `Search History (Day ${curDay})`,
+          body: qs.join("\n"),
+          searches: qs,
+          adultOnly: false,
+          read: false,
+          pinned: false,
+          secretKeywords: [],
+          resolved: false
+        };
+        freshDev.entries.unshift(e);
+        createdIds.push(e.id);
+      }
+    }
+
+    if (freshState.settings.vaultPhotos && parsed && parsed.vault && typeof parsed.vault === "object" && parsed.vault.prompt) {
+      const v = parsed.vault;
+      const vAdult = v.adultOnly === true;
+      if (!vAdult || isAdultAllowedForContact(freshState, cid)) {
+        const aspect: "V" | "S" | "H" = v.aspect === "H" || v.aspect === "S" ? v.aspect : "V";
+        const msgId = `hackme_${cid}_${Date.now()}_${++_idSeq}`;
+        const e: HackMeEntry = {
+          id: nextId("hm_vault"),
+          dayNum: curDay,
+          createdAtTs: nowTs,
+          kind: "vault",
+          title: safeStr(v.title || "Hidden Photo", 80),
+          body: safeStr(v.caption || "", 300),
+          photo: {
+            msgId,
+            prompt: safeStr(v.prompt, 600),
+            caption: safeStr(v.caption || "", 240),
+            aspect,
+            savedToGallery: false,
+            generated: false
+          },
+          adultOnly: vAdult,
+          read: false,
+          pinned: false,
+          secretKeywords: [],
+          resolved: false
+        };
+        freshDev.entries.unshift(e);
+        createdIds.push(e.id);
+      }
+    }
+
+    // Collapse multi-day skips into 1 generation by jumping lastGeneratedDay straight to curDay.
+    freshDev.lastGeneratedDay = curDay;
+    freshDev.dailyBuffer = [];
+    if (freshDev.entries.length > MAX_ENTRIES_PER_DEVICE) {
+      freshDev.entries = freshDev.entries.slice(0, MAX_ENTRIES_PER_DEVICE);
+    }
+
+    for (let i = 0; i < createdIds.length; i++) {
+      await recordBranchItem({ id: createdIds[i], contactId: cid, personaId: _persona.personaId, kind: "entry" });
+    }
+    await saveState(freshState);
+    toast(createdIds.length > 0 ? `Synced ${createdIds.length} private item(s).` : "No parseable items returned.", createdIds.length > 0 ? "success" : "warning");
+    return createdIds.length > 0;
+  } catch (err: any) {
+    toast(`Sync failed: ${safeStr(err?.message || err, 80)}`, "error");
+    return false;
+  } finally {
+    _isBusy = false;
+    _busyLabel = "";
+    await renderScreen();
+  }
+}
+
+async function generateVaultPhotoEntry(cid: string, hint: string, requestAdult: boolean): Promise<boolean> {
+  if (_isBusy) {
+    toast("HackMe is already generating.", "info");
+    return false;
+  }
+  const state = await loadState();
+  if (!state.settings.vaultPhotos) {
+    toast("Vault Photos are disabled in Settings.", "warning");
+    return false;
+  }
+  const allowAdult = requestAdult && isAdultAllowedForContact(state, cid);
+  if (requestAdult && !allowAdult) {
+    toast("Adult vault content requires adult mode and 18+ ages.", "warning");
+    return false;
+  }
+  const dev = ensureDevice(state, _persona.personaId, cid);
+  const startEpoch = dev.controlEpoch;
+  const charName = getContactName(cid);
+  const nowTs = getNowTs(state);
+  const curDay = dayFromTs(nowTs);
+
+  _isBusy = true;
+  _busyLabel = `Creating vault photo for ${charName}...`;
+  await renderScreen();
+
+  try {
+    let contextText = "";
+    try {
+      const bundle = await callHostRpc<any>("getRoleplayContextBundle", {
+        participantIds: [cid],
+        speakerId: cid,
+        appId: APP_ID,
+        includeLore: true,
+        includeStory: true,
+        storyMaxTokens: 350
+      }, 10000);
+      contextText = [safeStr(bundle?.loreText, 500), safeStr(bundle?.storyText, 400)].filter(Boolean).join("\n");
+    } catch {}
+
+    const prompt = await getPromptTemplate(INSTR_VAULT_KEY, {
+      CHAR_NAME: charName,
+      HINT: safeStr(hint || "private candid moment", 200),
+      ADULT_ALLOWED: allowAdult ? "YES" : "NO",
+      CONTEXT_TEXT: contextText || "(none)"
+    }, INSTR_VAULT_DEFAULT);
+
+    const genRes = await callHostRpc<any>("budgetGenerate", {
+      messages: [{ role: "user", content: prompt }],
+      params: { maxTokens: 280, temperature: 0.85 },
+      waitForIdle: true,
+      logSource: APP_ID
+    }, 90000);
+
+    const freshState = await loadState();
+    const freshDev = ensureDevice(freshState, _persona.personaId, cid);
+    if (freshDev.controlEpoch !== startEpoch) return false;
+
+    const rawText = typeof genRes === "string" ? genRes : String(genRes?.text || genRes?.content || "");
+    const parsed = parseJsonObjectLoose(rawText) || {};
+    const vAdult = allowAdult && (parsed.adultOnly === true || requestAdult);
+    const aspect: "V" | "S" | "H" = parsed.aspect === "H" || parsed.aspect === "S" ? parsed.aspect : "V";
+    const msgId = `hackme_${cid}_${Date.now()}_${++_idSeq}`;
+    const entry: HackMeEntry = {
+      id: nextId("hm_vault"),
+      dayNum: curDay,
+      createdAtTs: nowTs,
+      kind: "vault",
+      title: safeStr(parsed.title || "Hidden Vault Photo", 80),
+      body: safeStr(parsed.caption || hint || "Saved privately.", 240),
+      photo: {
+        msgId,
+        prompt: safeStr(parsed.prompt || `${charName}, candid portrait, indoor lighting`, 600),
+        caption: safeStr(parsed.caption || hint || "", 240),
+        aspect,
+        savedToGallery: false,
+        generated: false
+      },
+      adultOnly: vAdult,
+      read: true,
+      pinned: false,
+      secretKeywords: [],
+      resolved: false
+    };
+    freshDev.entries.unshift(entry);
+    await recordBranchItem({ id: entry.id, contactId: cid, personaId: _persona.personaId, kind: "entry" });
+    await saveState(freshState);
+    toast("Added Vault photo. Tap card to render.", "success");
+    return true;
+  } catch (err: any) {
+    toast(`Vault photo failed: ${safeStr(err?.message || err, 80)}`, "error");
+    return false;
+  } finally {
+    _isBusy = false;
+    _busyLabel = "";
+    await renderScreen();
+  }
+}
+
+// ============================================================================
+// Vault Image Bridge & Hook C Gallery Bus
+// ============================================================================
+
+async function triggerVaultPhotoGen(cid: string, entryId: string, forceNewSeed: boolean): Promise<void> {
+  const state = await loadState();
+  const dev = ensureDevice(state, _persona.personaId, cid);
+  const entry = dev.entries.find(e => e.id === entryId);
+  if (!entry || !entry.photo) return;
+  if (entry.adultOnly && !isAdultAllowedForContact(state, cid)) {
+    toast("Adult vault photo blocked by age/adult gate.", "warning");
+    return;
+  }
+  const photo = entry.photo;
+  const charName = getContactName(cid);
+  try {
+    const up = await callHostRpc<any>("upsertImageRequest", {
+      msgId: photo.msgId,
+      prompt: photo.prompt,
+      aspect: photo.aspect,
+      forceNewSeed,
+      senderContactId: cid,
+      sourceApp: "various",
+      fallbackCharName: charName,
+      preciseReferenceContactIds: [cid]
+    }, 25000);
+    if (up && up.request) {
+      _imgMetaCache[photo.msgId] = up.request;
+    }
+    const req = (up && up.request) || {};
+    const dims = photo.aspect === "H" ? { w: 1216, h: 832 } : (photo.aspect === "S" ? { w: 1024, h: 1024 } : { w: 832, h: 1216 });
+    await callHostRpc<any>("registerGalleryEntry", {
+      sourceApp: APP_ID,
+      providerId: APP_ID,
+      imageId: photo.msgId,
+      characterId: cid,
+      visibility: photo.savedToGallery ? "gallery" : "hidden_thumbnail",
+      category: "vault",
+      caption: photo.caption || entry.title,
+      linkedEntityId: entry.id,
+      promptMeta: {
+        prompt: req.prompt || photo.prompt,
+        charCaptions: Array.isArray(req.charCaptions) ? req.charCaptions : [],
+        negative: typeof req.negative === "string" ? req.negative : "",
+        width: Number(req.width) || dims.w,
+        height: Number(req.height) || dims.h,
+        seed: req.seed
+      }
+    }, 10000);
+    photo.generated = true;
+    await saveState(state);
+    await renderScreen();
+  } catch (err: any) {
+    toast(`Image request failed: ${safeStr(err?.message || err, 80)}`, "error");
+  }
+}
+
+async function saveVaultPhotoToGallery(cid: string, entryId: string): Promise<void> {
+  const state = await loadState();
+  const dev = ensureDevice(state, _persona.personaId, cid);
+  const entry = dev.entries.find(e => e.id === entryId);
+  if (!entry || !entry.photo) return;
+  if (entry.adultOnly && !isAdultAllowedForContact(state, cid)) {
+    toast("Cannot save adult vault photo while adult gate is off.", "warning");
+    return;
+  }
+  const photo = entry.photo;
+  photo.savedToGallery = true;
+  const req = _imgMetaCache[photo.msgId] || {};
+  const dims = photo.aspect === "H" ? { w: 1216, h: 832 } : (photo.aspect === "S" ? { w: 1024, h: 1024 } : { w: 832, h: 1216 });
+  try {
+    await callHostRpc<any>("registerGalleryEntry", {
+      sourceApp: APP_ID,
+      providerId: APP_ID,
+      imageId: photo.msgId,
+      characterId: cid,
+      visibility: "gallery",
+      category: "vault",
+      caption: photo.caption || entry.title,
+      linkedEntityId: entry.id,
+      promptMeta: {
+        prompt: req.prompt || photo.prompt,
+        charCaptions: Array.isArray(req.charCaptions) ? req.charCaptions : [],
+        negative: typeof req.negative === "string" ? req.negative : "",
+        width: Number(req.width) || dims.w,
+        height: Number(req.height) || dims.h,
+        seed: req.seed
+      }
+    }, 10000);
+  } catch {}
+  await saveState(state);
+  toast("Saved copy to phone Gallery.", "success");
+  await renderScreen();
+}
+
+async function deleteVaultImageFromHost(msgId: string): Promise<void> {
+  if (!msgId) return;
+  delete _imgMetaCache[msgId];
+  try {
+    await callHostRpc("deleteImageRequests", { ids: [msgId], sourceApp: APP_ID, deleteFromBridge: true }, 8000);
+  } catch {}
+  try {
+    await callHostRpc("unregisterGalleryEntries", { imageIds: [msgId], sourceApp: APP_ID, deleteFromBridge: true }, 8000);
+  } catch {}
+}
+
+// ============================================================================
+// Event Handlers: Clock, Passage, Slip-Up, Persona, Contacts, Purge
+// ============================================================================
+
+async function handleClockTick(data: any): Promise<void> {
+  const prevTs = _clock.currTimestamp;
+  const nextTs = Number(data?.currTimestamp);
+  if (data && data.clock) {
+    _clock.enabled = data.clock.enabled !== false;
+    _clock.hour = Number(data.clock.hour) || 0;
+    _clock.minute = Number(data.clock.minute) || 0;
+    _clock.formatted = String(data.clock.formatted || _clock.formatted);
+  }
+  if (Number.isFinite(nextTs) && nextTs > 0) {
+    _clock.currTimestamp = Math.floor(nextTs);
+  }
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+  const delta = Number.isFinite(data?.deltaMinutes) ? Number(data.deltaMinutes) : (prevTs > 0 ? nowTs - prevTs : 0);
+  const curDay = dayFromTs(nowTs);
+  let changed = false;
+
+  const p = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(p.devices)) {
+    const dev = p.devices[cid];
+    if (!dev) continue;
+
+    // Backward jump guard (undo or manual clock set back).
+    if (delta < 0) {
+      if (dev.accessExpiresAtTs !== null && dev.accessExpiresAtTs > nowTs + PHYSICAL_SESSION_MIN) {
+        dev.accessExpiresAtTs = nowTs + PHYSICAL_SESSION_MIN;
+        changed = true;
+      }
+      if (dev.lockoutUntilTs !== null && dev.lockoutUntilTs > nowTs + PIN_LOCKOUT_MIN) {
+        dev.lockoutUntilTs = nowTs + PIN_LOCKOUT_MIN;
+        changed = true;
+      }
+      if (dev.suspicionDecayTs > nowTs) {
+        dev.suspicionDecayTs = nowTs;
+        changed = true;
+      }
+      continue;
+    }
+
+    // Large forward skip expires temporary physical sessions cleanly.
+    if (delta >= LARGE_SKIP_MIN && dev.accessLevel === "physical_session") {
+      dev.accessLevel = "locked";
+      dev.accessExpiresAtTs = null;
+      changed = true;
+    } else if (dev.accessLevel === "physical_session" && dev.accessExpiresAtTs !== null && nowTs >= dev.accessExpiresAtTs) {
+      dev.accessLevel = "locked";
+      dev.accessExpiresAtTs = null;
+      changed = true;
+    }
+
+    if (dev.lockoutUntilTs !== null && nowTs >= dev.lockoutUntilTs) {
+      dev.lockoutUntilTs = null;
+      dev.pinGuesses = [];
+      changed = true;
+    }
+
+    if (dev.pendingSlipUp && nowTs > dev.pendingSlipUp.expiresAtTs) {
+      dev.pendingSlipUp = null;
+      changed = true;
+    }
+
+    // Daily suspicion decay / remote mirror battery trace.
+    const elapsedDays = Math.floor((nowTs - (dev.suspicionDecayTs || nowTs)) / 1440);
+    if (elapsedDays >= 1) {
+      dev.suspicionDecayTs = nowTs;
+      if (state.settings.mode === "game") {
+        if (dev.accessLevel === "remote_mirror") {
+          const tech = ensureProfile(state, cid).techSavvy;
+          const tracePerDay = tech === "high" ? 8 : (tech === "mid" ? 5 : 3);
+          await addSuspicion(state, cid, dev, tracePerDay * Math.min(elapsedDays, 7), "a silent remote mirror draining their battery");
+        } else if (dev.suspicion > 0 && (dev.bustedUntilDay === null || curDay > dev.bustedUntilDay)) {
+          dev.suspicion = Math.max(0, dev.suspicion - 10 * elapsedDays);
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    await saveState(state);
+  }
+  await reconcileBranchUndo(state);
+  await pushAllContexts(state);
+  if (_isOpen) await renderScreen();
+}
+
+async function handleNarrativePassage(data: any): Promise<void> {
+  const text = safeStr(data?.text, 1600);
+  if (!text) return;
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+  const source = safeStr(data?.source || "story", 20);
+  const charIds: string[] = Array.isArray(data?.characterIds) ? data.characterIds.map(String) : [];
+  const messages: Array<{ msgId?: string; senderId?: string; text?: string }> = Array.isArray(data?.messages) ? data.messages : [];
+  let changed = false;
+
+  // 1. Buffer concise daily snippets per involved contact.
+  const targets = charIds.length > 0 ? charIds : Object.keys(ensurePersona(state, _persona.personaId).devices);
+  for (let i = 0; i < targets.length; i++) {
+    const cid = targets[i];
+    if (!cid || cid === PROTAGONIST_ID || cid === _persona.personaId) continue;
+    const cName = getContactName(cid).toLowerCase();
+    if (charIds.length === 0 && cName.length >= 3 && text.toLowerCase().indexOf(cName) === -1) continue;
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const snippet = text.replace(/\s+/g, " ").slice(0, 180);
+    if (snippet) {
+      dev.dailyBuffer.push({ ts: nowTs, source, text: snippet });
+      if (dev.dailyBuffer.length > MAX_BUFFER_ITEMS) {
+        dev.dailyBuffer = dev.dailyBuffer.slice(-MAX_BUFFER_ITEMS);
+      }
+      while (dev.dailyBuffer.reduce((s, b) => s + b.text.length, 0) > MAX_BUFFER_CHARS && dev.dailyBuffer.length > 1) {
+        dev.dailyBuffer.shift();
+      }
+      changed = true;
+    }
+  }
+
+  // 2. Slip-Up Detector: check ONLY player-authored lines in chat with that contact.
+  if (state.settings.slipUpDetector && source !== "story" && charIds.length > 0) {
+    const playerLines: string[] = [];
+    const npcLines: string[] = [];
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (!m || !m.text) continue;
+      if (m.senderId === _persona.personaId || m.senderId === PROTAGONIST_ID) {
+        playerLines.push(String(m.text));
+      } else if (m.senderId) {
+        npcLines.push(String(m.text));
+      }
+    }
+    const playerText = playerLines.join(" ");
+    const npcText = npcLines.join(" ");
+    if (playerText) {
+      for (let i = 0; i < charIds.length; i++) {
+        const cid = charIds[i];
+        if (!cid || cid === _persona.personaId || cid === PROTAGONIST_ID) continue;
+        const dev = ensureDevice(state, _persona.personaId, cid);
+        let hitKw = "";
+        let hitTitle = "";
+        for (let j = 0; j < dev.entries.length; j++) {
+          const e = dev.entries[j];
+          if (!e.read || e.resolved || !isEntryVisible(state, cid, e)) continue;
+          for (let k = 0; k < e.secretKeywords.length; k++) {
+            const kw = e.secretKeywords[k];
+            if (!kw || kw.length < 4) continue;
+            if (containsWholePhrase(playerText, kw) && !containsWholePhrase(npcText, kw)) {
+              hitKw = kw;
+              hitTitle = e.title;
+              break;
+            }
+          }
+          if (hitKw) break;
+        }
+        if (hitKw) {
+          dev.pendingSlipUp = {
+            threadId: String(data?.threadId || threadIdFor(_persona.personaId, cid)),
+            keyword: hitKw,
+            noteTitle: hitTitle,
+            atTs: nowTs,
+            expiresAtTs: nowTs + SLIPUP_TTL_MIN
+          };
+          changed = true;
+          if (state.settings.mode === "game") {
+            await addSuspicion(state, cid, dev, 35, `blurting out "${hitKw}" from their private phone note`);
+          }
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    await saveState(state);
+    await pushAllContexts(state);
+  }
+}
+
+async function handlePersonaChanged(data: any): Promise<void> {
+  const newPid = String(data?.personaId || "");
+  if (!newPid || newPid === _persona.personaId) return;
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+
+  // Freeze previous persona durations.
+  const prevPersona = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(prevPersona.devices)) {
+    const d = prevPersona.devices[cid];
+    if (!d) continue;
+    d.controlEpoch++;
+    d.pausedAccessMin = d.accessExpiresAtTs !== null ? Math.max(0, d.accessExpiresAtTs - nowTs) : 0;
+    d.accessExpiresAtTs = null;
+    d.pausedLockoutMin = d.lockoutUntilTs !== null ? Math.max(0, d.lockoutUntilTs - nowTs) : 0;
+    d.lockoutUntilTs = null;
+    d.pendingSlipUp = null;
+  }
+
+  _persona = { personaId: newPid, displayName: String(data?.displayName || "Player") };
+
+  // Restore new persona durations.
+  const nextPersona = ensurePersona(state, newPid);
+  for (const cid of Object.keys(nextPersona.devices)) {
+    const d = nextPersona.devices[cid];
+    if (!d) continue;
+    if (d.pausedAccessMin > 0) {
+      d.accessExpiresAtTs = nowTs + d.pausedAccessMin;
+      d.pausedAccessMin = 0;
+    }
+    if (d.pausedLockoutMin > 0) {
+      d.lockoutUntilTs = nowTs + d.pausedLockoutMin;
+      d.pausedLockoutMin = 0;
+    }
+  }
+
+  await saveState(state);
+  await refreshContactsAndAdult();
+  await pushAllContexts(state);
+  if (_isOpen) await renderScreen();
+}
+
+async function handleLocationInvalidated(data: any): Promise<void> {
+  const cid = String(data?.characterId || "");
+  if (!cid) return;
+  const locId = String(data?.locationId || "");
+  const locName = safeStr(data?.locationName || "", 80);
+  const roomName = safeStr(data?.roomName || data?.areaName || "", 60);
+
+  const prev = _locById[cid];
+  _locById[cid] = {
+    locationId: locId,
+    locationName: locName,
+    roomName,
+    areaName: safeStr(data?.areaName || "", 60),
+    isHome: data?.isHome === true
+  };
+
+  // Baseline guard: ignore the first null -> location snapshot so startup never pollutes trails.
+  if (!_seenFirstLoc[cid]) {
+    _seenFirstLoc[cid] = true;
+    return;
+  }
+  if (!locName || cid === PROTAGONIST_ID || cid === _persona.personaId) return;
+  if (prev && prev.locationId === locId && prev.roomName === roomName) return;
+
+  const state = await loadState();
+  const dev = ensureDevice(state, _persona.personaId, cid);
+  dev.trail.unshift({ ts: getNowTs(state), locationName: locName, roomName });
+  if (dev.trail.length > MAX_TRAIL_ITEMS) dev.trail = dev.trail.slice(0, MAX_TRAIL_ITEMS);
+  await saveState(state);
+}
+
+async function handleContactsChanged(): Promise<void> {
+  const prevIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
+  await refreshContactsAndAdult();
+  const curIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
+  const state = await loadState();
+  let changed = false;
+
+  for (const oldId of prevIds) {
+    if (!curIds.has(oldId)) {
+      delete state.profiles[oldId];
+      for (const pid of Object.keys(state.personas)) {
+        const dev = state.personas[pid]?.devices?.[oldId];
+        if (!dev) continue;
+        for (let i = 0; i < (dev.entries || []).length; i++) {
+          const e = dev.entries[i];
+          if (e.photo && e.photo.msgId) {
+            await deleteVaultImageFromHost(e.photo.msgId);
+          }
+        }
+        delete state.personas[pid].devices[oldId];
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    await saveState(state);
+    await pushAllContexts(state);
+  }
+  if (_isOpen) await renderScreen();
+}
+
+async function handleGalleryPurged(data: any): Promise<void> {
+  const purged: string[] = Array.isArray(data?.purgedImageIds) ? data.purgedImageIds.map(String) : [];
+  if (purged.length === 0) return;
+  const purgedSet = new Set(purged);
+  const state = await loadState();
+  let changed = false;
+  for (const id of purged) delete _imgMetaCache[id];
+  for (const pid of Object.keys(state.personas)) {
+    const devs = state.personas[pid]?.devices || {};
+    for (const cid of Object.keys(devs)) {
+      const entries = devs[cid]?.entries || [];
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (e.photo && purgedSet.has(e.photo.msgId)) {
+          e.photo.generated = false;
+          e.photo.savedToGallery = false;
+          changed = true;
+        }
+      }
+    }
+  }
+  if (changed) {
+    await saveState(state);
+    if (_isOpen) await renderScreen();
+  }
+}
+
+async function handleAdultChanged(enabled: boolean): Promise<void> {
+  _adultContent = enabled === true;
+  if (!_adultContent) {
+    _vaultAdultDraft = false;
+    const state = await loadState();
+    for (const pid of Object.keys(state.personas)) {
+      const devs = state.personas[pid]?.devices || {};
+      for (const cid of Object.keys(devs)) {
+        devs[cid].controlEpoch++;
+      }
+    }
+    await saveState(state);
+    await pushAllContexts(state);
+  } else {
+    const state = await loadState();
+    await pushAllContexts(state);
+  }
+  if (_isOpen) await renderScreen();
+}
+
+async function convertClockMode(state: HackMeState, nextMode: "phone" | "real"): Promise<void> {
+  if (state.clockMode === nextMode) return;
+  const oldNow = getNowTs(state);
+  state.clockMode = nextMode;
+  const newNow = getNowTs(state);
+  const shiftTs = (ts: number | null): number | null => {
+    if (ts === null || !Number.isFinite(ts)) return null;
+    const rem = ts - oldNow;
+    return newNow + rem;
+  };
+  for (const pid of Object.keys(state.personas)) {
+    const devs = state.personas[pid]?.devices || {};
+    for (const cid of Object.keys(devs)) {
+      const d = devs[cid];
+      if (!d) continue;
+      d.accessExpiresAtTs = shiftTs(d.accessExpiresAtTs);
+      d.lockoutUntilTs = shiftTs(d.lockoutUntilTs);
+      d.suspicionDecayTs = newNow;
+      if (d.pendingSlipUp) {
+        d.pendingSlipUp.atTs = newNow;
+        d.pendingSlipUp.expiresAtTs = newNow + Math.max(1, (d.pendingSlipUp.expiresAtTs - oldNow));
+      }
+      for (let i = 0; i < d.entries.length; i++) {
+        d.entries[i].createdAtTs = shiftTs(d.entries[i].createdAtTs) || newNow;
+      }
+      for (let i = 0; i < d.caughtMemories.length; i++) {
+        d.caughtMemories[i].atTs = shiftTs(d.caughtMemories[i].atTs) || newNow;
+      }
+    }
+  }
+  await saveState(state);
+}
+
+async function wipeAllTraces(purgeImages: boolean = false): Promise<void> {
+  const state = await loadState();
+  const p = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(p.devices)) {
+    const d = p.devices[cid];
+    if (!d) continue;
+    d.controlEpoch++;
+    d.lastManualWipeEpoch = d.controlEpoch;
+    d.accessLevel = "locked";
+    d.vaultUnlocked = false;
+    d.accessExpiresAtTs = null;
+    d.pausedAccessMin = 0;
+    d.pendingSlipUp = null;
+    d.pinGuesses = [];
+    if (purgeImages) {
+      for (let i = 0; i < d.entries.length; i++) {
+        const e = d.entries[i];
+        if (e.photo && e.photo.msgId) await deleteVaultImageFromHost(e.photo.msgId);
+      }
+      d.entries = d.entries.filter(e => e.pinned);
+    }
+  }
+  await saveState(state);
+  await pushAllContexts(state);
+  toast(purgeImages ? "Wiped traces and vault images." : "Disconnected all devices and cleared active traces.", "success");
+  await renderScreen();
+}
+
+// ============================================================================
+// UI Helpers & Rendering (380x600 Phone Window)
+// ============================================================================
+
+const ui = {
+  col: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "column", ...(id ? { id } : {}), style, content }),
+  row: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "row", ...(id ? { id } : {}), style, content }),
+  box: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "box", ...(id ? { id } : {}), style, content }),
+  text: (text: string, style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "text", ...(id ? { id } : {}), text, style }),
+  btn: (text: string, actionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "button", text, actionId, ...opts }),
+  input: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "textInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  textarea: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "multilineTextInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  check: (fieldKey: string, label: string, initialValue: boolean, changeActionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "checkboxInput", fieldKey, label, initialValue, changeActionId, immediate: true, ...opts })
+};
+
+function badgePill(label: string, bg: string, color: string = "#ffffff"): ExtUiNode {
+  return ui.box([ui.text(label, { fontSize: "10px", fontWeight: "600", color, margin: "0" })], {
+    background: bg,
+    borderRadius: "999px",
+    padding: "2px 7px",
+    display: "inline-flex",
+    alignItems: "center"
+  });
+}
+
+function buildVaultBridgeCard(cid: string, entry: HackMeEntry): ExtUiNode {
+  const photo = entry.photo!;
+  const msgId = photo.msgId;
+  const req = _imgMetaCache[msgId] || {};
+  const aspect: "V" | "S" | "H" = photo.aspect === "H" || photo.aspect === "S" ? photo.aspect : "V";
+  const defaultW = aspect === "H" ? 1216 : (aspect === "V" ? 832 : 1024);
+  const defaultH = aspect === "H" ? 832 : (aspect === "V" ? 1216 : 1024);
+  const aspectLabel = aspect === "V" ? "▯" : (aspect === "H" ? "▭" : "◻");
+
+  const metaJson = JSON.stringify({
+    msgId,
+    prompt: req.prompt || photo.prompt,
+    charCaptions: Array.isArray(req.charCaptions) ? req.charCaptions : [],
+    negative: req.negative || "",
+    seed: req.seed || null,
+    aspect,
+    width: Number(req.width) || defaultW,
+    height: Number(req.height) || defaultH,
+    status: req.status || "idle",
+    preciseReference: req.preciseReference || undefined,
+    noReferences: !req.preciseReference,
+    model: req.model || _defaultImageModel
+  });
+
+  const flexyJson = JSON.stringify({
+    flexyPrompt: typeof req.flexyPrompt === "string" ? req.flexyPrompt : photo.prompt,
+    flexyStyle: typeof req.flexyStyle === "string" ? req.flexyStyle : "",
+    flexyQuality: typeof req.flexyQuality === "string" ? req.flexyQuality : "",
+    flexyNegative: typeof req.flexyNegative === "string" ? req.flexyNegative : "",
+    genSettings: typeof req.genSettings === "string" ? req.genSettings : ""
+  });
+
+  const ovBase: Record<string, any> = {
+    position: "absolute",
+    background: "rgba(0,0,0,0.45)",
+    border: "none",
+    color: "#ffffff",
+    cursor: "pointer",
+    padding: "0",
+    margin: "0"
+  };
+
+  const hiddenParts: ExtUiNode[] = [
+    ui.box([ui.text("nai-dl-cfg:false", { fontSize: "0px" })], {
+      fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", lineHeight: "0", border: "none"
+    }, `nai-dl-cfg-${msgId}`),
+    ui.box([ui.text("nai-auto-view:false", { fontSize: "0px" })], {
+      fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", lineHeight: "0", border: "none"
+    }, `nai-auto-view-cfg-${msgId}`),
+    ui.box([ui.text(flexyJson, { fontSize: "0px" })], {
+      fontSize: "0px", height: "0px", overflow: "hidden", margin: "0", padding: "0", lineHeight: "0", border: "none"
+    }, `nai-flexy-${msgId}`)
+  ];
+
+  const card = ui.box([
+    ui.btn("", "vault:start-gen", {
+      id: `nai-btn-view-${msgId}`,
+      payload: { contactId: cid, entryId: entry.id },
+      style: { ...ovBase, top: "0", left: "0", right: "0", bottom: "0", width: "100%", height: "100%", background: "transparent" }
+    }),
+    ui.btn(aspectLabel, "vault:cycle-aspect", {
+      id: `nai-btn-aspect-${msgId}`,
+      payload: { contactId: cid, entryId: entry.id },
+      style: { ...ovBase, top: "4px", left: "4px", width: "24px", height: "24px", fontSize: "13px", borderRadius: "4px", display: "none" }
+    }),
+    ui.btn(metaJson, "vault:view-fallback", {
+      id: `nai-meta-${msgId}`,
+      iconId: "image",
+      payload: { contactId: cid, entryId: entry.id },
+      style: { ...ovBase, top: "4px", right: "4px", width: "16px", height: "16px", fontSize: "0px", gap: "0px", display: "none" }
+    }),
+    ui.col([
+      ui.text(photo.generated || req.seed ? "👁 View Hidden Photo" : "📷 Tap to Render Vault Photo", {
+        fontSize: "12px", fontWeight: "600", color: "#e2e8f0", textAlign: "center", margin: "0"
+      }),
+      ui.text(entry.adultOnly ? "18+ Private Vault" : "Private Vault", {
+        fontSize: "10px", color: "#94a3b8", textAlign: "center", margin: "2px 0 0"
+      })
+    ], {
+      position: "absolute", top: "0", left: "0", right: "0", bottom: "0",
+      alignItems: "center", justifyContent: "center", pointerEvents: "none", padding: "8px"
+    }, `nai-phase1-overlay-${msgId}`),
+    ui.text("", {
+      position: "absolute", bottom: "6px", left: "0", right: "0", textAlign: "center",
+      fontSize: "10px", color: "#ffffff", opacity: "0.75", pointerEvents: "none", display: "none"
+    }, `nai-label-${msgId}`),
+    ui.btn("", "vault:reroll", {
+      id: `nai-btn-gen-${msgId}`,
+      iconId: "refresh",
+      payload: { contactId: cid, entryId: entry.id },
+      style: { ...ovBase, display: "none", bottom: "4px", left: "4px", width: "22px", height: "22px", borderRadius: "4px" }
+    }),
+    ui.btn("", "noop", {
+      id: `nai-btn-dl-${msgId}`,
+      iconId: "download",
+      style: { ...ovBase, display: "none", bottom: "4px", right: "4px", width: "22px", height: "22px", borderRadius: "4px" }
+    })
+  ], {
+    position: "relative",
+    width: "100%",
+    height: "156px",
+    borderRadius: "8px",
+    overflow: "hidden",
+    background: "linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #115e59 100%)",
+    border: "1px solid rgba(148,163,184,0.3)",
+    cursor: "pointer"
+  }, `nai-card-${msgId}`);
+
+  return ui.col([...hiddenParts, card], { gap: "0px", width: "100%" }, `msg-${msgId}`);
+}
+
+function buildTargetsScreen(state: HackMeState): ExtUiNode {
+  const modeLabel = state.settings.mode === "sandbox" ? "Mode: Sandbox" : "Mode: Game";
+  const modeBg = state.settings.mode === "sandbox" ? "#0f766e" : "#b45309";
+  const contacts = getNonGroupContacts();
+
+  const header = ui.row([
+    ui.text("🔓 HackMe", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.btn(modeLabel, "mode:toggle", {
+      style: { background: modeBg, color: "#ffffff", border: "none", borderRadius: "999px", padding: "4px 10px", fontSize: "11px", fontWeight: "600" }
+    }),
+    ui.btn("⚙", "nav:settings", {
+      style: { background: "rgba(148,163,184,0.2)", color: "#f8fafc", border: "none", borderRadius: "8px", padding: "4px 8px", fontSize: "12px" }
+    })
+  ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" });
+
+  const subBar = ui.row([
+    ui.text(
+      state.settings.mode === "sandbox"
+        ? "Sandbox: tap any phone to view Notes, Drafts, Searches & Vault."
+        : "Game Mode: crack PINs, find sneak-peek windows, watch suspicion.",
+      { fontSize: "11px", color: "#94a3b8", flex: "1", margin: "0" }
+    ),
+    ui.btn("Wipe All", "wipe:all", {
+      style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "10px", fontWeight: "600" }
+    })
+  ], { alignItems: "center", gap: "8px", padding: "0 10px 8px" });
+
+  const rows: ExtUiNode[] = [];
+  if (_statusBanner) {
+    rows.push(ui.box([
+      ui.text(_statusBanner, { fontSize: "11px", color: "#fecaca", margin: "0" })
+    ], { background: "rgba(127,29,29,0.5)", border: "1px solid #ef4444", borderRadius: "8px", padding: "6px 8px" }));
+  }
+  if (_isBusy) {
+    rows.push(ui.box([
+      ui.text(`⏳ ${_busyLabel || "Working..."}`, { fontSize: "11px", color: "#bae6fd", margin: "0" })
+    ], { background: "rgba(14,116,144,0.3)", borderRadius: "8px", padding: "6px 8px" }));
+  }
+
+  if (contacts.length === 0) {
+    rows.push(ui.text("No contacts found yet. Add contacts in Messenger first.", { fontSize: "12px", color: "#94a3b8", padding: "16px", textAlign: "center" }));
+  } else {
+    for (let i = 0; i < contacts.length; i++) {
+      const c = contacts[i];
+      const cid = String(c.lorebookId);
+      const dev = ensureDevice(state, _persona.personaId, cid);
+      const unread = dev.entries.filter(e => !e.read && isEntryVisible(state, cid, e)).length;
+      const activeCaught = dev.caughtMemories.filter(m => !m.resolved).length;
+      const accessible = isDeviceAccessible(state, dev);
+      const badges: ExtUiNode[] = [];
+
+      if (activeCaught > 0) badges.push(badgePill("🚨 Caught", "#991b1b"));
+      if (state.settings.mode === "sandbox") {
+        badges.push(badgePill("Open", "#0f766e"));
+      } else if (accessible) {
+        badges.push(badgePill(dev.accessLevel === "remote_mirror" ? "📡 Mirror" : "👁 Peek", "#0369a1"));
+      } else {
+        badges.push(badgePill("🔒 Locked", "#334155"));
+      }
+      if (unread > 0) badges.push(badgePill(`${unread} new`, "#d97706"));
+
+      const suspText = state.settings.mode === "game" ? `Suspicion: ${Math.round(dev.suspicion)}%` : `${dev.entries.filter(e => isEntryVisible(state, cid, e)).length} items`;
+
+      rows.push(ui.btn("", "target:open", {
+        payload: { contactId: cid },
+        style: {
+          background: "rgba(30,41,59,0.92)",
+          border: "1px solid rgba(148,163,184,0.22)",
+          borderRadius: "10px",
+          padding: "8px 10px",
+          textAlign: "left",
+          width: "100%"
+        },
+        content: [
+          ui.row([
+            ui.col([
+              ui.text(getContactName(cid), { fontSize: "13px", fontWeight: "700", color: "#f1f5f9", margin: "0" }),
+              ui.text(suspText, { fontSize: "10px", color: dev.suspicion >= 70 ? "#fca5a5" : "#94a3b8", margin: "2px 0 0" })
+            ], { flex: "1", gap: "0px" }),
+            ui.row(badges, { gap: "4px", flexWrap: "wrap", justifyContent: "flex-end" })
+          ], { alignItems: "center", width: "100%", gap: "8px" })
+        ]
+      }));
+    }
+  }
+
+  return ui.col([
+    header,
+    subBar,
+    ui.col(rows, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildAccessScreen(state: HackMeState, cid: string): ExtUiNode {
+  const dev = ensureDevice(state, _persona.personaId, cid);
+  const prof = ensureProfile(state, cid);
+  const tier = getEffectiveSecurityTier(state, cid, dev);
+  const win = evaluatePhysicalWindow(state, cid);
+  const nowTs = getNowTs(state);
+  const lockedOut = dev.lockoutUntilTs !== null && nowTs < dev.lockoutUntilTs;
+  const pinLen = pinLengthForTier(tier);
+
+  const guessRows: ExtUiNode[] = dev.pinGuesses.map(g =>
+    ui.row([
+      ui.text(g.guess, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+      badgePill(`✓ ${g.exact}`, "#15803d"),
+      badgePill(`↔ ${g.misplaced}`, "#b45309")
+    ], { alignItems: "center", gap: "6px", padding: "3px 6px", background: "rgba(15,23,42,0.7)", borderRadius: "6px" })
+  );
+
+  const clueText = dev.pinSource === "birthday"
+    ? "Hint: try dates they care about (MMDD)."
+    : (tier === "paranoid" ? "Biometric lock active. Use Sneak Peek or Sync Link." : `Enter ${pinLen}-digit PIN (${MAX_PIN_GUESSES - dev.pinGuesses.length} tries left).`);
+
+  return ui.col([
+    ui.row([
+      ui.btn("‹ Back", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.text(`🔒 ${getContactName(cid)}`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+      badgePill(tier.toUpperCase(), "#475569")
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+
+    ui.col([
+      ui.box([
+        ui.text(`Suspicion: ${Math.round(dev.suspicion)}%`, { fontSize: "12px", fontWeight: "700", color: dev.suspicion >= 70 ? "#fca5a5" : "#fde68a", margin: "0" }),
+        ui.text(`Physical window: ${win.label}`, { fontSize: "11px", color: "#cbd5e1", margin: "4px 0 0" })
+      ], { background: "rgba(30,41,59,0.9)", borderRadius: "8px", padding: "8px 10px" }),
+
+      ui.row([
+        ui.btn("👁 Sneak Peek", "access:sneak", {
+          disabled: !win.allowed,
+          payload: { contactId: cid },
+          style: { flex: "1", background: win.allowed ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "600" }
+        }),
+        ui.btn("📡 Send Sync Link", "access:phish", {
+          payload: { contactId: cid },
+          style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "600" }
+        })
+      ], { gap: "6px" }),
+
+      ui.box([
+        ui.text("PIN Deduction", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 2px" }),
+        ui.text(lockedOut ? `Locked out until ${formatTsShort(dev.lockoutUntilTs!)}` : clueText, { fontSize: "10px", color: "#94a3b8", margin: "0 0 6px" }),
+        ui.row([
+          ui.input("pin_guess", "", `${pinLen} digits`, {
+            disabled: lockedOut || tier === "paranoid",
+            style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "12px" }
+          }),
+          ui.btn("Try", "access:pin", {
+            disabled: lockedOut || tier === "paranoid",
+            payload: { contactId: cid },
+            style: { background: "#2563eb", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 12px", fontSize: "12px", fontWeight: "600" }
+          })
+        ], { gap: "6px" }),
+        ...(guessRows.length > 0 ? [ui.col(guessRows, { gap: "4px", marginTop: "6px" })] : [])
+      ], { background: "rgba(30,41,59,0.9)", borderRadius: "8px", padding: "8px 10px" }),
+
+      ui.row([
+        ui.btn("Clear Logs (-15%)", "access:clear-logs", {
+          payload: { contactId: cid },
+          style: { flex: "1", background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px" }
+        }),
+        ui.btn("Simulate Caught", "caught:simulate", {
+          payload: { contactId: cid },
+          style: { flex: "1", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px" }
+        })
+      ], { gap: "6px" })
+    ], { gap: "8px", padding: "0 10px 14px" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
+  const dev = ensureDevice(state, _persona.personaId, cid);
+  const charName = getContactName(cid);
+  const adultOk = isAdultAllowedForContact(state, cid);
+  const visibleEntries = dev.entries.filter(e => isEntryVisible(state, cid, e));
+
+  const tabs: Array<{ id: DeviceTab; label: string }> = [
+    { id: "notes", label: "Notes" },
+    { id: "drafts", label: "Drafts" },
+    { id: "search", label: "Search" },
+    { id: "trail", label: "Trail" },
+    { id: "vault", label: "Vault" }
+  ];
+
+  const header = ui.row([
+    ui.btn("‹", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
+    ui.text(`${charName}'s Phone`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.btn(_isBusy ? "Syncing..." : "↻ Sync Today", "device:sync", {
+      disabled: _isBusy,
+      payload: { contactId: cid },
+      style: { background: "#0f766e", color: "#ffffff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px", fontWeight: "600" }
+    })
+  ], { alignItems: "center", gap: "6px", padding: "8px 10px 4px" });
+
+  const tabStrip = ui.row(
+    tabs.map(t => ui.btn(t.label, "device:tab", {
+      payload: { tab: t.id },
+      style: {
+        flex: "1",
+        background: _activeTab === t.id ? "#14b8a6" : "#1e293b",
+        color: _activeTab === t.id ? "#042f2e" : "#cbd5e1",
+        border: "none",
+        borderRadius: "6px",
+        padding: "5px 2px",
+        fontSize: "10px",
+        fontWeight: "700"
+      }
+    })),
+    { gap: "4px", padding: "0 10px 6px" }
+  );
+
+  const bodyNodes: ExtUiNode[] = [];
+  if (_isBusy) {
+    bodyNodes.push(ui.box([ui.text(`⏳ ${_busyLabel}`, { fontSize: "11px", color: "#bae6fd", margin: "0" })], {
+      background: "rgba(14,116,144,0.3)", borderRadius: "6px", padding: "6px 8px"
+    }));
+  }
+
+  // Memory / Alerts banner
+  const activeCaught = dev.caughtMemories.filter(m => !m.resolved);
+  if (activeCaught.length > 0) {
+    bodyNodes.push(ui.box([
+      ui.text("🚨 Caught Snooping Memory Active", { fontSize: "11px", fontWeight: "700", color: "#fecaca", margin: "0" }),
+      ui.text(activeCaught[0].detail, { fontSize: "10px", color: "#fee2e2", margin: "2px 0 6px" }),
+      ui.btn("Forgive / Clear Memory", "caught:resolve", {
+        payload: { contactId: cid, memId: activeCaught[0].id },
+        style: { background: "#991b1b", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" }
+      })
+    ], { background: "rgba(127,29,29,0.45)", border: "1px solid #ef4444", borderRadius: "8px", padding: "8px" }));
+  }
+
+  if (_activeTab === "notes") {
+    const notes = visibleEntries.filter(e => e.kind === "note");
+    if (notes.length === 0) {
+      bodyNodes.push(ui.text("No private notes yet. Tap Sync Today to generate today's diary.", { fontSize: "11px", color: "#94a3b8", padding: "12px", textAlign: "center" }));
+    }
+    for (let i = 0; i < notes.length; i++) {
+      const e = notes[i];
+      const kwNodes: ExtUiNode[] = (e.secretKeywords || []).map(kw =>
+        ui.btn(`🤫 ${kw}${e.resolved ? " ✓" : ""}`, "entry:resolve", {
+          payload: { contactId: cid, entryId: e.id },
+          style: { background: e.resolved ? "#14532d" : "#422006", color: "#fef3c7", border: "none", borderRadius: "999px", padding: "2px 7px", fontSize: "9px" }
+        })
+      );
+      bodyNodes.push(ui.box([
+        ui.row([
+          ui.text(e.title, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+          badgePill(e.mood || "note", "#334155")
+        ], { alignItems: "center", gap: "6px" }),
+        ui.text(`Day ${e.dayNum} • ${formatTsShort(e.createdAtTs)}`, { fontSize: "9px", color: "#94a3b8", margin: "2px 0 4px" }),
+        ui.text(e.body, { fontSize: "11px", color: "#e2e8f0", margin: "0 0 6px" }),
+        ...(kwNodes.length > 0 ? [ui.row(kwNodes, { gap: "4px", flexWrap: "wrap", marginBottom: "6px" })] : []),
+        ui.row([
+          ui.btn(e.read ? "Read ✓" : "Mark Read", "entry:read", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          }),
+          ui.btn(e.pinned ? "📌 Pinned" : "Pin", "entry:pin", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: e.pinned ? "#0f766e" : "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          }),
+          ui.btn("Delete", "entry:delete", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          })
+        ], { gap: "5px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px", border: "1px solid rgba(148,163,184,0.2)" }));
+    }
+  } else if (_activeTab === "drafts") {
+    const drafts = visibleEntries.filter(e => e.kind === "draft");
+    if (drafts.length === 0) {
+      bodyNodes.push(ui.text("No unsent drafts yet.", { fontSize: "11px", color: "#94a3b8", padding: "12px", textAlign: "center" }));
+    }
+    for (let i = 0; i < drafts.length; i++) {
+      const e = drafts[i];
+      bodyNodes.push(ui.box([
+        ui.row([
+          ui.text(`To: ${e.toName || "Unknown"}`, { fontSize: "11px", fontWeight: "700", color: "#fbbf24", flex: "1", margin: "0" }),
+          badgePill("Draft • Not sent", "#78350f", "#fde68a")
+        ], { alignItems: "center" }),
+        ui.text(e.body, { fontSize: "11px", color: "#f1f5f9", margin: "5px 0 6px" }),
+        ui.row([
+          ui.btn(e.read ? "Read ✓" : "Mark Read", "entry:read", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          }),
+          ui.btn("Delete", "entry:delete", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          })
+        ], { gap: "5px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px", border: "1px dashed rgba(251,191,36,0.4)" }));
+    }
+  } else if (_activeTab === "search") {
+    const searches = visibleEntries.filter(e => e.kind === "search");
+    if (searches.length === 0) {
+      bodyNodes.push(ui.text("No search history recorded yet.", { fontSize: "11px", color: "#94a3b8", padding: "12px", textAlign: "center" }));
+    }
+    for (let i = 0; i < searches.length; i++) {
+      const e = searches[i];
+      const list = (e.searches && e.searches.length > 0) ? e.searches : e.body.split("\n").filter(Boolean);
+      bodyNodes.push(ui.box([
+        ui.text(`Day ${e.dayNum} • Browser History`, { fontSize: "10px", fontWeight: "700", color: "#93c5fd", margin: "0 0 4px" }),
+        ...list.map(q => ui.text(`🔎 ${q}`, { fontSize: "11px", color: "#e2e8f0", margin: "2px 0" }))
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+    }
+  } else if (_activeTab === "trail") {
+    if (dev.trail.length === 0) {
+      bodyNodes.push(ui.text("No location trail yet. Moves reported by Mapr appear here automatically.", { fontSize: "11px", color: "#94a3b8", padding: "12px", textAlign: "center" }));
+    }
+    for (let i = 0; i < dev.trail.length; i++) {
+      const tr = dev.trail[i];
+      bodyNodes.push(ui.row([
+        ui.text(formatTsShort(tr.ts), { fontSize: "10px", color: "#94a3b8", width: "96px", margin: "0" }),
+        ui.text(`${tr.locationName}${tr.roomName ? " • " + tr.roomName : ""}`, { fontSize: "11px", color: "#e2e8f0", flex: "1", margin: "0" })
+      ], { padding: "6px 8px", background: "rgba(30,41,59,0.9)", borderRadius: "6px" }));
+    }
+  } else if (_activeTab === "vault") {
+    if (state.settings.mode === "game" && !dev.vaultUnlocked) {
+      bodyNodes.push(ui.box([
+        ui.text("🔒 Hidden Vault Locked", { fontSize: "12px", fontWeight: "700", color: "#fde68a", margin: "0" }),
+        ui.text("Unlocking the Vault raises suspicion (+20).", { fontSize: "10px", color: "#cbd5e1", margin: "3px 0 8px" }),
+        ui.btn("Crack Hidden Vault (+20% Suspicion)", "vault:unlock", {
+          payload: { contactId: cid },
+          style: { background: "#b45309", color: "#ffffff", border: "none", borderRadius: "6px", padding: "6px 10px", fontSize: "11px", fontWeight: "600" }
+        })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "10px" }));
+    } else {
+      if (state.settings.vaultPhotos) {
+        bodyNodes.push(ui.box([
+          ui.text("+ New Vault Photo", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+          ui.input("vault_hint", _lastVaultHint, "Optional scene hint (e.g. mirror selfie, late night)", {
+            style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "11px" }
+          }),
+          ...(adultOk ? [
+            ui.check("vault_adult", "Allow spicy / intimate (18+)", _vaultAdultDraft, "vault:toggle-adult", { style: { marginTop: "4px", fontSize: "10px", color: "#f9a8d4" } })
+          ] : []),
+          ui.btn("Generate Vault Photo", "vault:new-photo", {
+            disabled: _isBusy,
+            payload: { contactId: cid },
+            style: { marginTop: "6px", width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px", fontWeight: "600" }
+          })
+        ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+      }
+      const vaultEntries = visibleEntries.filter(e => e.kind === "vault");
+      if (vaultEntries.length === 0) {
+        bodyNodes.push(ui.text("No hidden vault items yet.", { fontSize: "11px", color: "#94a3b8", padding: "12px", textAlign: "center" }));
+      }
+      for (let i = 0; i < vaultEntries.length; i++) {
+        const e = vaultEntries[i];
+        const cardParts: ExtUiNode[] = [
+          ui.row([
+            ui.text(e.title, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+            ...(e.adultOnly ? [badgePill("18+", "#9d174d")] : [])
+          ], { alignItems: "center", marginBottom: "4px" })
+        ];
+        if (e.photo && state.settings.vaultPhotos) {
+          cardParts.push(buildVaultBridgeCard(cid, e));
+          if (e.photo.caption) {
+            cardParts.push(ui.text(e.photo.caption, { fontSize: "10px", color: "#cbd5e1", margin: "4px 0" }));
+          }
+          cardParts.push(ui.row([
+            ui.btn(e.photo.savedToGallery ? "Saved in Gallery ✓" : "Save Copy to Gallery", "vault:save-gallery", {
+              disabled: e.photo.savedToGallery,
+              payload: { contactId: cid, entryId: e.id },
+              style: { flex: "1", background: e.photo.savedToGallery ? "#14532d" : "#2563eb", color: "#fff", border: "none", borderRadius: "5px", padding: "4px 6px", fontSize: "9px", fontWeight: "600" }
+            }),
+            ui.btn("Reroll", "vault:reroll", {
+              payload: { contactId: cid, entryId: e.id },
+              style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "4px 8px", fontSize: "9px" }
+            }),
+            ui.btn("Delete", "entry:delete", {
+              payload: { contactId: cid, entryId: e.id },
+              style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "4px 8px", fontSize: "9px" }
+            })
+          ], { gap: "4px", marginTop: "4px" }));
+        } else {
+          cardParts.push(ui.text(e.body, { fontSize: "11px", color: "#e2e8f0", margin: "2px 0 6px" }));
+          cardParts.push(ui.btn("Delete", "entry:delete", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 8px", fontSize: "9px" }
+          }));
+        }
+        bodyNodes.push(ui.box(cardParts, { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+      }
+    }
+  }
+
+  // Sandbox helper to test Caught Snooping memory block directly.
+  if (state.settings.mode === "sandbox") {
+    bodyNodes.push(ui.row([
+      ui.btn("Simulate Caught (Memory Block)", "caught:simulate", {
+        payload: { contactId: cid },
+        style: { flex: "1", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" }
+      })
+    ], { marginTop: "6px" }));
+  }
+
+  return ui.col([
+    header,
+    tabStrip,
+    ui.col(bodyNodes, { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildSettingsScreen(state: HackMeState): ExtUiNode {
+  const s = state.settings;
+  const ig = s.integrations;
+  return ui.col([
+    ui.row([
+      ui.btn("‹ Back", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.text("HackMe Settings", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+
+    ui.col([
+      ui.box([
+        ui.text("Access Mode", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("Sandbox (Default)", "settings:mode", {
+            payload: { mode: "sandbox" },
+            style: { flex: "1", background: s.mode === "sandbox" ? "#0f766e" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px" }
+          }),
+          ui.btn("Game Mode", "settings:mode", {
+            payload: { mode: "game" },
+            style: { flex: "1", background: s.mode === "game" ? "#b45309" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px" }
+          })
+        ], { gap: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Clock Mode", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("Phone Clock", "settings:clock", {
+            payload: { clockMode: "phone" },
+            style: { flex: "1", background: state.clockMode === "phone" ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "11px" }
+          }),
+          ui.btn("Real Time", "settings:clock", {
+            payload: { clockMode: "real" },
+            style: { flex: "1", background: state.clockMode === "real" ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "11px" }
+          })
+        ], { gap: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Features", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.check("opt_slipup", "Slip-Up Detector (\"How did you know?\")", s.slipUpDetector, "settings:toggle", { changePayload: { key: "slipUpDetector" } }),
+        ui.check("opt_vault", "Hidden Vault Photos", s.vaultPhotos, "settings:toggle", { changePayload: { key: "vaultPhotos" } }),
+        ui.check("opt_adult", "Adult Vault Content (18+ gated)", s.adultVaultContent, "settings:toggle", { changePayload: { key: "adultVaultContent" } }),
+        ui.check("opt_auto_mid", "Auto-generate at midnight (experimental)", s.autoGenerateMidnight, "settings:toggle", { changePayload: { key: "autoGenerateMidnight" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Integrations", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.check("ig_mapr", "Mapr (Locations & Trail)", ig.mapr, "settings:ig", { changePayload: { key: "mapr" } }),
+        ui.check("ig_planr", "Planr (Birthday PIN Clues & Plans)", ig.planr, "settings:ig", { changePayload: { key: "planr" } }),
+        ui.check("ig_needr", "Needr (Mood & Search Flavor)", ig.needr, "settings:ig", { changePayload: { key: "needr" } }),
+        ui.check("ig_pulse", "Pulse (18+ Flavor)", ig.pulse, "settings:ig", { changePayload: { key: "pulse" } }),
+        ui.check("ig_zwrd", "ZWRD (Zero-Risk Time Hold)", ig.zwrd, "settings:ig", { changePayload: { key: "zwrd" } }),
+        ui.check("ig_tonic", "Tonic (Sleep / Intox Windows)", ig.tonic, "settings:ig", { changePayload: { key: "tonic" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Lorebook Data (<<<HACKME_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<HACKME_DATA>>> here...", {
+          style: { width: "100%", height: "80px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+        }),
+        ui.row([
+          ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+        ], { gap: "6px", marginTop: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.btn("Wipe All Traces & Purge Vault Images", "wipe:purge", {
+        style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "700" }
+      })
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+async function renderScreen(): Promise<void> {
+  if (!_isOpen) return;
+  const state = await loadState();
+  let root: ExtUiNode;
+  if (_screen === "settings") {
+    root = buildSettingsScreen(state);
+  } else if (_screen === "access" && _selectedCid) {
+    root = buildAccessScreen(state, _selectedCid);
+  } else if (_screen === "device" && _selectedCid) {
+    root = buildDeviceScreen(state, _selectedCid);
+  } else {
+    root = buildTargetsScreen(state);
+  }
+  await sendToHost({
+    type: "app:render",
+    appId: APP_ID,
+    windowTitle: "HackMe",
+    statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true },
+    containerStyle: { background: "#0f172a" },
+    root
+  });
+}
+
+// ============================================================================
+// Action Dispatcher
+// ============================================================================
+
+async function handleAppEvent(data: any): Promise<void> {
+  const actionId = String(data?.actionId || "");
+  const payload = data?.payload || data?.changePayload || {};
+  const drafts = data?.drafts || {};
+  const state = await loadState();
+
+  if (typeof drafts.vault_hint === "string") _lastVaultHint = drafts.vault_hint;
+  if (typeof drafts.lore_block === "string") _loreDataDraft = drafts.lore_block;
+
+  if (actionId === "noop") return;
+
+  if (actionId === "nav:targets") {
+    _screen = "targets";
+    _selectedCid = "";
+    _statusBanner = "";
+    await renderScreen();
+    return;
+  }
+  if (actionId === "nav:settings") {
+    _screen = "settings";
+    await renderScreen();
+    return;
+  }
+  if (actionId === "mode:toggle") {
+    state.settings.mode = state.settings.mode === "sandbox" ? "game" : "sandbox";
+    await saveState(state);
+    await pushAllContexts(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:mode") {
+    state.settings.mode = payload.mode === "game" ? "game" : "sandbox";
+    await saveState(state);
+    await pushAllContexts(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:clock") {
+    const nextMode = payload.clockMode === "real" ? "real" : "phone";
+    await convertClockMode(state, nextMode);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:toggle") {
+    const k = String(payload.key || "");
+    if (k === "slipUpDetector" || k === "vaultPhotos" || k === "adultVaultContent" || k === "autoGenerateMidnight") {
+      (state.settings as any)[k] = data?.value === true;
+      await saveState(state);
+      await pushAllContexts(state);
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "settings:ig") {
+    const k = String(payload.key || "");
+    if (k in state.settings.integrations) {
+      (state.settings.integrations as any)[k] = data?.value === true;
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "lore:export") {
+    _loreDataDraft = exportLorebookBlock(state);
+    toast("Exported <<<HACKME_DATA>>> block.", "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "lore:import") {
+    const n = importLorebookBlock(state, _loreDataDraft);
+    await saveState(state);
+    toast(n > 0 ? `Imported ${n} record(s).` : "No valid <<<HACKME_DATA>>> block found.", n > 0 ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "wipe:all") {
+    await wipeAllTraces(false);
+    return;
+  }
+  if (actionId === "wipe:purge") {
+    await wipeAllTraces(true);
+    return;
+  }
+
+  if (actionId === "target:open") {
+    const cid = String(payload.contactId || "");
+    if (!cid) return;
+    _selectedCid = cid;
+    _statusBanner = "";
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    if (isDeviceAccessible(state, dev)) {
+      _screen = "device";
+    } else {
+      _screen = "access";
+    }
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "device:tab") {
+    const tab = String(payload.tab || "notes") as DeviceTab;
+    if (["notes", "drafts", "search", "trail", "vault"].includes(tab)) {
+      _activeTab = tab;
+      await renderScreen();
+    }
+    return;
+  }
+
+  if (actionId === "device:sync") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (cid) await generateDailyBundle(cid);
+    return;
+  }
+
+  if (actionId === "access:sneak") {
+    const cid = String(payload.contactId || _selectedCid);
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const win = evaluatePhysicalWindow(state, cid);
+    if (!win.allowed) {
+      toast("No physical sneak-peek window right now.", "warning");
+      return;
+    }
+    const busted = await addSuspicion(state, cid, dev, win.risk, "sneaking a look at their unlocked phone");
+    if (!busted) {
+      dev.accessLevel = "physical_session";
+      dev.accessExpiresAtTs = getNowTs(state) + PHYSICAL_SESSION_MIN;
+      await saveState(state);
+      _screen = "device";
+      toast(`Opened device (${win.risk > 0 ? "+" + win.risk + "% suspicion" : "zero risk"}).`, "success");
+    }
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "access:pin") {
+    const cid = String(payload.contactId || _selectedCid);
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const nowTs = getNowTs(state);
+    if (dev.lockoutUntilTs !== null && nowTs < dev.lockoutUntilTs) {
+      toast("Device is locked out.", "warning");
+      return;
+    }
+    const guess = String(drafts.pin_guess || "").replace(/[^0-9]/g, "");
+    if (guess.length !== dev.pinCode.length) {
+      toast(`Enter exactly ${dev.pinCode.length} digits.`, "warning");
+      return;
+    }
+    if (guess === dev.pinCode) {
+      dev.accessLevel = "physical_session";
+      dev.accessExpiresAtTs = nowTs + PHYSICAL_SESSION_MIN;
+      dev.pinGuesses = [];
+      await saveState(state);
+      _screen = "device";
+      toast("PIN cracked!", "success");
+    } else {
+      const fb = evalPinGuess(dev.pinCode, guess);
+      dev.pinGuesses.unshift({ guess, exact: fb.exact, misplaced: fb.misplaced });
+      if (dev.pinGuesses.length >= MAX_PIN_GUESSES) {
+        dev.lockoutUntilTs = nowTs + PIN_LOCKOUT_MIN;
+      }
+      await addSuspicion(state, cid, dev, 20, "guessing the passcode on their phone");
+    }
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "access:phish") {
+    const cid = String(payload.contactId || _selectedCid);
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const prof = ensureProfile(state, cid);
+    const basePct = prof.techSavvy === "low" ? 75 : (prof.techSavvy === "mid" ? 50 : 25);
+    const tonic = state.settings.integrations.tonic ? _tonicById[cid] : null;
+    const bonus = (tonic && Number(tonic.intox) >= 35) ? 20 : 0;
+    const roll = hashString(`phish:${cid}:${Date.now()}`) % 100;
+    const accepted = roll < (basePct + bonus);
+    try {
+      await callHostRpc("appendThreadMessages", {
+        contactId: cid,
+        messages: [{ from: "persona", text: "Hey, sent you that photo album link — tap to sync it so you can see the pictures." }],
+        triggerReply: true,
+        replyNote: accepted
+          ? "They casually tap the link without realizing it mirrors their phone."
+          : "They find the link suspicious and refuse to tap it.",
+        locationChat: false
+      }, 8000);
+    } catch {}
+    if (accepted) {
+      dev.accessLevel = "remote_mirror";
+      await saveState(state);
+      _screen = "device";
+      toast("Sync link accepted! Remote Mirror active.", "success");
+    } else {
+      await addSuspicion(state, cid, dev, 25, "sending a suspicious device sync link");
+      toast("Link refused (+25% suspicion).", "warning");
+    }
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "access:clear-logs") {
+    const cid = String(payload.contactId || _selectedCid);
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    dev.suspicion = Math.max(0, dev.suspicion - 15);
+    await saveState(state);
+    await pushAllContexts(state);
+    toast("Cleared device logs (-15% suspicion).", "info");
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "caught:simulate") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!cid) return;
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    await triggerCaughtSnooping(state, cid, dev, "checking their private phone without permission", _activeTab === "vault" && isAdultAllowedForContact(state, cid));
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "caught:resolve") {
+    const cid = String(payload.contactId || _selectedCid);
+    const memId = String(payload.memId || "");
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    for (let i = 0; i < dev.caughtMemories.length; i++) {
+      if (dev.caughtMemories[i].id === memId) dev.caughtMemories[i].resolved = true;
+    }
+    await saveState(state);
+    await pushAllContexts(state);
+    toast("Memory marked resolved.", "info");
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "entry:read") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const e = dev.entries.find(x => x.id === eid);
+    if (e) {
+      e.read = true;
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+
+  if (actionId === "entry:pin") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const e = dev.entries.find(x => x.id === eid);
+    if (e) {
+      e.pinned = !e.pinned;
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+
+  if (actionId === "entry:resolve") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const e = dev.entries.find(x => x.id === eid);
+    if (e) {
+      e.resolved = !e.resolved;
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+
+  if (actionId === "entry:delete") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const idx = dev.entries.findIndex(x => x.id === eid);
+    if (idx !== -1) {
+      const removed = dev.entries.splice(idx, 1)[0];
+      if (removed.photo && removed.photo.msgId) {
+        await deleteVaultImageFromHost(removed.photo.msgId);
+      }
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+
+  if (actionId === "vault:unlock") {
+    const cid = String(payload.contactId || _selectedCid);
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const busted = await addSuspicion(state, cid, dev, 20, "cracking open their locked Hidden Vault", isAdultAllowedForContact(state, cid));
+    if (!busted) {
+      dev.vaultUnlocked = true;
+      await saveState(state);
+      toast("Hidden Vault unlocked (+20% suspicion).", "warning");
+    }
+    await renderScreen();
+    return;
+  }
+
+  if (actionId === "vault:toggle-adult") {
+    _vaultAdultDraft = data?.value === true;
+    return;
+  }
+
+  if (actionId === "vault:new-photo") {
+    const cid = String(payload.contactId || _selectedCid);
+    const hint = safeStr(drafts.vault_hint || _lastVaultHint, 200);
+    _lastVaultHint = "";
+    await generateVaultPhotoEntry(cid, hint, _vaultAdultDraft);
+    return;
+  }
+
+  if (actionId === "vault:start-gen" || actionId === "vault:view-fallback") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    await triggerVaultPhotoGen(cid, eid, false);
+    return;
+  }
+
+  if (actionId === "vault:reroll") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    await triggerVaultPhotoGen(cid, eid, true);
+    return;
+  }
+
+  if (actionId === "vault:cycle-aspect") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const e = dev.entries.find(x => x.id === eid);
+    if (e && e.photo) {
+      e.photo.aspect = e.photo.aspect === "V" ? "S" : (e.photo.aspect === "S" ? "H" : "V");
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+
+  if (actionId === "vault:save-gallery") {
+    const cid = String(payload.contactId || _selectedCid);
+    const eid = String(payload.entryId || "");
+    await saveVaultPhotoToGallery(cid, eid);
+    return;
+  }
+}
+
+// ============================================================================
+// Incoming Message Router & Initialization
+// ============================================================================
+
+async function onMessage(msg: any): Promise<void> {
+  if (!msg || typeof msg !== "object") return;
+  const type = String(msg.type || "");
+
+  if (type === "host:ready" || type === "naiphone:core:ready") {
+    _hostScriptId = String(msg.coreScriptId || msg.senderScriptId || _hostScriptId);
+    _hostConnected = true;
+    if (typeof msg.adultContentEnabled === "boolean") _adultContent = msg.adultContentEnabled;
+    await registerApp();
+    return;
+  }
+
+  if (type === "app:registered") {
+    _hostConnected = true;
+    await refreshContactsAndAdult();
+    await refreshLoreTags();
+    await registerInstructions();
+    const state = await loadState();
+    await reconcileBranchUndo(state);
+    await pushAllContexts(state);
+    try {
+      const clk = await callHostRpc<any>("getClockState", {}, 5000);
+      if (clk && clk.clock) {
+        _clock.enabled = clk.clock.enabled !== false;
+        _clock.currTimestamp = Number(clk.currTimestamp) || _clock.currTimestamp;
+        _clock.hour = Number(clk.clock.hour) || _clock.hour;
+        _clock.minute = Number(clk.clock.minute) || _clock.minute;
+        _clock.formatted = String(clk.clock.formatted || _clock.formatted);
+      }
+    } catch {}
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  if (type === "rpc:response") {
+    const reqId = String(msg.requestId || "");
+    const pending = _pendingRpcs.get(reqId);
+    if (!pending) return;
+    _pendingRpcs.delete(reqId);
+    clearScriptTimer(pending.timer);
+    if (msg.ok) pending.resolve(msg.result);
+    else pending.reject(new Error(String(msg.error || "RPC failed")));
+    return;
+  }
+
+  if (type === "app:open") {
+    _isOpen = true;
+    if (msg.context && typeof msg.context.adultContentEnabled === "boolean") {
+      _adultContent = msg.context.adultContentEnabled;
+    }
+    await refreshContactsAndAdult();
+    const state = await loadState();
+    await reconcileBranchUndo(state);
+    await renderScreen();
+    return;
+  }
+
+  if (type === "app:open-settings") {
+    _isOpen = true;
+    _screen = "settings";
+    await renderScreen();
+    return;
+  }
+
+  if (type === "app:leave") {
+    _isOpen = false;
+    return;
+  }
+
+  if (type === "app:event") {
+    await handleAppEvent(msg);
+    return;
+  }
+
+  if (type === "host:adult-changed") {
+    await handleAdultChanged(msg.adultContentEnabled === true);
+    return;
+  }
+
+  if (type === "naiphone:clock:tick") {
+    await handleClockTick(msg);
+    return;
+  }
+
+  if (type === "naiphone:narrative:passage") {
+    await handleNarrativePassage(msg);
+    return;
+  }
+
+  if (type === "naiphone:persona:changed") {
+    await handlePersonaChanged(msg);
+    return;
+  }
+
+  if (type === "naiphone:location:invalidated") {
+    await handleLocationInvalidated(msg);
+    return;
+  }
+
+  if (type === "naiphone:contacts:changed") {
+    await handleContactsChanged();
+    return;
+  }
+
+  if (type === "naiphone:gallery:purged") {
+    await handleGalleryPurged(msg);
+    return;
+  }
+
+  if (type === "naiphone:time:holdChanged") {
+    _timeHold = {
+      held: msg.held === true,
+      movableIds: Array.isArray(msg.hold?.movableIds) ? msg.hold.movableIds.map(String) : []
+    };
+    return;
+  }
+
+  if (type === "naiphone:plans:pushSnapshot" || type === "naiphone:plans:result") {
+    const plans = Array.isArray(msg.plans) ? msg.plans : [];
+    const bdays: Record<string, string> = {};
+    const up: Record<string, string[]> = {};
+    for (let i = 0; i < plans.length; i++) {
+      const pl = plans[i];
+      if (!pl) continue;
+      const attendees: string[] = Array.isArray(pl.attendeeIds) ? pl.attendeeIds.map(String) : (pl.contactId ? [String(pl.contactId)] : []);
+      for (let j = 0; j < attendees.length; j++) {
+        const cid = attendees[j];
+        if (pl.kind === "birthday" && /^[0-9]{2}-[0-9]{2}$/.test(String(pl.monthDay || ""))) {
+          bdays[cid] = String(pl.monthDay);
+        }
+        if (pl.title) {
+          if (!up[cid]) up[cid] = [];
+          if (up[cid].length < 4) up[cid].push(safeStr(pl.title, 60));
+        }
+      }
+    }
+    if (Object.keys(bdays).length > 0) Object.assign(_planrBirthdays, bdays);
+    if (Object.keys(up).length > 0) _planrUpcomingByChar = up;
+    return;
+  }
+
+  if (type === "naiphone:needs:pushSnapshot") {
+    if (msg.characterId && msg.needs) _needrById[String(msg.characterId)] = msg.needs;
+    else if (msg.needsByChar && typeof msg.needsByChar === "object") Object.assign(_needrById, msg.needsByChar);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:pushSnapshot") {
+    if (msg.characterId) _pulseById[String(msg.characterId)] = { arousal: Number(msg.arousal) || 0, stage: String(msg.stage || "calm") };
+    return;
+  }
+
+  if (type === "naiphone:tonic:pushSnapshot") {
+    if (msg.characterId) {
+      _tonicById[String(msg.characterId)] = {
+        intox: Number(msg.intox) || 0,
+        sleepState: String(msg.sleepState || "awake")
+      };
+    }
+    return;
+  }
+
+  if (type === "naiphone:hackme:query") {
+    const reqId = String(msg.requestId || "");
+    const fromId = String(msg.senderScriptId || "");
+    const cid = String(msg.characterId || "");
+    const state = await loadState();
+    const dev = cid ? ensureDevice(state, _persona.personaId, cid) : null;
+    if (fromId) {
+      await sendToHost({
+        type: "naiphone:hackme:result",
+        targetScriptId: fromId,
+        requestId: reqId,
+        ok: Boolean(dev),
+        data: dev ? {
+          accessLevel: dev.accessLevel,
+          suspicion: dev.suspicion,
+          caughtCount: dev.caughtMemories.filter(m => !m.resolved).length
+        } : null
+      });
+    }
+    return;
+  }
+}
+
+(async function initHackMe() {
+  try {
+    if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
+      api.v1.messaging.onMessage((msg: any) => {
+        void onMessage(msg);
+      });
+    }
+  } catch {}
+  try {
+    if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+      api.v1.hooks.register("onHistoryNavigated", () => {
+        void (async () => {
+          const state = await loadState();
+          await reconcileBranchUndo(state);
+          await pushAllContexts(state);
+          if (_isOpen) await renderScreen();
+        })();
+      });
+    }
+  } catch {}
+  await loadState();
+  await sendToHost({ type: "host:discover" });
+})();

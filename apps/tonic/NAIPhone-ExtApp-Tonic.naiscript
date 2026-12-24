@@ -1,0 +1,2794 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-tonic
+name: NAIPhone ExtApp — Tonic
+createdAt: 1797610000000
+updatedAt: 1797610000000
+version: 1.0.0
+author: NAIPhone
+description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
+memoryLimit: 12
+---*/
+
+// ============================================================================
+// Tonic 1.0.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.19 / hooks 1.9)
+// All-ages core (adultOnly: false) with 3-check adult gate for intimate items,
+// Pulse integration, adult visual tags, and tonic_intimate context slot.
+// Defaults to Free Sandbox cabinet with opt-in Clickr Credit economy mode.
+// ============================================================================
+
+const APP_ID = "tonic";
+const APP_VERSION = "1.0.0";
+const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
+const PROTAGONIST_ID = "__PROTAGONIST__";
+const STORAGE_KEY_STATE = "tonic_state_v1";
+const STORAGE_KEY_PASSAGES = "tonic_passages_v1";
+
+const CONTEXT_SLOT_STATE = "tonic_state";
+const CONTEXT_SLOT_CUE = "tonic_cue";
+const CONTEXT_SLOT_INTIMATE = "tonic_intimate";
+const CONTEXT_PRIORITY_STATE = 45;
+const CONTEXT_PRIORITY_CUE = 46;
+const CONTEXT_PRIORITY_INTIMATE = 49;
+
+const TONIC_DATA_START = "<<<TONIC_DATA>>>";
+const TONIC_DATA_END = "<<<END_TONIC_DATA>>>";
+
+const MAX_ACTIVE_EFFECTS = 4;
+const MAX_STACKS = 3;
+const MAX_ROOM_AURAS = 2;
+const MAX_APPLIED_PASSAGES = 60;
+const LARGE_SKIP_MIN = 120;
+const GROGGY_MIN = 25;
+const CUE_TTL_MIN = 15;
+const BATH_WASH_RE = /\b(?:bath|bathroom|shower|spa|pool|swim|swimming|hot tub|tub)\b/i;
+
+// ============================================================================
+// Types
+// ============================================================================
+
+type AlcoholTolerance = "non_drinker" | "lightweight" | "normal" | "heavy" | "immune";
+type SleepProfile = "light" | "normal" | "heavy";
+type DrugSensitivity = "low" | "normal" | "high";
+type SleepState = "awake" | "drowsy" | "light_sleep" | "deep_sleep" | "exhausted_collapse";
+type ItemTier = "grounded" | "drink" | "fantasy" | "intimate";
+type ItemDelivery = "consume" | "drink" | "topical" | "aura";
+type ScreenId = "dashboard" | "detail" | "cabinet" | "settings";
+
+type TonicCatalogItem = {
+  id: string;
+  name: string;
+  emoji: string;
+  tier: ItemTier;
+  delivery: ItemDelivery;
+  price: number;
+  onsetMin: number;
+  peakMin: number;
+  fadeMin: number;
+  defaultZone?: string;
+  intoxDelta?: number;
+  sleepDepthDelta?: number;
+  hangoverReliefMin?: number;
+  cueText: string;
+  visualTags: string[];
+  adultVisualTags?: string[];
+  pulse?: {
+    scaleMods?: { drive?: number; focus?: number; risk?: number; sensitivity?: number; toyResponse?: number };
+    traitsAdd?: string[];
+    erogenousAdd?: string[];
+    excitationBurst?: number;
+    brakeRelease?: { kind: "focus" | "risk"; delta: number };
+    empathyLink?: boolean;
+  };
+  afterEffect?: "crash" | "mild_hangover" | "none";
+  isCustom?: boolean;
+};
+
+type ActiveSubstance = {
+  instanceId: string;
+  itemId: string;
+  appliedById: string;
+  aware: boolean;
+  stacks: number;
+  zone: string;
+  appliedAtTs: number;
+  onsetEndTs: number;
+  peakEndTs: number;
+  fadeEndTs: number;
+  pausedOnsetMin: number;
+  pausedPeakMin: number;
+  pausedFadeMin: number;
+  peakEventFired: boolean;
+};
+
+type FrozenBankItem = {
+  itemId: string;
+  appliedById: string;
+  aware: boolean;
+  zone: string;
+  intoxDelta: number;
+};
+
+type CharTonicRecord = {
+  intox: number;
+  peakIntox: number;
+  lastDrinkTs: number | null;
+  hangoverLevel: "none" | "mild" | "severe";
+  hangoverUntilTs: number | null;
+  pausedHangoverMin: number;
+  sleepState: SleepState;
+  sleepDepth: number;
+  asleepSinceTs: number | null;
+  lastDisturbTs: number | null;
+  groggyUntilTs: number | null;
+  pausedGroggyMin: number;
+  activeEffects: ActiveSubstance[];
+  frozenBank: FrozenBankItem[];
+  pendingCue: { text: string; adultOnly: boolean; expiresAtTs: number } | null;
+  controlEpoch: number;
+  lastManualClearEpoch: number;
+};
+
+type RoomAuraRecord = {
+  auraId: string;
+  itemId: string;
+  locationId: string;
+  roomName: string;
+  deployedById: string;
+  deployedAtTs: number;
+  expiresAtTs: number;
+  pausedRemainingMin: number;
+};
+
+type AppliedPassageRecord = {
+  hash: string;
+  personaId: string;
+  msgIds: string[];
+  snapshots: Record<string, {
+    intox: number;
+    peakIntox: number;
+    sleepState: SleepState;
+    sleepDepth: number;
+    groggyUntilTs: number | null;
+    hangoverLevel: "none" | "mild" | "severe";
+    hangoverUntilTs: number | null;
+  }>;
+};
+
+type TonicProfile = {
+  alcoholTolerance: AlcoholTolerance;
+  sleepProfile: SleepProfile;
+  drugSensitivity: DrugSensitivity;
+  limits: string[];
+  note: string;
+};
+
+type TonicState = {
+  schemaVersion: 1;
+  clockMode: "phone" | "real";
+  settings: {
+    drinkingAge: number;
+    fantasyEnabled: boolean;
+    adultItemsEnabled: boolean;
+    autoDetectPassages: boolean;
+    visualTags: boolean;
+    useClickrShop: boolean;
+    showChatButton: boolean;
+    integrations: {
+      pulse: boolean;
+      needr: boolean;
+      mapr: boolean;
+      dressr: boolean;
+      zwrd: boolean;
+    };
+  };
+  profiles: Record<string, TonicProfile>;
+  customItems: TonicCatalogItem[];
+  personas: Record<string, {
+    chars: Record<string, CharTonicRecord>;
+    roomAuras: RoomAuraRecord[];
+    auraExposure: Record<string, Record<string, number>>;
+    mutedThreads: string[];
+  }>;
+  appliedPassages: AppliedPassageRecord[];
+};
+
+type ExtUiNode = {
+  kind:
+    | "column"
+    | "row"
+    | "box"
+    | "collapsibleSection"
+    | "text"
+    | "image"
+    | "button"
+    | "textInput"
+    | "multilineTextInput"
+    | "numberInput"
+    | "sliderInput"
+    | "checkboxInput";
+  id?: string;
+  text?: string;
+  title?: string;
+  label?: string;
+  src?: string;
+  alt?: string;
+  iconId?: string;
+  placeholder?: string;
+  initialValue?: any;
+  initialCollapsed?: boolean;
+  disabled?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  style?: Record<string, any>;
+  actionId?: string;
+  submitActionId?: string;
+  changeActionId?: string;
+  fieldKey?: string;
+  keepTyped?: boolean;
+  immediate?: boolean;
+  closeModalId?: string;
+  payload?: any;
+  changePayload?: any;
+  content?: ExtUiNode[];
+};
+
+// ============================================================================
+// Built-In Catalog (15 items across 4 tiers)
+// ============================================================================
+
+const BUILTIN_CATALOG: TonicCatalogItem[] = [
+  // Drinks (drinking-age gated)
+  {
+    id: "drink_light", name: "Light Drink (Beer/Cider)", emoji: "🍺", tier: "drink", delivery: "drink",
+    price: 15, onsetMin: 15, peakMin: 40, fadeMin: 35, intoxDelta: 14,
+    cueText: "lightly buzzed from a drink", visualTags: ["light blush"]
+  },
+  {
+    id: "drink_standard", name: "Wine / Cocktail", emoji: "🍷", tier: "drink", delivery: "drink",
+    price: 25, onsetMin: 15, peakMin: 50, fadeMin: 45, intoxDelta: 22,
+    cueText: "warmed and loosened by a cocktail", visualTags: ["blush"]
+  },
+  {
+    id: "drink_strong", name: "Neat Spirit / Shot", emoji: "🥃", tier: "drink", delivery: "drink",
+    price: 40, onsetMin: 10, peakMin: 55, fadeMin: 55, intoxDelta: 34,
+    cueText: "hit by a strong wave of alcohol", visualTags: ["drunk", "blush"]
+  },
+  // Grounded (all-ages)
+  {
+    id: "coffee", name: "Espresso / Coffee", emoji: "☕", tier: "grounded", delivery: "consume",
+    price: 15, onsetMin: 10, peakMin: 90, fadeMin: 60, sleepDepthDelta: -30, afterEffect: "crash",
+    cueText: "alert and caffeinated", visualTags: []
+  },
+  {
+    id: "energy_drink", name: "Energy Drink", emoji: "⚡", tier: "grounded", delivery: "consume",
+    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 60, sleepDepthDelta: -45, afterEffect: "crash",
+    cueText: "wired and jittery with caffeine", visualTags: []
+  },
+  {
+    id: "chamomile_tea", name: "Chamomile Tea", emoji: "🍵", tier: "grounded", delivery: "consume",
+    price: 12, onsetMin: 15, peakMin: 60, fadeMin: 45, sleepDepthDelta: 22,
+    cueText: "warm, relaxed, and softly sleepy", visualTags: ["relaxed"]
+  },
+  {
+    id: "electrolytes", name: "Water & Electrolytes", emoji: "💧", tier: "grounded", delivery: "consume",
+    price: 10, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 120,
+    cueText: "rehydrated and clearing up", visualTags: []
+  },
+  {
+    id: "massage_oil", name: "Warm Massage Oil", emoji: "🧴", tier: "grounded", delivery: "topical",
+    price: 30, onsetMin: 5, peakMin: 45, fadeMin: 45, defaultZone: "back",
+    cueText: "skin slick and warm with soothing massage oil", visualTags: ["glossy skin"]
+  },
+  {
+    id: "scented_candle", name: "Calming Scented Candle", emoji: "🕯️", tier: "grounded", delivery: "aura",
+    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 30,
+    cueText: "soothed by warm scented candlelight in the room", visualTags: []
+  },
+  // Fantasy (opt-in toggle)
+  {
+    id: "stamina_tonic", name: "Stamina Tonic", emoji: "✨", tier: "fantasy", delivery: "consume",
+    price: 60, onsetMin: 5, peakMin: 120, fadeMin: 60, sleepDepthDelta: -50, hangoverReliefMin: 240,
+    cueText: "brimming with clear magical stamina", visualTags: []
+  },
+  {
+    id: "slumber_mist", name: "Slumber Mist", emoji: "🌫️", tier: "fantasy", delivery: "aura",
+    price: 75, onsetMin: 10, peakMin: 90, fadeMin: 45, sleepDepthDelta: 45,
+    cueText: "heavy dreamy mist tugging eyelids shut", visualTags: ["sleepy", "half-closed eyes"]
+  },
+  // Intimate (3-check adult gate + adultItemsEnabled)
+  {
+    id: "warming_gel", name: "Warming Gel", emoji: "🔥", tier: "intimate", delivery: "topical",
+    price: 45, onsetMin: 5, peakMin: 45, fadeMin: 40, defaultZone: "thighs",
+    cueText: "tingling warmth spreading across applied skin",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["sweat sheen", "glossy skin"],
+    pulse: {
+      scaleMods: { sensitivity: 1.35, toyResponse: 1.25 },
+      erogenousAdd: ["thighs", "neck"],
+      excitationBurst: 12
+    }
+  },
+  {
+    id: "aphrodisiac_tea", name: "Heat-Inducing Tea", emoji: "🫖", tier: "intimate", delivery: "consume",
+    price: 80, onsetMin: 20, peakMin: 75, fadeMin: 45,
+    cueText: "deep flushing heat pulsing gently through the body",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["sweat sheen", "heavy breathing"],
+    pulse: {
+      scaleMods: { drive: 1.45, focus: 0.70, sensitivity: 1.30 },
+      traitsAdd: ["heat_cycle"],
+      excitationBurst: 16,
+      brakeRelease: { kind: "focus", delta: 15 }
+    }
+  },
+  {
+    id: "pheromone_mist", name: "Pheromone Mist", emoji: "💜", tier: "intimate", delivery: "aura",
+    price: 90, onsetMin: 15, peakMin: 90, fadeMin: 45,
+    cueText: "sweet intoxicating scent lowering poise in the room",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["sweat sheen"],
+    pulse: {
+      scaleMods: { drive: 1.35, risk: 0.75, focus: 0.80 },
+      traitsAdd: ["pheromone_aura"]
+    }
+  },
+  {
+    id: "empathy_draught", name: "Empathy Draught", emoji: "💞", tier: "intimate", delivery: "consume",
+    price: 120, onsetMin: 15, peakMin: 60, fadeMin: 45,
+    cueText: "faint sympathetic link echoing shared physical warmth",
+    visualTags: ["flushed cheeks"],
+    adultVisualTags: ["glowing markings"],
+    pulse: {
+      scaleMods: { sensitivity: 1.25, focus: 0.85 },
+      empathyLink: true
+    }
+  }
+];
+
+const TOLERANCE_MULT: Record<AlcoholTolerance, { gain: number; decay: number }> = {
+  non_drinker: { gain: 0, decay: 1.0 },
+  lightweight: { gain: 1.5, decay: 0.8 },
+  normal: { gain: 1.0, decay: 1.0 },
+  heavy: { gain: 0.65, decay: 1.3 },
+  immune: { gain: 0, decay: 2.0 }
+};
+
+const SENSITIVITY_MULT: Record<DrugSensitivity, number> = {
+  low: 0.75,
+  normal: 1.0,
+  high: 1.3
+};
+
+const SLEEP_PROFILE_BONUS: Record<SleepProfile, number> = {
+  light: -10,
+  normal: 0,
+  heavy: 15
+};
+
+const STACK_MULT = [0, 1.0, 1.35, 1.60];
+
+// ============================================================================
+// Runtime State
+// ============================================================================
+
+let _hostScriptId = "";
+let _hostConnected = false;
+let _isOpen = false;
+let _stateCache: TonicState | null = null;
+let _saveQueue: Promise<void> = Promise.resolve();
+let _rpcSeq = 0;
+let _idSeq = 1;
+const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }> = new Map();
+
+let _contacts: any[] = [];
+let _adultContent = false;
+let _adultById: Record<string, boolean> = {};
+let _persona: { personaId: string; displayName: string } = { personaId: PROTAGONIST_ID, displayName: "Player" };
+let _clock = { enabled: true, currTimestamp: 0, hour: 9, minute: 0, formatted: "09:00" };
+let _timeHold: { held: boolean; movableIds: string[] } = { held: false, movableIds: [] };
+
+let _locById: Record<string, any> = {};
+let _seenFirstLoc: Record<string, boolean> = {};
+let _needrById: Record<string, any> = {};
+let _pulseLimitsById: Record<string, string[]> = {};
+let _loreTagsById: Record<string, Partial<TonicProfile>> = {};
+let _pushedPulseModIds: Set<string> = new Set();
+let _pushedPulseLinkIds: Set<string> = new Set();
+let _lastThawEntries: Array<{ characterId: string; summary: string }> = [];
+
+let _screen: ScreenId = "dashboard";
+let _selectedCid = "";
+let _cabinetFilter: ItemTier | "custom" = "grounded";
+let _applyTargetCid = "";
+let _applyAware = true;
+let _applyZone = "back";
+let _loreDataDraft = "";
+let _lastQuickThreadId = "";
+let _lastQuickMemberIds: string[] = [];
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+function getOwnScriptId(): string {
+  try {
+    const sid = (api.v1 as any).script?.id;
+    if (typeof sid === "string" && sid.trim()) return sid.trim();
+  } catch {}
+  return "naiphone-ext-tonic";
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return lo;
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+function safeStr(v: any, maxLen: number = 240): string {
+  if (v === null || v === undefined) return "";
+  return String(v).trim().slice(0, maxLen);
+}
+
+function nextId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${++_idSeq}`;
+}
+
+function hashString(input: string): string {
+  const s = String(input || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function setScriptTimer(fn: () => void, ms: number): any {
+  try {
+    if (api && api.v1 && api.v1.timers && typeof api.v1.timers.setTimeout === "function") {
+      return api.v1.timers.setTimeout(fn, ms);
+    }
+  } catch {}
+  return setTimeout(fn, ms);
+}
+
+function clearScriptTimer(handle: any): void {
+  if (!handle) return;
+  const doClear = (id: any) => {
+    try {
+      if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
+        api.v1.timers.clearTimeout(id);
+        return;
+      }
+    } catch {}
+    try { clearTimeout(id); } catch {}
+  };
+  if (typeof handle.then === "function") handle.then(doClear).catch(() => {});
+  else doClear(handle);
+}
+
+function nowRealMinutes(): number {
+  return Math.floor(Date.now() / 60000);
+}
+
+function getNowTs(state?: TonicState | null): number {
+  const st = state || _stateCache;
+  if (st && st.clockMode === "real") return nowRealMinutes();
+  if (_clock && _clock.enabled && Number.isFinite(_clock.currTimestamp) && _clock.currTimestamp > 0) {
+    return Math.floor(_clock.currTimestamp);
+  }
+  return nowRealMinutes();
+}
+
+function toast(msg: string, type: "info" | "success" | "warning" | "error" = "info"): void {
+  try {
+    if (api && api.v1 && api.v1.ui && typeof api.v1.ui.toast === "function") {
+      api.v1.ui.toast(msg, { type });
+    }
+  } catch {}
+}
+
+function threadIdFor(a: string, b: string): string {
+  return [String(a || PROTAGONIST_ID), String(b || "")].sort().join("_");
+}
+
+function normalizeLimit(s: string): string {
+  return String(s || "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function getAllCatalogItems(state: TonicState): TonicCatalogItem[] {
+  return BUILTIN_CATALOG.concat(Array.isArray(state.customItems) ? state.customItems : []);
+}
+
+function getCatalogItem(state: TonicState, itemId: string): TonicCatalogItem | null {
+  const all = getAllCatalogItems(state);
+  for (let i = 0; i < all.length; i++) {
+    if (all[i].id === itemId) return all[i];
+  }
+  return null;
+}
+
+// ============================================================================
+// State & Storage
+// ============================================================================
+
+function defaultState(): TonicState {
+  return {
+    schemaVersion: 1,
+    clockMode: "phone",
+    settings: {
+      drinkingAge: 21,
+      fantasyEnabled: true,
+      adultItemsEnabled: true,
+      autoDetectPassages: true,
+      visualTags: true,
+      useClickrShop: false,
+      showChatButton: true,
+      integrations: {
+        pulse: true,
+        needr: true,
+        mapr: true,
+        dressr: true,
+        zwrd: true
+      }
+    },
+    profiles: {},
+    customItems: [],
+    personas: {},
+    appliedPassages: []
+  };
+}
+
+function defaultProfile(cid: string): TonicProfile {
+  const tag = _loreTagsById[cid] || {};
+  return {
+    alcoholTolerance: tag.alcoholTolerance || "normal",
+    sleepProfile: tag.sleepProfile || "normal",
+    drugSensitivity: tag.drugSensitivity || "normal",
+    limits: Array.isArray(tag.limits) ? tag.limits.slice(0, 8) : [],
+    note: tag.note || ""
+  };
+}
+
+function defaultCharRecord(): CharTonicRecord {
+  return {
+    intox: 0,
+    peakIntox: 0,
+    lastDrinkTs: null,
+    hangoverLevel: "none",
+    hangoverUntilTs: null,
+    pausedHangoverMin: 0,
+    sleepState: "awake",
+    sleepDepth: 0,
+    asleepSinceTs: null,
+    lastDisturbTs: null,
+    groggyUntilTs: null,
+    pausedGroggyMin: 0,
+    activeEffects: [],
+    frozenBank: [],
+    pendingCue: null,
+    controlEpoch: 0,
+    lastManualClearEpoch: 0
+  };
+}
+
+function ensureProfile(state: TonicState, cid: string): TonicProfile {
+  if (!state.profiles[cid]) state.profiles[cid] = defaultProfile(cid);
+  return state.profiles[cid];
+}
+
+function ensurePersona(state: TonicState, personaId?: string) {
+  const pid = String(personaId || _persona.personaId || PROTAGONIST_ID);
+  if (!state.personas[pid]) {
+    state.personas[pid] = { chars: {}, roomAuras: [], auraExposure: {}, mutedThreads: [] };
+  }
+  const p = state.personas[pid];
+  if (!p.chars) p.chars = {};
+  if (!Array.isArray(p.roomAuras)) p.roomAuras = [];
+  if (!p.auraExposure) p.auraExposure = {};
+  if (!Array.isArray(p.mutedThreads)) p.mutedThreads = [];
+  return p;
+}
+
+function ensureChar(state: TonicState, personaId: string, cid: string): CharTonicRecord {
+  const p = ensurePersona(state, personaId);
+  if (!p.chars[cid]) p.chars[cid] = defaultCharRecord();
+  const c = p.chars[cid];
+  if (!Array.isArray(c.activeEffects)) c.activeEffects = [];
+  if (!Array.isArray(c.frozenBank)) c.frozenBank = [];
+  if (typeof c.controlEpoch !== "number") c.controlEpoch = 0;
+  if (typeof c.lastManualClearEpoch !== "number") c.lastManualClearEpoch = 0;
+  return c;
+}
+
+function normalizeLoadedState(raw: any): TonicState {
+  const st = defaultState();
+  if (!raw || typeof raw !== "object") return st;
+  st.clockMode = raw.clockMode === "real" ? "real" : "phone";
+  if (raw.settings && typeof raw.settings === "object") {
+    const s = raw.settings;
+    st.settings.drinkingAge = clamp(Number(s.drinkingAge) || 21, 18, 25);
+    st.settings.fantasyEnabled = s.fantasyEnabled !== false;
+    st.settings.adultItemsEnabled = s.adultItemsEnabled !== false;
+    st.settings.autoDetectPassages = s.autoDetectPassages !== false;
+    st.settings.visualTags = s.visualTags !== false;
+    st.settings.useClickrShop = s.useClickrShop === true;
+    st.settings.showChatButton = s.showChatButton !== false;
+    if (s.integrations && typeof s.integrations === "object") {
+      const ig = s.integrations;
+      st.settings.integrations.pulse = ig.pulse !== false;
+      st.settings.integrations.needr = ig.needr !== false;
+      st.settings.integrations.mapr = ig.mapr !== false;
+      st.settings.integrations.dressr = ig.dressr !== false;
+      st.settings.integrations.zwrd = ig.zwrd !== false;
+    }
+  }
+  if (raw.profiles && typeof raw.profiles === "object") st.profiles = raw.profiles;
+  if (Array.isArray(raw.customItems)) st.customItems = raw.customItems;
+  if (raw.personas && typeof raw.personas === "object") st.personas = raw.personas;
+  if (Array.isArray(raw.appliedPassages)) st.appliedPassages = raw.appliedPassages.slice(-MAX_APPLIED_PASSAGES);
+  return st;
+}
+
+async function loadState(): Promise<TonicState> {
+  if (_stateCache) return _stateCache;
+  let parsed: any = null;
+  try {
+    const raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
+    if (typeof raw === "string" && raw.trim()) parsed = JSON.parse(raw);
+    else if (raw && typeof raw === "object") parsed = raw;
+  } catch {}
+  _stateCache = normalizeLoadedState(parsed);
+  return _stateCache;
+}
+
+function saveState(state: TonicState): Promise<void> {
+  _stateCache = state;
+  const payload = JSON.stringify(state);
+  _saveQueue = _saveQueue.catch(() => {}).then(async () => {
+    try { await api.v1.storyStorage.set(STORAGE_KEY_STATE, payload); } catch {}
+  });
+  return _saveQueue;
+}
+
+async function getPassageHashes(): Promise<string[]> {
+  try {
+    const raw = await api.v1.historyStorage.get(STORAGE_KEY_PASSAGES);
+    if (Array.isArray(raw)) return raw.map(String);
+    if (typeof raw === "string" && raw.trim()) {
+      const p = JSON.parse(raw);
+      return Array.isArray(p) ? p.map(String) : [];
+    }
+  } catch {}
+  return [];
+}
+
+async function savePassageHashes(hashes: string[]): Promise<void> {
+  try {
+    await api.v1.historyStorage.set(STORAGE_KEY_PASSAGES, JSON.stringify(hashes.slice(-MAX_APPLIED_PASSAGES)));
+  } catch {}
+}
+
+// ============================================================================
+// Messaging, RPC, and Bus Helpers
+// ============================================================================
+
+async function sendToHost(payload: any): Promise<void> {
+  if (!api || !api.v1 || !api.v1.messaging) return;
+  const envelope = Object.assign({
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    senderScriptId: getOwnScriptId()
+  }, payload);
+  try {
+    if (_hostScriptId) {
+      await api.v1.messaging.send(_hostScriptId, Object.assign({ targetScriptId: _hostScriptId }, envelope));
+    } else if (typeof api.v1.messaging.broadcast === "function") {
+      await api.v1.messaging.broadcast(envelope);
+    }
+  } catch {}
+}
+
+function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: number = 12000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const reqId = `tn_rpc_${++_rpcSeq}_${Date.now()}`;
+    const timer = setScriptTimer(() => {
+      _pendingRpcs.delete(reqId);
+      reject(new Error(`RPC timeout: ${method}`));
+    }, timeoutMs);
+    _pendingRpcs.set(reqId, { resolve, reject, timer });
+    void sendToHost({ type: "rpc:request", requestId: reqId, method, params });
+  });
+}
+
+async function emitBusEvent(topic: string, payload: any): Promise<void> {
+  await sendToHost({ type: "naiphone:bus:packet", mode: "event", topic, payload });
+}
+
+function getManifestPayload() {
+  return {
+    appId: APP_ID,
+    label: "Tonic",
+    emoji: "🧪",
+    iconBg: "linear-gradient(135deg, #312e81 0%, #0d9488 100%)",
+    iconShadow: "0 4px 12px rgba(13, 148, 136, 0.35)",
+    homePartId: "ext-home-tonic",
+    adultOnly: false,
+    hasSettings: true,
+    settingsSummary: "Drinks, sleep depth, fantasy/adult tonics, economy",
+    hasBackgroundActivity: false,
+    handlesReplyRewrite: true,
+    handlesChannelChange: true,
+    handlesTimeThaw: true,
+    version: APP_VERSION
+  };
+}
+
+function getBusRoutes() {
+  return {
+    subscribe: [
+      "naiphone:clock:tick",
+      "naiphone:narrative:passage",
+      "naiphone:thread:messagesRemoved",
+      "naiphone:thread:replyRewrite",
+      "naiphone:thread:channelChanged",
+      "naiphone:contacts:changed",
+      "naiphone:persona:changed",
+      "naiphone:location:invalidated",
+      "naiphone:outfit:coverageUpdated",
+      "naiphone:needs:pushSnapshot",
+      "naiphone:intimacy:ready",
+      "naiphone:intimacy:result",
+      "naiphone:intimacy:pushSnapshot",
+      "naiphone:time:holdChanged",
+      "naiphone:time:thawCollect",
+      "naiphone:tonic:*"
+    ],
+    provides: [{ topic: "naiphone:tonic:*", priority: 60, providerId: APP_ID }]
+  };
+}
+
+// ============================================================================
+// Contacts, Age Gates, and Limits
+// ============================================================================
+
+function getNonGroupContacts(): any[] {
+  return (_contacts || []).filter(c => c && !c.isGroup && c.lorebookId && c.lorebookId !== PROTAGONIST_ID);
+}
+
+function getEntityIds(): string[] {
+  return [_persona.personaId, ...getNonGroupContacts().map(c => String(c.lorebookId))];
+}
+
+function getContactById(cid: string): any {
+  return (_contacts || []).find(c => c && c.lorebookId === cid) || null;
+}
+
+function getDisplayName(id: string): string {
+  if (id === _persona.personaId || id === PROTAGONIST_ID) return _persona.displayName || "Player";
+  const c = getContactById(id);
+  return (c && (c.displayName || c.name || c.rawName)) || id || "Character";
+}
+
+function getEntityAge(id: string): number | null {
+  const c = getContactById(id);
+  if (c && typeof c.age === "number" && Number.isFinite(c.age) && c.age > 0) return c.age;
+  return null;
+}
+
+function isEntityAdult(id: string): boolean {
+  return _adultById[id] === true;
+}
+
+function isAdultAllowedForEntity(state: TonicState, cid: string): boolean {
+  if (!_adultContent) return false;
+  if (!state.settings.adultItemsEnabled) return false;
+  if (!isEntityAdult(_persona.personaId)) return false;
+  if (!isEntityAdult(cid)) return false;
+  return true;
+}
+
+function canDrinkAlcohol(state: TonicState, cid: string): boolean {
+  const prof = ensureProfile(state, cid);
+  if (prof.alcoholTolerance === "non_drinker") return false;
+  const age = getEntityAge(cid);
+  if (age !== null) return age >= state.settings.drinkingAge;
+  if (state.settings.drinkingAge === 18) return isEntityAdult(cid);
+  return false;
+}
+
+function isItemBlockedByLimits(state: TonicState, cid: string, item: TonicCatalogItem): boolean {
+  const prof = ensureProfile(state, cid);
+  const pulseLims = _pulseLimitsById[cid] || [];
+  const all = [...prof.limits, ...pulseLims].map(normalizeLimit).filter(Boolean);
+  if (all.length === 0) return false;
+  const itemName = normalizeLimit(item.name);
+  const itemId = normalizeLimit(item.id);
+  for (let i = 0; i < all.length; i++) {
+    const lim = all[i];
+    if (lim === "alcohol" && item.tier === "drink") return true;
+    if (lim === "aphrodisiacs" && item.id === "aphrodisiac_tea") return true;
+    if (lim === "sedatives" && (item.sleepDepthDelta || 0) >= 20) return true;
+    if (lim && (itemName.indexOf(lim) !== -1 || itemId.indexOf(lim) !== -1)) return true;
+  }
+  return false;
+}
+
+async function refreshContactsAndAdult(): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getContacts", { includeHidden: false, includeAvatars: false }, 8000);
+    if (res && Array.isArray(res.contacts)) _contacts = res.contacts;
+    else if (Array.isArray(res)) _contacts = res;
+  } catch {}
+  try {
+    const p = await callHostRpc<any>("getPersona", {}, 5000);
+    if (p && p.personaId) _persona = { personaId: String(p.personaId), displayName: String(p.displayName || "Player") };
+  } catch {}
+  const ids = Array.from(new Set([_persona.personaId, ...getNonGroupContacts().map(c => String(c.lorebookId))])).slice(0, 200);
+  if (ids.length > 0) {
+    try {
+      const aRes = await callHostRpc<any>("isAdult", { contactIds: ids }, 5000);
+      if (aRes && aRes.results && typeof aRes.results === "object") _adultById = aRes.results;
+    } catch {}
+  }
+}
+
+// ============================================================================
+// Lorebook Tags (`## tonic:`) & Data Block (`<<<TONIC_DATA>>>`)
+// ============================================================================
+
+async function refreshLoreTags(): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getLorebookEntries", { useCharacterSheets: true, includePictures: false }, 8000);
+    const entries = (res && Array.isArray(res.entries)) ? res.entries : (Array.isArray(res) ? res : []);
+    const map: Record<string, Partial<TonicProfile>> = {};
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || !e.id) continue;
+      const lines = String(e.text || "").split("\n");
+      const found: Partial<TonicProfile> = {};
+      for (let j = 0; j < lines.length; j++) {
+        const line = lines[j].trim();
+        if (!line.startsWith("##")) continue;
+        const re = /tonic:([a-z_]+)=([^\s]+)/gi;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(line)) !== null) {
+          const k = String(m[1] || "").toLowerCase();
+          const v = String(m[2] || "").trim().toLowerCase();
+          if (k === "alcohol" && ["non_drinker", "lightweight", "normal", "heavy", "immune"].includes(v)) {
+            found.alcoholTolerance = v as AlcoholTolerance;
+          } else if (k === "alcohol" && v === "none") {
+            found.alcoholTolerance = "non_drinker";
+          } else if (k === "sleep" && ["light", "normal", "heavy"].includes(v)) {
+            found.sleepProfile = v as SleepProfile;
+          } else if (k === "sensitivity" && ["low", "normal", "high"].includes(v)) {
+            found.drugSensitivity = v as DrugSensitivity;
+          } else if (k === "limits") {
+            found.limits = v.split(",").map(x => x.trim()).filter(Boolean).slice(0, 8);
+          }
+        }
+      }
+      if (Object.keys(found).length > 0) map[String(e.id)] = found;
+    }
+    _loreTagsById = map;
+  } catch {}
+}
+
+function exportLorebookBlock(state: TonicState): string {
+  const out: string[] = [TONIC_DATA_START];
+  for (const cid of Object.keys(state.profiles)) {
+    const p = state.profiles[cid];
+    out.push(`[PROFILE: ${getDisplayName(cid)}]`);
+    out.push(`lorebook_id: ${cid}`);
+    out.push(`alcohol: ${p.alcoholTolerance}`);
+    out.push(`sleep: ${p.sleepProfile}`);
+    out.push(`sensitivity: ${p.drugSensitivity}`);
+    if (p.limits.length > 0) out.push(`limits: ${p.limits.join(", ")}`);
+    out.push("");
+  }
+  out.push(TONIC_DATA_END);
+  return out.join("\n");
+}
+
+function importLorebookBlock(state: TonicState, text: string): number {
+  const raw = String(text || "");
+  const s = raw.indexOf(TONIC_DATA_START);
+  const e = raw.indexOf(TONIC_DATA_END);
+  if (s === -1 || e === -1 || e <= s) return 0;
+  const lines = raw.slice(s + TONIC_DATA_START.length, e).split("\n");
+  let count = 0;
+  let cur: Record<string, string> = {};
+  let inProf = false;
+  const flush = () => {
+    if (inProf && cur.lorebook_id) {
+      const p = ensureProfile(state, cur.lorebook_id);
+      if (["non_drinker", "lightweight", "normal", "heavy", "immune"].includes(cur.alcohol)) p.alcoholTolerance = cur.alcohol as AlcoholTolerance;
+      if (["light", "normal", "heavy"].includes(cur.sleep)) p.sleepProfile = cur.sleep as SleepProfile;
+      if (["low", "normal", "high"].includes(cur.sensitivity)) p.drugSensitivity = cur.sensitivity as DrugSensitivity;
+      if (cur.limits) p.limits = cur.limits.split(",").map(x => x.trim()).filter(Boolean).slice(0, 8);
+      count++;
+    }
+    cur = {};
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    if (/^\[PROFILE:/i.test(line)) { flush(); inProf = true; continue; }
+    const kv = line.match(/^([a-z_]+):\s*(.*)$/i);
+    if (kv) cur[kv[1].toLowerCase()] = kv[2].trim();
+  }
+  flush();
+  return count;
+}
+
+// ============================================================================
+// Curve Engine, Intoxication, Sleep Depth, and Room Auras
+// ============================================================================
+
+function intoxicBand(intox: number): "sober" | "buzzed" | "tipsy" | "drunk" | "blackout" {
+  if (intox >= 85) return "blackout";
+  if (intox >= 60) return "drunk";
+  if (intox >= 35) return "tipsy";
+  if (intox >= 15) return "buzzed";
+  return "sober";
+}
+
+function getEffectWeight(eff: ActiveSubstance, nowTs: number): { phase: "rising" | "peak" | "fading" | "expired"; w: number } {
+  if (nowTs >= eff.fadeEndTs) return { phase: "expired", w: 0 };
+  if (nowTs < eff.onsetEndTs) {
+    const span = Math.max(1, eff.onsetEndTs - eff.appliedAtTs);
+    return { phase: "rising", w: clamp((nowTs - eff.appliedAtTs) / span, 0, 1) };
+  }
+  if (nowTs < eff.peakEndTs) return { phase: "peak", w: 1 };
+  const span = Math.max(1, eff.fadeEndTs - eff.peakEndTs);
+  return { phase: "fading", w: clamp((eff.fadeEndTs - nowTs) / span, 0, 1) };
+}
+
+function canActInTime(cid: string): boolean {
+  if (!_timeHold.held) return true;
+  if (cid === _persona.personaId) return true;
+  return _timeHold.movableIds.indexOf(cid) !== -1;
+}
+
+function applyIntoxGain(state: TonicState, cid: string, rec: CharTonicRecord, rawDelta: number, nowTs: number): number {
+  if (rawDelta <= 0) return 0;
+  const prof = ensureProfile(state, cid);
+  const tol = TOLERANCE_MULT[prof.alcoholTolerance] || TOLERANCE_MULT.normal;
+  if (tol.gain <= 0) return 0;
+  const needrHunger = state.settings.integrations.needr ? (Number(_needrById[cid]?.hunger) || 0) : 0;
+  const emptyStomach = needrHunger >= 70 ? 1.35 : 1.0;
+  const added = rawDelta * tol.gain * emptyStomach;
+  rec.intox = clamp(rec.intox + added, 0, 100);
+  if (rec.intox > rec.peakIntox) rec.peakIntox = rec.intox;
+  rec.lastDrinkTs = nowTs;
+  return added;
+}
+
+async function applyTonicItem(
+  state: TonicState,
+  cid: string,
+  item: TonicCatalogItem,
+  opts: { appliedById?: string; aware?: boolean; zone?: string; skipCost?: boolean } = {}
+): Promise<{ ok: boolean; reason?: string }> {
+  if (!item) return { ok: false, reason: "Unknown item" };
+  if (item.tier === "fantasy" && !state.settings.fantasyEnabled) return { ok: false, reason: "Fantasy tonics are disabled" };
+  if (item.tier === "intimate" && !isAdultAllowedForEntity(state, cid)) return { ok: false, reason: "Blocked by adult gate" };
+  if (item.tier === "drink" && !canDrinkAlcohol(state, cid)) return { ok: false, reason: "Cannot drink (age or non-drinker)" };
+  if (isItemBlockedByLimits(state, cid, item)) return { ok: false, reason: `Blocked by ${getDisplayName(cid)}'s limits` };
+
+  // Opt-in Clickr Credit economy check (free sandbox when false)
+  if (!opts.skipCost && state.settings.useClickrShop && item.price > 0) {
+    try {
+      const balRes = await callHostRpc<any>("getClickrBalance", {}, 5000);
+      const balance = Number(balRes?.balance ?? balRes ?? 0);
+      if (balance < item.price) {
+        toast(`Need ${item.price} credits (have ${balance}).`, "warning");
+        return { ok: false, reason: "Insufficient Clickr credits" };
+      }
+      await callHostRpc("adjustClickrBalance", { delta: -item.price, allowNegative: false }, 5000);
+    } catch {
+      toast("Clickr credit check failed.", "warning");
+      return { ok: false, reason: "Clickr RPC unavailable" };
+    }
+  }
+
+  const nowTs = getNowTs(state);
+  const rec = ensureChar(state, _persona.personaId, cid);
+  const appliedById = String(opts.appliedById || _persona.personaId);
+  const zone = safeStr(opts.zone || item.defaultZone || "", 40);
+  const aware = opts.aware !== false;
+
+  // If frozen in ZWRD time hold, bank until thaw!
+  if (state.settings.integrations.zwrd && !canActInTime(cid)) {
+    rec.frozenBank.push({ itemId: item.id, appliedById, aware, zone, intoxDelta: item.intoxDelta || 0 });
+    await saveState(state);
+    toast(`Banked ${item.name} until time resumes.`, "info");
+    return { ok: true };
+  }
+
+  // Immediate physiological deltas
+  if (item.intoxDelta && item.intoxDelta > 0) {
+    applyIntoxGain(state, cid, rec, item.intoxDelta, nowTs);
+  }
+  if (item.hangoverReliefMin && rec.hangoverUntilTs !== null) {
+    rec.hangoverUntilTs -= item.hangoverReliefMin;
+    if (rec.hangoverUntilTs <= nowTs) {
+      rec.hangoverUntilTs = null;
+      rec.hangoverLevel = "none";
+    }
+  }
+  if (item.sleepDepthDelta) {
+    if (rec.sleepState === "awake" && item.sleepDepthDelta >= 20) {
+      rec.sleepState = "drowsy";
+    } else if (rec.sleepState !== "awake" && item.sleepDepthDelta < 0) {
+      rec.sleepDepth = clamp(rec.sleepDepth + item.sleepDepthDelta, 0, 100);
+      if (rec.sleepDepth <= 0) {
+        wakeCharacter(rec, nowTs);
+      }
+    } else if (rec.sleepState !== "awake") {
+      rec.sleepDepth = clamp(rec.sleepDepth + item.sleepDepthDelta, 0, 100);
+      rec.sleepState = rec.sleepDepth >= 60 ? "deep_sleep" : "light_sleep";
+    }
+  }
+
+  // Active substance curve entry (stack up to 3, max 4 active)
+  const existing = rec.activeEffects.find(e => e.itemId === item.id);
+  const onsetMin = Math.max(1, Number(item.onsetMin) || 10);
+  const peakMin = Math.max(5, Number(item.peakMin) || 45);
+  const fadeMin = Math.max(5, Number(item.fadeMin) || 30);
+  if (existing) {
+    existing.stacks = Math.min(MAX_STACKS, existing.stacks + 1);
+    existing.peakEndTs = Math.max(existing.peakEndTs, nowTs + peakMin);
+    existing.fadeEndTs = existing.peakEndTs + fadeMin;
+    existing.aware = aware;
+  } else {
+    if (rec.activeEffects.length >= MAX_ACTIVE_EFFECTS) {
+      rec.activeEffects.shift();
+    }
+    rec.activeEffects.push({
+      instanceId: nextId("tn_eff"),
+      itemId: item.id,
+      appliedById,
+      aware,
+      stacks: 1,
+      zone,
+      appliedAtTs: nowTs,
+      onsetEndTs: nowTs + onsetMin,
+      peakEndTs: nowTs + onsetMin + peakMin,
+      fadeEndTs: nowTs + onsetMin + peakMin + fadeMin,
+      pausedOnsetMin: 0,
+      pausedPeakMin: 0,
+      pausedFadeMin: 0,
+      peakEventFired: false
+    });
+  }
+
+  await saveState(state);
+  await syncPulseForEntity(state, cid, rec, nowTs);
+  await emitTonicSnapshot(cid, rec);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  return { ok: true };
+}
+
+async function deployRoomAura(state: TonicState, item: TonicCatalogItem, locationId: string, roomName: string): Promise<{ ok: boolean; reason?: string }> {
+  if (item.tier === "intimate" && !isAdultAllowedForEntity(state, _persona.personaId)) {
+    return { ok: false, reason: "Adult gate required for intimate aura" };
+  }
+  const p = ensurePersona(state, _persona.personaId);
+  const locId = safeStr(locationId || _locById[_persona.personaId]?.locationId || "current_room", 80);
+  const rm = safeStr(roomName || _locById[_persona.personaId]?.roomName || "", 60);
+  const sameRoom = p.roomAuras.filter(a => a.locationId === locId && a.roomName === rm);
+  if (sameRoom.length >= MAX_ROOM_AURAS) {
+    return { ok: false, reason: "Room already has 2 active auras" };
+  }
+  const nowTs = getNowTs(state);
+  const dur = Math.max(15, (item.onsetMin || 10) + (item.peakMin || 90) + (item.fadeMin || 30));
+  p.roomAuras.push({
+    auraId: nextId("tn_aura"),
+    itemId: item.id,
+    locationId: locId,
+    roomName: rm,
+    deployedById: _persona.personaId,
+    deployedAtTs: nowTs,
+    expiresAtTs: nowTs + dur,
+    pausedRemainingMin: 0
+  });
+  await saveState(state);
+  await pushAllContexts(state);
+  return { ok: true };
+}
+
+function wakeCharacter(rec: CharTonicRecord, nowTs: number): void {
+  rec.sleepState = "awake";
+  rec.sleepDepth = 0;
+  rec.asleepSinceTs = null;
+  rec.groggyUntilTs = nowTs + GROGGY_MIN;
+  rec.pendingCue = { text: "Just woke up — groggy, blinking, voice thick with sleep.", adultOnly: false, expiresAtTs: nowTs + CUE_TTL_MIN };
+}
+
+function disturbCharacter(state: TonicState, cid: string, intensity: "quiet" | "normal" | "loud"): { woke: boolean; prevDepth: number; newDepth: number } {
+  const rec = ensureChar(state, _persona.personaId, cid);
+  const prevDepth = rec.sleepDepth;
+  if (rec.sleepState !== "light_sleep" && rec.sleepState !== "deep_sleep" && rec.sleepState !== "exhausted_collapse") {
+    return { woke: false, prevDepth, newDepth: prevDepth };
+  }
+  const base = intensity === "loud" ? 45 : (intensity === "normal" ? 25 : 10);
+  const hasSedativePeak = rec.activeEffects.some(e => {
+    const it = getCatalogItem(state, e.itemId);
+    return it && (it.sleepDepthDelta || 0) >= 20;
+  });
+  const drop = (rec.intox >= 85 || hasSedativePeak) ? Math.ceil(base * 0.5) : base;
+  const nowTs = getNowTs(state);
+  rec.lastDisturbTs = nowTs;
+  rec.sleepDepth = clamp(rec.sleepDepth - drop, 0, 100);
+  if (rec.sleepDepth <= 0) {
+    wakeCharacter(rec, nowTs);
+    return { woke: true, prevDepth, newDepth: 0 };
+  }
+  rec.sleepState = rec.sleepDepth >= 60 ? "deep_sleep" : "light_sleep";
+  return { woke: false, prevDepth, newDepth: rec.sleepDepth };
+}
+
+// ============================================================================
+// Pulse Integration (naiphone:intimacy:*) & Outbound Tonic Bus
+// ============================================================================
+
+async function syncPulseForEntity(state: TonicState, cid: string, rec: CharTonicRecord, nowTs: number): Promise<void> {
+  const modId = `tonic:${cid}`;
+  const linkId = `tonic_link:${cid}`;
+  const canUsePulse = state.settings.integrations.pulse && isAdultAllowedForEntity(state, cid);
+  const band = intoxicBand(rec.intox);
+
+  // Blackout suppresses brake-lowering Pulse modifiers (caretaking mode instead).
+  if (!canUsePulse || band === "blackout") {
+    if (_pushedPulseModIds.has(modId)) {
+      _pushedPulseModIds.delete(modId);
+      await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+    }
+    if (_pushedPulseLinkIds.has(linkId)) {
+      _pushedPulseLinkIds.delete(linkId);
+      await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
+    }
+    return;
+  }
+
+  const sens = SENSITIVITY_MULT[ensureProfile(state, cid).drugSensitivity] || 1.0;
+  const scales: Record<string, number> = { drive: 1, focus: 1, risk: 1, sensitivity: 1, toyResponse: 1 };
+  const traitsAdd: string[] = [];
+  const erogenousAdd: string[] = [];
+  let hasPulseEffect = false;
+  let wantsLinkFrom = "";
+  let linkTtl = 60;
+
+  // Alcohol brake scaling (focus < 1.0 relaxes Focus brake; risk < 1.0 relaxes Risk brake)
+  if (band === "buzzed") { scales.focus *= 0.85; scales.risk *= 0.90; hasPulseEffect = true; }
+  else if (band === "tipsy") { scales.focus *= 0.70; scales.risk *= 0.75; hasPulseEffect = true; }
+  else if (band === "drunk") { scales.focus *= 0.50; scales.risk *= 0.55; scales.sensitivity *= 0.90; hasPulseEffect = true; }
+
+  for (let i = 0; i < rec.activeEffects.length; i++) {
+    const eff = rec.activeEffects[i];
+    const item = getCatalogItem(state, eff.itemId);
+    if (!item || !item.pulse) continue;
+    if (item.tier === "intimate" && !isAdultAllowedForEntity(state, cid)) continue;
+    const st = getEffectWeight(eff, nowTs);
+    if (st.phase === "expired") continue;
+    const stackFactor = STACK_MULT[clamp(eff.stacks, 1, MAX_STACKS)] || 1.0;
+    const w = clamp(st.w * stackFactor * sens, 0, 1.5);
+    if (w <= 0) continue;
+
+    hasPulseEffect = true;
+    if (item.pulse.scaleMods) {
+      for (const k of Object.keys(item.pulse.scaleMods)) {
+        const target = Number((item.pulse.scaleMods as any)[k]);
+        if (Number.isFinite(target)) {
+          // Interpolate from neutral baseline 1.0 toward target by curve weight w
+          scales[k] = (scales[k] ?? 1.0) * (1.0 + (target - 1.0) * w);
+        }
+      }
+    }
+    if (Array.isArray(item.pulse.traitsAdd)) {
+      for (let t = 0; t < item.pulse.traitsAdd.length; t++) {
+        if (traitsAdd.indexOf(item.pulse.traitsAdd[t]) === -1) traitsAdd.push(item.pulse.traitsAdd[t]);
+      }
+    }
+    if (Array.isArray(item.pulse.erogenousAdd)) {
+      for (let z = 0; z < item.pulse.erogenousAdd.length; z++) {
+        if (erogenousAdd.indexOf(item.pulse.erogenousAdd[z]) === -1) erogenousAdd.push(item.pulse.erogenousAdd[z]);
+      }
+    }
+    if (st.phase === "peak" && !eff.peakEventFired) {
+      eff.peakEventFired = true;
+      if (item.pulse.excitationBurst) {
+        await emitBusEvent("naiphone:intimacy:applyEvent", {
+          eventId: `tonic_burst_${eff.instanceId}`,
+          source: APP_ID,
+          characterId: cid,
+          personaId: _persona.personaId,
+          event: "excitation_delta",
+          delta: clamp(Math.round(item.pulse.excitationBurst * stackFactor * sens), -40, 40)
+        });
+      }
+      if (item.pulse.brakeRelease) {
+        await emitBusEvent("naiphone:intimacy:applyEvent", {
+          eventId: `tonic_br_${eff.instanceId}`,
+          source: APP_ID,
+          characterId: cid,
+          personaId: _persona.personaId,
+          event: "brake_release",
+          brakeKind: item.pulse.brakeRelease.kind,
+          delta: clamp(item.pulse.brakeRelease.delta, 0, 40)
+        });
+      }
+    }
+    if (item.pulse.empathyLink && eff.appliedById && eff.appliedById !== cid && isEntityAdult(eff.appliedById)) {
+      wantsLinkFrom = eff.appliedById;
+      linkTtl = clamp(Math.ceil(eff.fadeEndTs - nowTs), 5, 2880);
+    }
+  }
+
+  if (hasPulseEffect) {
+    const clampedScales: Record<string, number> = {};
+    for (const k of Object.keys(scales)) {
+      clampedScales[k] = clamp(Number(scales[k].toFixed(3)), 0.25, 2.5);
+    }
+    _pushedPulseModIds.add(modId);
+    await emitBusEvent("naiphone:intimacy:setModifier", {
+      modifierId: modId,
+      source: APP_ID,
+      characterId: cid,
+      personaId: _persona.personaId,
+      scaleMods: clampedScales,
+      traitsAdd: traitsAdd.slice(0, 6),
+      erogenousAdd: erogenousAdd.slice(0, 5),
+      note: band !== "sober" ? `Tonic (${band})` : "Tonic active effect",
+      ttlMinutes: 240
+    });
+  } else if (_pushedPulseModIds.has(modId)) {
+    _pushedPulseModIds.delete(modId);
+    await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+  }
+
+  if (wantsLinkFrom) {
+    _pushedPulseLinkIds.add(linkId);
+    await emitBusEvent("naiphone:intimacy:setLink", {
+      linkId,
+      source: APP_ID,
+      personaId: _persona.personaId,
+      fromId: wantsLinkFrom,
+      toId: cid,
+      direction: "two_way",
+      transfer: "mirror",
+      strength: "equal",
+      feel: "vague_arousal",
+      ttlMinutes: linkTtl,
+      note: "Alchemical Empathy Draught"
+    });
+  } else if (_pushedPulseLinkIds.has(linkId)) {
+    _pushedPulseLinkIds.delete(linkId);
+    await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
+  }
+}
+
+async function emitTonicSnapshot(cid: string, rec: CharTonicRecord): Promise<void> {
+  await emitBusEvent("naiphone:tonic:pushSnapshot", {
+    characterId: cid,
+    personaId: _persona.personaId,
+    intox: Math.round(rec.intox),
+    intoxBand: intoxicBand(rec.intox),
+    sleepState: rec.sleepState,
+    sleepDepth: Math.round(rec.sleepDepth),
+    hangoverLevel: rec.hangoverLevel,
+    activeCount: rec.activeEffects.length,
+    updatedAt: Date.now()
+  });
+}
+
+// ============================================================================
+// Context Injection, Visual Tags, and Chat Button
+// ============================================================================
+
+async function pushAllContexts(state: TonicState): Promise<void> {
+  const pid = _persona.personaId;
+  const p = ensurePersona(state, pid);
+  const nowTs = getNowTs(state);
+
+  const stateSections: Array<{ characterId: string; body: string }> = [];
+  const stateThreads: Array<{ threadId: string; body: string }> = [];
+  const intimateSections: Array<{ characterId: string; body: string }> = [];
+  const intimateThreads: Array<{ threadId: string; body: string }> = [];
+  const cueThreads: Array<{ threadId: string; body: string }> = [];
+
+  for (const cid of Object.keys(p.chars)) {
+    const rec = p.chars[cid];
+    if (!rec) continue;
+    const tid = threadIdFor(pid, cid);
+    if (p.mutedThreads.indexOf(tid) !== -1) continue;
+    const name = getDisplayName(cid);
+    const band = intoxicBand(rec.intox);
+    const safeLines: string[] = [];
+    const intLines: string[] = [];
+
+    if (band === "buzzed") safeLines.push(`${name} is buzzed (warm, talkative, slightly looser filter).`);
+    else if (band === "tipsy") safeLines.push(`${name} is tipsy (flushed, bold/giggly, mild balance slip).`);
+    else if (band === "drunk") safeLines.push(`${name} is drunk (slurred speech, unsteady, emotional, poor filter).`);
+    else if (band === "blackout") safeLines.push(`${name} is heavily intoxicated / near blackout (slumped, barely coherent, needs caretaking; do not escalate consent).`);
+
+    if (rec.hangoverLevel !== "none" && rec.hangoverUntilTs !== null && nowTs < rec.hangoverUntilTs) {
+      safeLines.push(`${name} has a ${rec.hangoverLevel} hangover (headache, sensitive to light/noise, thirsty).`);
+    }
+
+    if (rec.sleepState === "drowsy") safeLines.push(`${name} is drowsy (yawning, heavy eyelids, slow replies).`);
+    else if (rec.sleepState === "light_sleep") safeLines.push(`${name} is lightly asleep (depth ${Math.round(rec.sleepDepth)}/100; may stir or wake on noise/calls).`);
+    else if (rec.sleepState === "deep_sleep") safeLines.push(`${name} is deeply asleep (depth ${Math.round(rec.sleepDepth)}/100; hard to wake, murmurs only).`);
+    else if (rec.sleepState === "exhausted_collapse") safeLines.push(`${name} collapsed from exhaustion (sleeping heavily).`);
+    else if (rec.groggyUntilTs !== null && nowTs < rec.groggyUntilTs) safeLines.push(`${name} just woke up (groggy, blinking, messy).`);
+
+    for (let i = 0; i < rec.activeEffects.length; i++) {
+      const eff = rec.activeEffects[i];
+      const item = getCatalogItem(state, eff.itemId);
+      if (!item) continue;
+      const st = getEffectWeight(eff, nowTs);
+      if (st.phase === "expired") continue;
+      const unawareTag = eff.aware ? "" : " (unaware of what caused it)";
+      const zoneTag = eff.zone ? ` on ${eff.zone}` : "";
+      const line = `${name} [${item.name} • ${st.phase}]${zoneTag}: ${item.cueText}${unawareTag}.`;
+      if (item.tier === "intimate") {
+        if (isAdultAllowedForEntity(state, cid)) intLines.push(line);
+      } else if (item.tier !== "drink") {
+        safeLines.push(line);
+      }
+    }
+
+    // Room aura exposure
+    const expMap = p.auraExposure[cid] || {};
+    for (const auraId of Object.keys(expMap)) {
+      if (expMap[auraId] < 20) continue;
+      const aura = p.roomAuras.find(a => a.auraId === auraId);
+      if (!aura) continue;
+      const item = getCatalogItem(state, aura.itemId);
+      if (!item) continue;
+      const aLine = `${name} is breathing ${item.name} in the room: ${item.cueText}.`;
+      if (item.tier === "intimate") {
+        if (isAdultAllowedForEntity(state, cid)) intLines.push(aLine);
+      } else {
+        safeLines.push(aLine);
+      }
+    }
+
+    if (safeLines.length > 0) {
+      const body = `${safeLines.join(" ")} (Physical feelings only — never forced consent or loss of agency.)`;
+      stateSections.push({ characterId: cid, body });
+      stateThreads.push({ threadId: tid, body });
+    }
+    if (intLines.length > 0 && isAdultAllowedForEntity(state, cid)) {
+      const body = `${intLines.join(" ")} (Physical sensations only — never overrides hard limits or consent.)`;
+      intimateSections.push({ characterId: cid, body });
+      intimateThreads.push({ threadId: tid, body });
+    }
+    if (rec.pendingCue) {
+      if (nowTs <= rec.pendingCue.expiresAtTs && (!rec.pendingCue.adultOnly || isAdultAllowedForEntity(state, cid))) {
+        cueThreads.push({ threadId: tid, body: `[ Tonic Cue: ${name} — ${rec.pendingCue.text} ]` });
+      } else {
+        rec.pendingCue = null;
+      }
+    }
+  }
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_STATE,
+    header: "## Tonic & Body State",
+    enabled: stateSections.length > 0,
+    priority: CONTEXT_PRIORITY_STATE,
+    target: "both",
+    chatPlacement: "system",
+    adultOnly: false,
+    sections: stateSections,
+    threadSections: stateThreads,
+    sharedBody: "",
+    body: stateSections.map(s => s.body).join("\n")
+  });
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_CUE,
+    header: "## Tonic Cue",
+    enabled: cueThreads.length > 0,
+    priority: CONTEXT_PRIORITY_CUE,
+    target: "chat",
+    chatPlacement: "reply_note",
+    adultOnly: false,
+    threadSections: cueThreads,
+    sharedBody: "",
+    body: cueThreads.map(s => s.body).join("\n")
+  });
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_INTIMATE,
+    header: "## Tonic Intimate Effects",
+    enabled: intimateSections.length > 0,
+    priority: CONTEXT_PRIORITY_INTIMATE,
+    target: "both",
+    chatPlacement: "system",
+    adultOnly: true,
+    sections: intimateSections,
+    threadSections: intimateThreads,
+    sharedBody: "",
+    body: intimateSections.map(s => s.body).join("\n")
+  });
+}
+
+async function pushVisualTags(state: TonicState): Promise<void> {
+  const tagsByCharacterId: Record<string, { tags: string; updatedAt: number }> = {};
+  if (state.settings.visualTags) {
+    const p = ensurePersona(state, _persona.personaId);
+    const nowTs = getNowTs(state);
+    for (const cid of Object.keys(p.chars)) {
+      const rec = p.chars[cid];
+      if (!rec) continue;
+      const tags: string[] = [];
+      const band = intoxicBand(rec.intox);
+      if (band === "buzzed") tags.push("light blush");
+      else if (band === "tipsy") tags.push("blush", "flushed cheeks");
+      else if (band === "drunk") tags.push("drunk", "blush", "half-closed eyes");
+      else if (band === "blackout") tags.push("drunk", "flushed", "heavy-lidded", "slumped");
+
+      if (rec.sleepState === "drowsy") tags.push("sleepy");
+      else if (rec.sleepState !== "awake") tags.push("sleeping", "closed eyes");
+      else if (rec.groggyUntilTs !== null && nowTs < rec.groggyUntilTs) tags.push("sleepy", "messy hair");
+
+      const allowAdult = isAdultAllowedForEntity(state, cid);
+      for (let i = 0; i < rec.activeEffects.length; i++) {
+        const eff = rec.activeEffects[i];
+        const item = getCatalogItem(state, eff.itemId);
+        if (!item || getEffectWeight(eff, nowTs).phase === "expired") continue;
+        if (item.tier === "intimate" && !allowAdult) continue;
+        for (let t = 0; t < (item.visualTags || []).length; t++) tags.push(item.visualTags[t]);
+        if (allowAdult && Array.isArray(item.adultVisualTags)) {
+          for (let t = 0; t < item.adultVisualTags.length; t++) tags.push(item.adultVisualTags[t]);
+        }
+      }
+
+      const unique = Array.from(new Set(tags)).filter(Boolean);
+      if (unique.length > 0) {
+        tagsByCharacterId[cid] = { tags: unique.join(", "), updatedAt: Date.now() };
+      }
+    }
+  }
+  await sendToHost({
+    type: "app:set-character-visual-tags",
+    appId: APP_ID,
+    adultOnly: false,
+    tagsByCharacterId
+  });
+}
+
+async function pushChatButton(state: TonicState): Promise<void> {
+  const p = ensurePersona(state, _persona.personaId);
+  let active = p.roomAuras.length > 0;
+  if (!active) {
+    for (const cid of Object.keys(p.chars)) {
+      const r = p.chars[cid];
+      if (r && (r.intox >= 15 || r.sleepState !== "awake" || r.activeEffects.length > 0)) {
+        active = true;
+        break;
+      }
+    }
+  }
+  await sendToHost({
+    type: "app:set-chat-button",
+    appId: APP_ID,
+    enabled: state.settings.showChatButton,
+    emoji: "🧪",
+    label: "Tonic",
+    active,
+    openMode: "modal",
+    adultOnly: false
+  });
+}
+
+// ============================================================================
+// Tick, Passage Scanner, Rewrite, Calls, Persona Handoff, ZWRD Thaw
+// ============================================================================
+
+async function handleClockTick(data: any): Promise<void> {
+  const prevTs = _clock.currTimestamp;
+  const nextTs = Number(data?.currTimestamp);
+  if (data && data.clock) {
+    _clock.enabled = data.clock.enabled !== false;
+    _clock.hour = Number(data.clock.hour) || 0;
+    _clock.minute = Number(data.clock.minute) || 0;
+    _clock.formatted = String(data.clock.formatted || _clock.formatted);
+  }
+  if (Number.isFinite(nextTs) && nextTs > 0) _clock.currTimestamp = Math.floor(nextTs);
+
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+  const delta = Number.isFinite(data?.deltaMinutes) ? Number(data.deltaMinutes) : (prevTs > 0 ? nowTs - prevTs : 0);
+  const p = ensurePersona(state, _persona.personaId);
+
+  if (delta < 0) {
+    // Backward clock jump guard
+    for (const cid of Object.keys(p.chars)) {
+      const r = p.chars[cid];
+      if (!r) continue;
+      if (r.lastDrinkTs !== null && r.lastDrinkTs > nowTs) r.lastDrinkTs = nowTs;
+      if (r.asleepSinceTs !== null && r.asleepSinceTs > nowTs) r.asleepSinceTs = nowTs;
+      if (r.hangoverUntilTs !== null && r.hangoverUntilTs > nowTs + 480) r.hangoverUntilTs = nowTs + 480;
+      if (r.groggyUntilTs !== null && r.groggyUntilTs > nowTs + GROGGY_MIN) r.groggyUntilTs = nowTs + GROGGY_MIN;
+      r.activeEffects = r.activeEffects.filter(e => e.appliedAtTs <= nowTs + 5);
+    }
+    p.roomAuras = p.roomAuras.filter(a => a.deployedAtTs <= nowTs + 5);
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  const effDelta = Math.max(0, delta);
+  const hours = effDelta / 60;
+
+  // Expire room auras
+  p.roomAuras = p.roomAuras.filter(a => nowTs < a.expiresAtTs);
+
+  for (const cid of Object.keys(p.chars)) {
+    const rec = p.chars[cid];
+    if (!rec) continue;
+    if (!canActInTime(cid)) continue;
+
+    const prof = ensureProfile(state, cid);
+    const tol = TOLERANCE_MULT[prof.alcoholTolerance] || TOLERANCE_MULT.normal;
+
+    // 1. Intoxication decay + hangover trigger
+    if (rec.intox > 0 && hours > 0) {
+      const rate = (rec.sleepState === "awake" || rec.sleepState === "drowsy") ? 12 : 16;
+      rec.intox = clamp(rec.intox - rate * tol.decay * hours, 0, 100);
+      if (rec.peakIntox >= 65 && rec.intox < 20) {
+        rec.hangoverLevel = rec.peakIntox >= 85 ? "severe" : "mild";
+        rec.hangoverUntilTs = nowTs + (rec.peakIntox >= 85 ? 360 : 180);
+        rec.peakIntox = rec.intox;
+      }
+    }
+    if (rec.hangoverUntilTs !== null && nowTs >= rec.hangoverUntilTs) {
+      rec.hangoverUntilTs = null;
+      rec.hangoverLevel = "none";
+    }
+
+    // 2. Active substances expiration & after-effects
+    const kept: ActiveSubstance[] = [];
+    for (let i = 0; i < rec.activeEffects.length; i++) {
+      const eff = rec.activeEffects[i];
+      if (nowTs >= eff.fadeEndTs) {
+        const item = getCatalogItem(state, eff.itemId);
+        if (item && item.afterEffect === "crash" && rec.sleepState === "awake") {
+          rec.sleepState = "drowsy";
+        }
+      } else {
+        kept.push(eff);
+      }
+    }
+    rec.activeEffects = kept;
+
+    // 3. Sleep depth & drowsiness
+    const needrTired = state.settings.integrations.needr ? (Number(_needrById[cid]?.tiredness) || 0) : 0;
+    if (rec.sleepState === "awake" && needrTired >= 75) {
+      rec.sleepState = "drowsy";
+    }
+    if (rec.groggyUntilTs !== null && nowTs >= rec.groggyUntilTs) rec.groggyUntilTs = null;
+    if (rec.sleepState === "light_sleep" || rec.sleepState === "deep_sleep" || rec.sleepState === "exhausted_collapse") {
+      if (rec.asleepSinceTs === null) rec.asleepSinceTs = nowTs;
+      const asleepMin = nowTs - rec.asleepSinceTs;
+      if (asleepMin < 120 && hours > 0) {
+        const bonus = (SLEEP_PROFILE_BONUS[prof.sleepProfile] || 0) + (rec.intox >= 85 ? 25 : 0);
+        rec.sleepDepth = clamp(rec.sleepDepth + 20 * hours + (bonus > 0 ? bonus * Math.min(1, hours) : 0), 1, 100);
+      } else if (asleepMin >= 360 && hours > 0) {
+        rec.sleepDepth = clamp(rec.sleepDepth - 15 * hours, 0, 100);
+        if (rec.sleepDepth <= 0) wakeCharacter(rec, nowTs);
+      }
+      if (rec.sleepState !== "awake" && rec.sleepState !== "exhausted_collapse") {
+        rec.sleepState = rec.sleepDepth >= 60 ? "deep_sleep" : "light_sleep";
+      }
+    }
+
+    // 4. Room aura exposure
+    const loc = _locById[cid];
+    if (!p.auraExposure[cid]) p.auraExposure[cid] = {};
+    for (let a = 0; a < p.roomAuras.length; a++) {
+      const aura = p.roomAuras[a];
+      const here = Boolean(loc && loc.locationId === aura.locationId && (!aura.roomName || !loc.roomName || loc.roomName === aura.roomName));
+      const cur = Number(p.auraExposure[cid][aura.auraId]) || 0;
+      const next = here
+        ? clamp(cur + 25 * (effDelta / 15), 0, 100)
+        : clamp(cur - 20 * (effDelta / 15), 0, 100);
+      if (next > 0) p.auraExposure[cid][aura.auraId] = next;
+      else delete p.auraExposure[cid][aura.auraId];
+    }
+
+    // Clear stale one-turn cue on large forward skips
+    if (effDelta >= LARGE_SKIP_MIN || (rec.pendingCue && nowTs > rec.pendingCue.expiresAtTs)) {
+      rec.pendingCue = null;
+    }
+
+    await syncPulseForEntity(state, cid, rec, nowTs);
+    await emitTonicSnapshot(cid, rec);
+  }
+
+  await saveState(state);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  if (_isOpen) await renderScreen();
+}
+
+async function handleLocationInvalidated(data: any): Promise<void> {
+  const cid = String(data?.characterId || "");
+  if (!cid) return;
+  const locId = String(data?.locationId || "");
+  const roomName = safeStr(data?.roomName || data?.areaName || "", 60);
+  _locById[cid] = {
+    locationId: locId,
+    locationName: safeStr(data?.locationName || "", 80),
+    roomName,
+    areaName: safeStr(data?.areaName || "", 60),
+    isHome: data?.isHome === true
+  };
+
+  // Baseline guard: ignore first null -> location snapshot on startup
+  if (!_seenFirstLoc[cid]) {
+    _seenFirstLoc[cid] = true;
+    return;
+  }
+
+  const state = await loadState();
+  const p = ensurePersona(state, _persona.personaId);
+  const rec = p.chars[cid];
+  if (!rec) return;
+
+  // Bath/shower washes off topical items
+  if (BATH_WASH_RE.test(roomName) || BATH_WASH_RE.test(String(data?.locationName || ""))) {
+    const before = rec.activeEffects.length;
+    rec.activeEffects = rec.activeEffects.filter(e => {
+      const it = getCatalogItem(state, e.itemId);
+      return !(it && it.delivery === "topical");
+    });
+    if (rec.activeEffects.length !== before) {
+      await saveState(state);
+      await syncPulseForEntity(state, cid, rec, getNowTs(state));
+      await pushAllContexts(state);
+      await pushVisualTags(state);
+      if (_isOpen) await renderScreen();
+    }
+  }
+}
+
+async function handleNarrativePassage(data: any): Promise<void> {
+  const state = await loadState();
+  if (!state.settings.autoDetectPassages) return;
+  const text = safeStr(data?.text, 1600);
+  if (!text) return;
+  const charIds: string[] = Array.isArray(data?.characterIds) ? data.characterIds.map(String) : [];
+  if (charIds.length === 0) return;
+
+  const lower = text.toLowerCase();
+  const negated = /\b(?:doesn't|does not|didn't|did not|never|refuses to|won't|not)\s+(?:drink|sip|sleep|wake|shower|bath)/i.test(lower);
+  if (negated) return;
+
+  const nowTs = getNowTs(state);
+  const hash = hashString(`${data?.source || ""}:${(data?.msgIds || []).join(",")}:${text.slice(0, 120)}`);
+  const snapshots: AppliedPassageRecord["snapshots"] = {};
+  let mutated = false;
+
+  for (let i = 0; i < charIds.length; i++) {
+    const cid = charIds[i];
+    if (!cid || !canActInTime(cid)) continue;
+    const rec = ensureChar(state, _persona.personaId, cid);
+    snapshots[cid] = {
+      intox: rec.intox,
+      peakIntox: rec.peakIntox,
+      sleepState: rec.sleepState,
+      sleepDepth: rec.sleepDepth,
+      groggyUntilTs: rec.groggyUntilTs,
+      hangoverLevel: rec.hangoverLevel,
+      hangoverUntilTs: rec.hangoverUntilTs
+    };
+
+    if (/\b(?:drinks?|sips?|downs?|chugs?)\b[^.!?\n]{0,30}\b(?:wine|beer|cocktail|whiskey|vodka|shot|sake|champagne|rum)\b/i.test(text)) {
+      if (canDrinkAlcohol(state, cid)) {
+        applyIntoxGain(state, cid, rec, 16, nowTs);
+        mutated = true;
+      }
+    }
+    if (/\b(?:falls? asleep|drifts? off to sleep|dozes? off|passes? out)\b/i.test(text)) {
+      rec.sleepState = "light_sleep";
+      rec.sleepDepth = Math.max(rec.sleepDepth, 35);
+      if (rec.asleepSinceTs === null) rec.asleepSinceTs = nowTs;
+      mutated = true;
+    }
+    if (/\b(?:wakes? up|opens? (?:her|his|their|my) eyes|jolts? awake)\b/i.test(text)) {
+      if (rec.sleepState !== "awake") {
+        wakeCharacter(rec, nowTs);
+        mutated = true;
+      }
+    }
+    if (/\b(?:shouts?|yells?|slams?|bangs?|shakes? (?:her|him|them) awake)\b/i.test(text)) {
+      if (rec.sleepState === "light_sleep" || rec.sleepState === "deep_sleep") {
+        disturbCharacter(state, cid, "loud");
+        mutated = true;
+      }
+    }
+    if (/\b(?:takes? a (?:shower|bath)|steps? into the shower|soaks? in the tub)\b/i.test(text)) {
+      const before = rec.activeEffects.length;
+      rec.activeEffects = rec.activeEffects.filter(e => {
+        const it = getCatalogItem(state, e.itemId);
+        return !(it && it.delivery === "topical");
+      });
+      if (rec.activeEffects.length !== before) mutated = true;
+    }
+  }
+
+  if (mutated) {
+    state.appliedPassages.push({
+      hash,
+      personaId: _persona.personaId,
+      msgIds: Array.isArray(data?.msgIds) ? data.msgIds.map(String) : [],
+      snapshots
+    });
+    if (state.appliedPassages.length > MAX_APPLIED_PASSAGES) {
+      state.appliedPassages = state.appliedPassages.slice(-MAX_APPLIED_PASSAGES);
+    }
+    const hashes = await getPassageHashes();
+    hashes.push(hash);
+    await savePassageHashes(hashes);
+    await saveState(state);
+    for (let i = 0; i < charIds.length; i++) {
+      const cid = charIds[i];
+      const rec = ensureChar(state, _persona.personaId, cid);
+      await syncPulseForEntity(state, cid, rec, nowTs);
+      await emitTonicSnapshot(cid, rec);
+    }
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    await pushChatButton(state);
+    if (_isOpen) await renderScreen();
+  }
+}
+
+async function reconcilePassages(state: TonicState): Promise<void> {
+  const validHashes = new Set(await getPassageHashes());
+  if (state.appliedPassages.length === 0) return;
+  let changed = false;
+  const kept: AppliedPassageRecord[] = [];
+  for (let i = state.appliedPassages.length - 1; i >= 0; i--) {
+    const recP = state.appliedPassages[i];
+    if (validHashes.has(recP.hash)) {
+      kept.unshift(recP);
+      continue;
+    }
+    // Restore only if no manual Clear All superseded it
+    for (const cid of Object.keys(recP.snapshots || {})) {
+      const ch = ensureChar(state, recP.personaId, cid);
+      if (ch.lastManualClearEpoch >= ch.controlEpoch && ch.lastManualClearEpoch > 0) continue;
+      Object.assign(ch, recP.snapshots[cid]);
+      changed = true;
+    }
+  }
+  if (kept.length !== state.appliedPassages.length) {
+    state.appliedPassages = kept;
+    changed = true;
+  }
+  if (changed) {
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+  }
+}
+
+async function handlePersonaChanged(data: any): Promise<void> {
+  const newPid = String(data?.personaId || "");
+  if (!newPid || newPid === _persona.personaId) return;
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+
+  // Freeze previous persona timers and clear its Pulse modifiers/links
+  const prevP = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(prevP.chars)) {
+    const r = prevP.chars[cid];
+    if (!r) continue;
+    r.controlEpoch++;
+    r.pausedHangoverMin = r.hangoverUntilTs !== null ? Math.max(0, r.hangoverUntilTs - nowTs) : 0;
+    r.hangoverUntilTs = null;
+    r.pausedGroggyMin = r.groggyUntilTs !== null ? Math.max(0, r.groggyUntilTs - nowTs) : 0;
+    r.groggyUntilTs = null;
+    r.pendingCue = null;
+    for (let i = 0; i < r.activeEffects.length; i++) {
+      const e = r.activeEffects[i];
+      e.pausedOnsetMin = Math.max(0, e.onsetEndTs - nowTs);
+      e.pausedPeakMin = Math.max(0, e.peakEndTs - nowTs);
+      e.pausedFadeMin = Math.max(0, e.fadeEndTs - nowTs);
+    }
+  }
+  for (const aura of prevP.roomAuras) {
+    aura.pausedRemainingMin = Math.max(0, aura.expiresAtTs - nowTs);
+  }
+  for (const modId of _pushedPulseModIds) {
+    const cid = modId.replace(/^tonic:/, "");
+    await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+  }
+  _pushedPulseModIds.clear();
+  for (const linkId of _pushedPulseLinkIds) {
+    await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
+  }
+  _pushedPulseLinkIds.clear();
+
+  // Switch & restore new persona
+  _persona = { personaId: newPid, displayName: String(data?.displayName || "Player") };
+  const nextP = ensurePersona(state, newPid);
+  for (const cid of Object.keys(nextP.chars)) {
+    const r = nextP.chars[cid];
+    if (!r) continue;
+    if (r.pausedHangoverMin > 0) { r.hangoverUntilTs = nowTs + r.pausedHangoverMin; r.pausedHangoverMin = 0; }
+    if (r.pausedGroggyMin > 0) { r.groggyUntilTs = nowTs + r.pausedGroggyMin; r.pausedGroggyMin = 0; }
+    for (let i = 0; i < r.activeEffects.length; i++) {
+      const e = r.activeEffects[i];
+      if (e.pausedFadeMin > 0) {
+        e.onsetEndTs = nowTs + e.pausedOnsetMin;
+        e.peakEndTs = nowTs + e.pausedPeakMin;
+        e.fadeEndTs = nowTs + e.pausedFadeMin;
+        e.pausedOnsetMin = 0; e.pausedPeakMin = 0; e.pausedFadeMin = 0;
+      }
+    }
+  }
+  for (const aura of nextP.roomAuras) {
+    if (aura.pausedRemainingMin > 0) { aura.expiresAtTs = nowTs + aura.pausedRemainingMin; aura.pausedRemainingMin = 0; }
+  }
+
+  await saveState(state);
+  await refreshContactsAndAdult();
+  for (const cid of Object.keys(nextP.chars)) {
+    await syncPulseForEntity(state, cid, nextP.chars[cid], nowTs);
+  }
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  if (_isOpen) await renderScreen();
+}
+
+async function handleAdultChanged(enabled: boolean): Promise<void> {
+  _adultContent = enabled === true;
+  const state = await loadState();
+  const p = ensurePersona(state, _persona.personaId);
+  if (!_adultContent) {
+    for (const cid of Object.keys(p.chars)) {
+      p.chars[cid].controlEpoch++;
+    }
+    for (const modId of _pushedPulseModIds) {
+      const cid = modId.replace(/^tonic:/, "");
+      await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+    }
+    _pushedPulseModIds.clear();
+    for (const linkId of _pushedPulseLinkIds) {
+      await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
+    }
+    _pushedPulseLinkIds.clear();
+  }
+  await saveState(state);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  if (_isOpen) await renderScreen();
+}
+
+async function handleContactsChanged(): Promise<void> {
+  const prevIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
+  await refreshContactsAndAdult();
+  const curIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
+  const state = await loadState();
+  let changed = false;
+  for (const oldId of prevIds) {
+    if (!curIds.has(oldId)) {
+      delete state.profiles[oldId];
+      for (const pid of Object.keys(state.personas)) {
+        if (state.personas[pid]?.chars?.[oldId]) {
+          delete state.personas[pid].chars[oldId];
+          changed = true;
+        }
+        if (state.personas[pid]?.auraExposure?.[oldId]) {
+          delete state.personas[pid].auraExposure[oldId];
+          changed = true;
+        }
+      }
+      if (_pushedPulseModIds.has(`tonic:${oldId}`)) {
+        _pushedPulseModIds.delete(`tonic:${oldId}`);
+        await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: `tonic:${oldId}`, source: APP_ID, characterId: oldId, personaId: _persona.personaId });
+      }
+      if (_pushedPulseLinkIds.has(`tonic_link:${oldId}`)) {
+        _pushedPulseLinkIds.delete(`tonic_link:${oldId}`);
+        await emitBusEvent("naiphone:intimacy:clearLink", { linkId: `tonic_link:${oldId}`, source: APP_ID, personaId: _persona.personaId });
+      }
+    }
+  }
+  if (changed) {
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+  }
+  if (_isOpen) await renderScreen();
+}
+
+async function handleTimeThawCollect(data: any): Promise<void> {
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+  const p = ensurePersona(state, _persona.personaId);
+  _timeHold = { held: false, movableIds: [] };
+  const entries: Array<{ characterId: string; summary: string }> = [];
+
+  for (const cid of Object.keys(p.chars)) {
+    const rec = p.chars[cid];
+    if (!rec || rec.frozenBank.length === 0) continue;
+    const names: string[] = [];
+    for (let i = 0; i < rec.frozenBank.length; i++) {
+      const fb = rec.frozenBank[i];
+      const item = getCatalogItem(state, fb.itemId);
+      if (!item) continue;
+      names.push(item.name);
+      if (fb.intoxDelta > 0) applyIntoxGain(state, cid, rec, fb.intoxDelta, nowTs);
+      rec.activeEffects.push({
+        instanceId: nextId("tn_thaw"),
+        itemId: item.id,
+        appliedById: fb.appliedById,
+        aware: fb.aware,
+        stacks: 1,
+        zone: fb.zone,
+        appliedAtTs: nowTs - item.onsetMin,
+        onsetEndTs: nowTs,
+        peakEndTs: nowTs + item.peakMin,
+        fadeEndTs: nowTs + item.peakMin + item.fadeMin,
+        pausedOnsetMin: 0,
+        pausedPeakMin: 0,
+        pausedFadeMin: 0,
+        peakEventFired: false
+      });
+    }
+    rec.frozenBank = [];
+    if (names.length > 0) {
+      entries.push({ characterId: cid, summary: `Suddenly hit by ${names.join(", ")} all at once` });
+      await syncPulseForEntity(state, cid, rec, nowTs);
+      await emitTonicSnapshot(cid, rec);
+    }
+  }
+  _lastThawEntries = entries;
+  if (entries.length > 0) {
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+  }
+  await sendToHost({
+    type: "naiphone:time:thawReport",
+    requestId: String(data?.requestId || ""),
+    appId: APP_ID,
+    entries
+  });
+}
+
+async function clearAllTonics(state: TonicState): Promise<void> {
+  const p = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(p.chars)) {
+    const r = p.chars[cid];
+    if (!r) continue;
+    r.controlEpoch++;
+    r.lastManualClearEpoch = r.controlEpoch;
+    r.intox = 0;
+    r.peakIntox = 0;
+    r.hangoverLevel = "none";
+    r.hangoverUntilTs = null;
+    r.sleepState = "awake";
+    r.sleepDepth = 0;
+    r.asleepSinceTs = null;
+    r.groggyUntilTs = null;
+    r.activeEffects = [];
+    r.frozenBank = [];
+    r.pendingCue = null;
+    await emitTonicSnapshot(cid, r);
+  }
+  p.roomAuras = [];
+  p.auraExposure = {};
+  for (const modId of _pushedPulseModIds) {
+    const cid = modId.replace(/^tonic:/, "");
+    await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+  }
+  _pushedPulseModIds.clear();
+  for (const linkId of _pushedPulseLinkIds) {
+    await emitBusEvent("naiphone:intimacy:clearLink", { linkId, source: APP_ID, personaId: _persona.personaId });
+  }
+  _pushedPulseLinkIds.clear();
+  await saveState(state);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  toast("Cleared all tonics, intoxication, sleep, and auras.", "success");
+}
+
+async function convertClockMode(state: TonicState, nextMode: "phone" | "real"): Promise<void> {
+  if (state.clockMode === nextMode) return;
+  const oldNow = getNowTs(state);
+  state.clockMode = nextMode;
+  const newNow = getNowTs(state);
+  const shift = (ts: number | null) => (ts === null || !Number.isFinite(ts) ? null : newNow + (ts - oldNow));
+  for (const pid of Object.keys(state.personas)) {
+    const p = state.personas[pid];
+    if (!p) continue;
+    for (const cid of Object.keys(p.chars || {})) {
+      const r = p.chars[cid];
+      if (!r) continue;
+      r.lastDrinkTs = shift(r.lastDrinkTs);
+      r.hangoverUntilTs = shift(r.hangoverUntilTs);
+      r.asleepSinceTs = shift(r.asleepSinceTs);
+      r.groggyUntilTs = shift(r.groggyUntilTs);
+      if (r.pendingCue) r.pendingCue.expiresAtTs = shift(r.pendingCue.expiresAtTs) || newNow + CUE_TTL_MIN;
+      for (let i = 0; i < r.activeEffects.length; i++) {
+        const e = r.activeEffects[i];
+        e.appliedAtTs = shift(e.appliedAtTs) || newNow;
+        e.onsetEndTs = shift(e.onsetEndTs) || newNow;
+        e.peakEndTs = shift(e.peakEndTs) || newNow;
+        e.fadeEndTs = shift(e.fadeEndTs) || newNow;
+      }
+    }
+    for (const a of (p.roomAuras || [])) {
+      a.deployedAtTs = shift(a.deployedAtTs) || newNow;
+      a.expiresAtTs = shift(a.expiresAtTs) || newNow;
+    }
+  }
+  await saveState(state);
+}
+
+// ============================================================================
+// UI Helpers & Screens (380x600 Phone Window)
+// ============================================================================
+
+const ui = {
+  col: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "column", ...(id ? { id } : {}), style, content }),
+  row: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "row", ...(id ? { id } : {}), style, content }),
+  box: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "box", ...(id ? { id } : {}), style, content }),
+  text: (text: string, style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "text", ...(id ? { id } : {}), text, style }),
+  btn: (text: string, actionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "button", text, actionId, ...opts }),
+  input: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "textInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  textarea: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "multilineTextInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  check: (fieldKey: string, label: string, initialValue: boolean, changeActionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "checkboxInput", fieldKey, label, initialValue, changeActionId, immediate: true, ...opts })
+};
+
+function pill(label: string, bg: string, color: string = "#ffffff"): ExtUiNode {
+  return ui.box([ui.text(label, { fontSize: "9px", fontWeight: "700", color, margin: "0" })], {
+    background: bg, borderRadius: "999px", padding: "2px 6px", display: "inline-flex", alignItems: "center"
+  });
+}
+
+function buildDashboard(state: TonicState): ExtUiNode {
+  const p = ensurePersona(state, _persona.personaId);
+  const nowTs = getNowTs(state);
+  const econBadge = state.settings.useClickrShop ? pill("Clickr Shop", "#b45309") : pill("Free Sandbox", "#0f766e");
+
+  const header = ui.row([
+    ui.text("🧪 Tonic", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    econBadge,
+    ui.btn("Cabinet", "nav:cabinet", { style: { background: "#0d9488", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px", fontWeight: "600" } }),
+    ui.btn("⚙", "nav:settings", { style: { background: "rgba(148,163,184,0.2)", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px" } })
+  ], { alignItems: "center", gap: "5px", padding: "10px 10px 6px" });
+
+  const subBar = ui.row([
+    ui.text("Consumables, drinks, sleep depth & room auras", { fontSize: "10px", color: "#94a3b8", flex: "1", margin: "0" }),
+    ui.btn("Clear All / Sober", "clear:all", { style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "10px", fontWeight: "700" } })
+  ], { alignItems: "center", gap: "6px", padding: "0 10px 8px" });
+
+  const body: ExtUiNode[] = [];
+  if (p.roomAuras.length > 0) {
+    body.push(ui.box([
+      ui.text("Active Room Auras", { fontSize: "10px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+      ...p.roomAuras.map(a => {
+        const it = getCatalogItem(state, a.itemId);
+        return ui.row([
+          ui.text(`${it?.emoji || "🕯️"} ${it?.name || a.itemId} (${a.roomName || a.locationId})`, { fontSize: "10px", color: "#e2e8f0", flex: "1", margin: "0" }),
+          ui.btn("×", "aura:remove", { payload: { auraId: a.auraId }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "4px", padding: "1px 6px", fontSize: "10px" } })
+        ], { alignItems: "center", marginTop: "2px" });
+      })
+    ], { background: "rgba(15,118,110,0.25)", border: "1px solid #0d9488", borderRadius: "8px", padding: "7px" }));
+  }
+
+  const entities = getEntityIds();
+  for (let i = 0; i < entities.length; i++) {
+    const cid = entities[i];
+    const rec = ensureChar(state, _persona.personaId, cid);
+    const band = intoxicBand(rec.intox);
+    const tags: ExtUiNode[] = [];
+    if (band !== "sober") tags.push(pill(`${band} (${Math.round(rec.intox)}%)`, band === "blackout" ? "#991b1b" : "#b45309"));
+    if (rec.hangoverLevel !== "none" && rec.hangoverUntilTs !== null && nowTs < rec.hangoverUntilTs) tags.push(pill(`hangover: ${rec.hangoverLevel}`, "#7c2d12"));
+    if (rec.sleepState !== "awake") tags.push(pill(`${rec.sleepState.replace("_", " ")} (${Math.round(rec.sleepDepth)})`, "#3730a3"));
+    for (let e = 0; e < rec.activeEffects.length; e++) {
+      const ef = rec.activeEffects[e];
+      const it = getCatalogItem(state, ef.itemId);
+      const st = getEffectWeight(ef, nowTs);
+      if (it && st.phase !== "expired" && (it.tier !== "intimate" || isAdultAllowedForEntity(state, cid))) {
+        tags.push(pill(`${it.emoji} ${it.name} • ${st.phase}`, it.tier === "intimate" ? "#9d174d" : "#0f766e"));
+      }
+    }
+
+    body.push(ui.btn("", "char:open", {
+      payload: { contactId: cid },
+      style: {
+        background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)",
+        borderRadius: "10px", padding: "8px 10px", textAlign: "left", width: "100%"
+      },
+      content: [
+        ui.col([
+          ui.text(`${getDisplayName(cid)}${cid === _persona.personaId ? " (You)" : ""}`, { fontSize: "13px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+          ...(tags.length > 0
+            ? [ui.row(tags, { gap: "4px", flexWrap: "wrap", marginTop: "4px" })]
+            : [ui.text("Sober • Awake • No active tonics", { fontSize: "10px", color: "#94a3b8", margin: "2px 0 0" })])
+        ], { gap: "0px" })
+      ]
+    }));
+  }
+
+  return ui.col([header, subBar, ui.col(body, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })], {
+    width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc"
+  });
+}
+
+function buildDetailScreen(state: TonicState, cid: string): ExtUiNode {
+  const rec = ensureChar(state, _persona.personaId, cid);
+  const prof = ensureProfile(state, cid);
+  const nowTs = getNowTs(state);
+  const band = intoxicBand(rec.intox);
+
+  const header = ui.row([
+    ui.btn("‹", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
+    ui.text(getDisplayName(cid), { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.btn("+ Apply Tonic", "nav:cabinet", { payload: { targetCid: cid }, style: { background: "#0d9488", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px", fontWeight: "600" } })
+  ], { alignItems: "center", gap: "6px", padding: "8px 10px 6px" });
+
+  const activeCards: ExtUiNode[] = [];
+  for (let i = 0; i < rec.activeEffects.length; i++) {
+    const ef = rec.activeEffects[i];
+    const it = getCatalogItem(state, ef.itemId);
+    if (!it) continue;
+    if (it.tier === "intimate" && !isAdultAllowedForEntity(state, cid)) continue;
+    const st = getEffectWeight(ef, nowTs);
+    if (st.phase === "expired") continue;
+    activeCards.push(ui.row([
+      ui.col([
+        ui.text(`${it.emoji} ${it.name} (${st.phase}${ef.stacks > 1 ? ` ×${ef.stacks}` : ""})`, { fontSize: "11px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+        ui.text(`${Math.max(0, Math.ceil(ef.fadeEndTs - nowTs))}m left${ef.zone ? " • " + ef.zone : ""}${ef.aware ? "" : " • unaware"}`, { fontSize: "9px", color: "#94a3b8", margin: "1px 0 0" })
+      ], { flex: "1", gap: "0px" }),
+      ui.btn("Remove", "effect:remove", { payload: { contactId: cid, instanceId: ef.instanceId }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } })
+    ], { alignItems: "center", padding: "6px 8px", background: "rgba(15,23,42,0.7)", borderRadius: "6px" }));
+  }
+
+  return ui.col([
+    header,
+    ui.col([
+      ui.box([
+        ui.text(`Intoxication: ${Math.round(rec.intox)}% (${band})`, { fontSize: "12px", fontWeight: "700", color: "#fde68a", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("🍺 Light", "quick:drink", { payload: { contactId: cid, itemId: "drink_light" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
+          ui.btn("🍷 Std", "quick:drink", { payload: { contactId: cid, itemId: "drink_standard" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
+          ui.btn("🥃 Strong", "quick:drink", { payload: { contactId: cid, itemId: "drink_strong" }, style: { flex: "1", background: "#7c2d12", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
+          ui.btn("💧 Water", "quick:drink", { payload: { contactId: cid, itemId: "electrolytes" }, style: { flex: "1", background: "#0369a1", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } })
+        ], { gap: "4px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text(`Sleep: ${rec.sleepState.replace("_", " ")} (Depth ${Math.round(rec.sleepDepth)}/100)`, { fontSize: "12px", fontWeight: "700", color: "#c4b5fd", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("Drowsy", "sleep:set", { payload: { contactId: cid, mode: "drowsy" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
+          ui.btn("Light", "sleep:set", { payload: { contactId: cid, mode: "light_sleep" }, style: { flex: "1", background: "#3730a3", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
+          ui.btn("Deep", "sleep:set", { payload: { contactId: cid, mode: "deep_sleep" }, style: { flex: "1", background: "#312e81", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
+          ui.btn("Wake", "sleep:set", { payload: { contactId: cid, mode: "awake" }, style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
+          ui.btn("Disturb", "sleep:disturb", { payload: { contactId: cid, intensity: "normal" }, style: { flex: "1", background: "#b45309", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } })
+        ], { gap: "4px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Active Tonics", { fontSize: "12px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+        ...(activeCards.length > 0 ? [ui.col(activeCards, { gap: "4px" })] : [ui.text("None active.", { fontSize: "10px", color: "#94a3b8", margin: "0" })])
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Profile", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.row([
+          ui.btn(`Alcohol: ${prof.alcoholTolerance}`, "profile:cycle", { payload: { contactId: cid, field: "alcoholTolerance" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn(`Sleep: ${prof.sleepProfile}`, "profile:cycle", { payload: { contactId: cid, field: "sleepProfile" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn(`Sens: ${prof.drugSensitivity}`, "profile:cycle", { payload: { contactId: cid, field: "drugSensitivity" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+        ], { gap: "4px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildCabinetScreen(state: TonicState): ExtUiNode {
+  const targetCid = _applyTargetCid || _selectedCid || _persona.personaId;
+  const allowAdult = isAdultAllowedForEntity(state, targetCid);
+  const filters: Array<{ id: ItemTier | "custom"; label: string }> = [
+    { id: "grounded", label: "Grounded" },
+    { id: "drink", label: "Drinks" },
+    ...(state.settings.fantasyEnabled ? [{ id: "fantasy" as const, label: "Fantasy" }] : []),
+    ...(allowAdult ? [{ id: "intimate" as const, label: "18+" }] : []),
+    { id: "custom", label: "Custom" }
+  ];
+  if (!filters.some(f => f.id === _cabinetFilter)) _cabinetFilter = "grounded";
+
+  const items = _cabinetFilter === "custom"
+    ? state.customItems
+    : getAllCatalogItems(state).filter(it => !it.isCustom && it.tier === _cabinetFilter);
+
+  return ui.col([
+    ui.row([
+      ui.btn("‹", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
+      ui.text("Tonic Cabinet", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+      pill(`→ ${getDisplayName(targetCid)}`, "#334155")
+    ], { alignItems: "center", gap: "6px", padding: "8px 10px 4px" }),
+
+    ui.row(
+      filters.map(f => ui.btn(f.label, "cabinet:filter", {
+        payload: { filter: f.id },
+        style: {
+          flex: "1",
+          background: _cabinetFilter === f.id ? "#14b8a6" : "#1e293b",
+          color: _cabinetFilter === f.id ? "#042f2e" : "#cbd5e1",
+          border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px", fontWeight: "700"
+        }
+      })),
+      { gap: "4px", padding: "0 10px 6px" }
+    ),
+
+    ui.row([
+      ui.check("apply_aware", "Target knows they took it", _applyAware, "cabinet:aware")
+    ], { padding: "0 10px 4px" }),
+
+    ui.col([
+      ...items.map(it => ui.row([
+        ui.col([
+          ui.text(`${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+          ui.text(`${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "9px", color: "#94a3b8", margin: "2px 0 0" })
+        ], { flex: "1", gap: "0px" }),
+        ui.btn(it.delivery === "aura" ? "Deploy" : "Apply", "cabinet:apply", {
+          payload: { itemId: it.id, contactId: targetCid },
+          style: { background: it.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "10px", fontWeight: "600" }
+        })
+      ], { alignItems: "center", gap: "8px", padding: "8px", background: "rgba(30,41,59,0.92)", borderRadius: "8px" })),
+      ...(items.length === 0 ? [ui.text("No items in this category yet.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "12px" })] : [])
+    ], { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildSettingsScreen(state: TonicState): ExtUiNode {
+  const s = state.settings;
+  const ig = s.integrations;
+  return ui.col([
+    ui.row([
+      ui.btn("‹ Back", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.text("Tonic Settings", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+
+    ui.col([
+      ui.box([
+        ui.text("Economy Mode", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("Free Sandbox (Default)", "settings:econ", {
+            payload: { useClickrShop: false },
+            style: { flex: "1", background: !s.useClickrShop ? "#0f766e" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+          }),
+          ui.btn("Clickr Shop", "settings:econ", {
+            payload: { useClickrShop: true },
+            style: { flex: "1", background: s.useClickrShop ? "#b45309" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+          })
+        ], { gap: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Drinking Age & Clock", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("18+", "settings:age", { payload: { age: 18 }, style: { flex: "1", background: s.drinkingAge === 18 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn("20+", "settings:age", { payload: { age: 20 }, style: { flex: "1", background: s.drinkingAge === 20 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn("21+", "settings:age", { payload: { age: 21 }, style: { flex: "1", background: s.drinkingAge === 21 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn(state.clockMode === "phone" ? "Phone Clk" : "Real Time", "settings:clock", { style: { flex: "1", background: "#475569", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+        ], { gap: "4px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Features", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.check("opt_fantasy", "Fantasy Tonics", s.fantasyEnabled, "settings:toggle", { changePayload: { key: "fantasyEnabled" } }),
+        ui.check("opt_adult", "Adult Intimate Items (18+ gated)", s.adultItemsEnabled, "settings:toggle", { changePayload: { key: "adultItemsEnabled" } }),
+        ui.check("opt_detect", "Auto-detect drinks & sleep in passages", s.autoDetectPassages, "settings:toggle", { changePayload: { key: "autoDetectPassages" } }),
+        ui.check("opt_vtags", "Live-scene visual tags", s.visualTags, "settings:toggle", { changePayload: { key: "visualTags" } }),
+        ui.check("opt_chatbtn", "Messenger status-bar button", s.showChatButton, "settings:toggle", { changePayload: { key: "showChatButton" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Integrations", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.check("ig_pulse", "Pulse (18+ physiology & links)", ig.pulse, "settings:ig", { changePayload: { key: "pulse" } }),
+        ui.check("ig_needr", "Needr (read hunger & tiredness)", ig.needr, "settings:ig", { changePayload: { key: "needr" } }),
+        ui.check("ig_mapr", "Mapr (room auras & bath wash-off)", ig.mapr, "settings:ig", { changePayload: { key: "mapr" } }),
+        ui.check("ig_dressr", "Dressr (zone coverage awareness)", ig.dressr, "settings:ig", { changePayload: { key: "dressr" } }),
+        ui.check("ig_zwrd", "ZWRD (time hold freeze & thaw rush)", ig.zwrd, "settings:ig", { changePayload: { key: "zwrd" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Lorebook Data (<<<TONIC_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<TONIC_DATA>>> here...", {
+          style: { width: "100%", height: "74px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+        }),
+        ui.row([
+          ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+        ], { gap: "6px", marginTop: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+async function renderScreen(): Promise<void> {
+  if (!_isOpen) return;
+  const state = await loadState();
+  let root: ExtUiNode;
+  if (_screen === "settings") root = buildSettingsScreen(state);
+  else if (_screen === "detail" && _selectedCid) root = buildDetailScreen(state, _selectedCid);
+  else if (_screen === "cabinet") root = buildCabinetScreen(state);
+  else root = buildDashboard(state);
+  await sendToHost({
+    type: "app:render",
+    appId: APP_ID,
+    windowTitle: "Tonic",
+    statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true },
+    containerStyle: { background: "#0f172a" },
+    root
+  });
+}
+
+async function openQuickModal(params: any): Promise<void> {
+  const state = await loadState();
+  const threadId = String(params?.threadId || "");
+  const members: string[] = Array.isArray(params?.memberIds) && params.memberIds.length > 0
+    ? params.memberIds.map(String)
+    : (params?.contactId ? [String(params.contactId)] : [_persona.personaId]);
+  _lastQuickThreadId = threadId;
+  _lastQuickMemberIds = members;
+  const targetCid = members.find(id => id !== _persona.personaId) || members[0];
+  const p = ensurePersona(state, _persona.personaId);
+  const muted = Boolean(threadId && p.mutedThreads.indexOf(threadId) !== -1);
+
+  const content: ExtUiNode[] = [
+    ui.text(`Quick Tonic — ${getDisplayName(targetCid)}`, { fontSize: "12px", fontWeight: "700", margin: "0 0 6px" }),
+    ui.row([
+      ui.btn("🍷 Drink", "quick:drink", { payload: { contactId: targetCid, itemId: "drink_standard" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
+      ui.btn("☕ Coffee", "quick:drink", { payload: { contactId: targetCid, itemId: "coffee" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
+      ui.btn("💧 Water", "quick:drink", { payload: { contactId: targetCid, itemId: "electrolytes" }, style: { flex: "1", padding: "6px", fontSize: "11px" } })
+    ], { gap: "6px", marginBottom: "6px" }),
+    ui.row([
+      ui.btn("😴 Sleep", "sleep:set", { payload: { contactId: targetCid, mode: "light_sleep" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
+      ui.btn("🔔 Disturb", "sleep:disturb", { payload: { contactId: targetCid, intensity: "loud" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
+      ui.btn(muted ? "Unmute" : "Mute Chat", "quick:mute", { payload: { threadId }, style: { flex: "1", padding: "6px", fontSize: "11px" } })
+    ], { gap: "6px", marginBottom: "6px" }),
+    ui.btn("Clear All / Sober & Wake", "clear:all", { style: { width: "100%", padding: "6px", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", fontSize: "11px" } })
+  ];
+
+  await sendToHost({
+    type: "app:open-modal",
+    appId: APP_ID,
+    modalId: "tonic_quick",
+    title: "🧪 Tonic Quick Controls",
+    size: "small",
+    content
+  });
+}
+
+// ============================================================================
+// Action Dispatcher
+// ============================================================================
+
+async function handleAppEvent(data: any): Promise<void> {
+  const actionId = String(data?.actionId || "");
+  const payload = data?.payload || data?.changePayload || {};
+  const drafts = data?.drafts || {};
+  const state = await loadState();
+
+  if (typeof drafts.lore_block === "string") _loreDataDraft = drafts.lore_block;
+
+  if (actionId === "nav:dashboard") { _screen = "dashboard"; await renderScreen(); return; }
+  if (actionId === "nav:settings") { _screen = "settings"; await renderScreen(); return; }
+  if (actionId === "nav:cabinet") {
+    _applyTargetCid = String(payload.targetCid || _selectedCid || _persona.personaId);
+    _screen = "cabinet";
+    await renderScreen();
+    return;
+  }
+  if (actionId === "char:open") {
+    _selectedCid = String(payload.contactId || _persona.personaId);
+    _screen = "detail";
+    await renderScreen();
+    return;
+  }
+  if (actionId === "cabinet:filter") {
+    _cabinetFilter = String(payload.filter || "grounded") as any;
+    await renderScreen();
+    return;
+  }
+  if (actionId === "cabinet:aware") { _applyAware = data?.value === true; return; }
+  if (actionId === "cabinet:apply") {
+    const item = getCatalogItem(state, String(payload.itemId || ""));
+    const cid = String(payload.contactId || _applyTargetCid || _persona.personaId);
+    if (!item) return;
+    const res = item.delivery === "aura"
+      ? await deployRoomAura(state, item, "", "")
+      : await applyTonicItem(state, cid, item, { aware: _applyAware, zone: _applyZone });
+    toast(res.ok ? `${item.emoji} Applied ${item.name}.` : (res.reason || "Blocked"), res.ok ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "quick:drink") {
+    const item = getCatalogItem(state, String(payload.itemId || "drink_standard"));
+    const cid = String(payload.contactId || _selectedCid || _persona.personaId);
+    if (!item) return;
+    const res = await applyTonicItem(state, cid, item, { aware: true });
+    toast(res.ok ? `${item.emoji} ${item.name} applied.` : (res.reason || "Blocked"), res.ok ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "quick:mute") {
+    const tid = String(payload.threadId || _lastQuickThreadId);
+    if (tid) {
+      const p = ensurePersona(state, _persona.personaId);
+      const idx = p.mutedThreads.indexOf(tid);
+      if (idx >= 0) p.mutedThreads.splice(idx, 1);
+      else p.mutedThreads.push(tid);
+      await saveState(state);
+      await pushAllContexts(state);
+    }
+    return;
+  }
+  if (actionId === "sleep:set") {
+    const cid = String(payload.contactId || _selectedCid || _persona.personaId);
+    const mode = String(payload.mode || "awake") as SleepState;
+    const rec = ensureChar(state, _persona.personaId, cid);
+    const nowTs = getNowTs(state);
+    if (mode === "awake") {
+      wakeCharacter(rec, nowTs);
+    } else if (mode === "drowsy") {
+      rec.sleepState = "drowsy"; rec.sleepDepth = 0; rec.asleepSinceTs = null;
+    } else if (mode === "light_sleep") {
+      rec.sleepState = "light_sleep"; rec.sleepDepth = 35; rec.asleepSinceTs = nowTs;
+    } else if (mode === "deep_sleep") {
+      rec.sleepState = "deep_sleep"; rec.sleepDepth = 75; rec.asleepSinceTs = nowTs;
+    }
+    await saveState(state);
+    await emitTonicSnapshot(cid, rec);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    await pushChatButton(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "sleep:disturb") {
+    const cid = String(payload.contactId || _selectedCid || _persona.personaId);
+    const intensity = (payload.intensity === "quiet" || payload.intensity === "loud") ? payload.intensity : "normal";
+    const res = disturbCharacter(state, cid, intensity);
+    const rec = ensureChar(state, _persona.personaId, cid);
+    await saveState(state);
+    await emitTonicSnapshot(cid, rec);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    toast(res.woke ? `${getDisplayName(cid)} woke up!` : `Sleep depth: ${res.prevDepth} → ${res.newDepth}`, res.woke ? "warning" : "info");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "effect:remove") {
+    const cid = String(payload.contactId || _selectedCid);
+    const instId = String(payload.instanceId || "");
+    const rec = ensureChar(state, _persona.personaId, cid);
+    rec.activeEffects = rec.activeEffects.filter(e => e.instanceId !== instId);
+    await saveState(state);
+    await syncPulseForEntity(state, cid, rec, getNowTs(state));
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    await pushChatButton(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "aura:remove") {
+    const p = ensurePersona(state, _persona.personaId);
+    const aid = String(payload.auraId || "");
+    p.roomAuras = p.roomAuras.filter(a => a.auraId !== aid);
+    for (const cid of Object.keys(p.auraExposure)) delete p.auraExposure[cid][aid];
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushChatButton(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "profile:cycle") {
+    const cid = String(payload.contactId || _selectedCid);
+    const field = String(payload.field || "");
+    const prof = ensureProfile(state, cid);
+    if (field === "alcoholTolerance") {
+      const ord: AlcoholTolerance[] = ["non_drinker", "lightweight", "normal", "heavy", "immune"];
+      prof.alcoholTolerance = ord[(ord.indexOf(prof.alcoholTolerance) + 1) % ord.length];
+    } else if (field === "sleepProfile") {
+      const ord: SleepProfile[] = ["light", "normal", "heavy"];
+      prof.sleepProfile = ord[(ord.indexOf(prof.sleepProfile) + 1) % ord.length];
+    } else if (field === "drugSensitivity") {
+      const ord: DrugSensitivity[] = ["low", "normal", "high"];
+      prof.drugSensitivity = ord[(ord.indexOf(prof.drugSensitivity) + 1) % ord.length];
+    }
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "clear:all") {
+    await clearAllTonics(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:econ") {
+    state.settings.useClickrShop = payload.useClickrShop === true;
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:age") {
+    state.settings.drinkingAge = clamp(Number(payload.age) || 21, 18, 25);
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:clock") {
+    await convertClockMode(state, state.clockMode === "phone" ? "real" : "phone");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:toggle") {
+    const k = String(payload.key || "");
+    if (["fantasyEnabled", "adultItemsEnabled", "autoDetectPassages", "visualTags", "showChatButton"].includes(k)) {
+      (state.settings as any)[k] = data?.value === true;
+      await saveState(state);
+      await pushAllContexts(state);
+      await pushVisualTags(state);
+      await pushChatButton(state);
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "settings:ig") {
+    const k = String(payload.key || "");
+    if (k in state.settings.integrations) {
+      (state.settings.integrations as any)[k] = data?.value === true;
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "lore:export") {
+    _loreDataDraft = exportLorebookBlock(state);
+    toast("Exported <<<TONIC_DATA>>> block.", "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "lore:import") {
+    const n = importLorebookBlock(state, _loreDataDraft);
+    await saveState(state);
+    toast(n > 0 ? `Imported ${n} profile(s).` : "No valid <<<TONIC_DATA>>> block.", n > 0 ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+}
+
+// ============================================================================
+// Message Router & Initialization
+// ============================================================================
+
+async function onMessage(msg: any): Promise<void> {
+  if (!msg || typeof msg !== "object") return;
+  const type = String(msg.type || "");
+
+  if (type === "host:ready" || type === "naiphone:core:ready") {
+    _hostScriptId = String(msg.coreScriptId || msg.senderScriptId || _hostScriptId);
+    _hostConnected = true;
+    if (typeof msg.adultContentEnabled === "boolean") _adultContent = msg.adultContentEnabled;
+    await sendToHost({ type: "app:register", manifest: getManifestPayload(), bus: getBusRoutes() });
+    return;
+  }
+
+  if (type === "app:registered") {
+    _hostConnected = true;
+    await refreshContactsAndAdult();
+    await refreshLoreTags();
+    const state = await loadState();
+    await reconcilePassages(state);
+    try {
+      const clk = await callHostRpc<any>("getClockState", {}, 5000);
+      if (clk && clk.clock) {
+        _clock.enabled = clk.clock.enabled !== false;
+        _clock.currTimestamp = Number(clk.currTimestamp) || _clock.currTimestamp;
+        _clock.hour = Number(clk.clock.hour) || _clock.hour;
+        _clock.minute = Number(clk.clock.minute) || _clock.minute;
+        _clock.formatted = String(clk.clock.formatted || _clock.formatted);
+      }
+    } catch {}
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    await pushChatButton(state);
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  if (type === "rpc:response") {
+    const reqId = String(msg.requestId || "");
+    const pending = _pendingRpcs.get(reqId);
+    if (!pending) return;
+    _pendingRpcs.delete(reqId);
+    clearScriptTimer(pending.timer);
+    if (msg.ok) pending.resolve(msg.result);
+    else pending.reject(new Error(String(msg.error || "RPC failed")));
+    return;
+  }
+
+  if (type === "app:open") {
+    _isOpen = true;
+    if (msg.context && typeof msg.context.adultContentEnabled === "boolean") _adultContent = msg.context.adultContentEnabled;
+    await refreshContactsAndAdult();
+    await renderScreen();
+    return;
+  }
+
+  if (type === "app:open-settings") { _isOpen = true; _screen = "settings"; await renderScreen(); return; }
+  if (type === "app:leave") { _isOpen = false; return; }
+  if (type === "app:event") { await handleAppEvent(msg); return; }
+  if (type === "app:command" && msg.command === "chat_status_bar") { await openQuickModal(msg.params || {}); return; }
+  if (type === "host:adult-changed") { await handleAdultChanged(msg.adultContentEnabled === true); return; }
+  if (type === "naiphone:clock:tick") { await handleClockTick(msg); return; }
+  if (type === "naiphone:narrative:passage") { await handleNarrativePassage(msg); return; }
+  if (type === "naiphone:location:invalidated") { await handleLocationInvalidated(msg); return; }
+  if (type === "naiphone:persona:changed") { await handlePersonaChanged(msg); return; }
+  if (type === "naiphone:contacts:changed") { await handleContactsChanged(); return; }
+
+  if (type === "naiphone:needs:pushSnapshot") {
+    if (msg.characterId && msg.needs) _needrById[String(msg.characterId)] = msg.needs;
+    else if (msg.needsByChar && typeof msg.needsByChar === "object") Object.assign(_needrById, msg.needsByChar);
+    return;
+  }
+
+  if (type === "naiphone:intimacy:pushSnapshot" || type === "naiphone:intimacy:result") {
+    if (msg.characterId && Array.isArray(msg.profileSummary?.limits)) {
+      _pulseLimitsById[String(msg.characterId)] = msg.profileSummary.limits.map(String);
+    }
+    return;
+  }
+
+  if (type === "naiphone:thread:messagesRemoved") {
+    const state = await loadState();
+    const removedIds: string[] = Array.isArray(msg.msgIds) ? msg.msgIds.map(String) : [];
+    if (removedIds.length > 0) {
+      const remSet = new Set(removedIds);
+      let changed = false;
+      state.appliedPassages = state.appliedPassages.filter(ap => {
+        const hit = ap.msgIds.some(id => remSet.has(id));
+        if (!hit) return true;
+        for (const cid of Object.keys(ap.snapshots || {})) {
+          const ch = ensureChar(state, ap.personaId, cid);
+          if (ch.lastManualClearEpoch >= ch.controlEpoch && ch.lastManualClearEpoch > 0) continue;
+          Object.assign(ch, ap.snapshots[cid]);
+          changed = true;
+        }
+        return false;
+      });
+      if (changed) {
+        await saveState(state);
+        await pushAllContexts(state);
+        await pushVisualTags(state);
+      }
+    }
+    return;
+  }
+
+  if (type === "naiphone:thread:replyRewrite") {
+    const reqId = String(msg.requestId || "");
+    const state = await loadState();
+    if (msg.phase === "start") {
+      await pushAllContexts(state);
+      await sendToHost({ type: "naiphone:thread:replyRewriteReady", requestId: reqId });
+    } else {
+      await pushAllContexts(state);
+    }
+    return;
+  }
+
+  if (type === "naiphone:thread:channelChanged") {
+    const reqId = String(msg.requestId || "");
+    if (msg.callState === "ringing" && msg.contactId) {
+      const state = await loadState();
+      const cid = String(msg.contactId);
+      const res = disturbCharacter(state, cid, "loud");
+      if (res.prevDepth !== res.newDepth || res.woke) {
+        await saveState(state);
+        await emitTonicSnapshot(cid, ensureChar(state, _persona.personaId, cid));
+        await pushAllContexts(state);
+        await pushVisualTags(state);
+      }
+    }
+    await sendToHost({ type: "naiphone:thread:channelChangedReady", requestId: reqId });
+    return;
+  }
+
+  if (type === "naiphone:time:holdChanged") {
+    _timeHold = {
+      held: msg.held === true,
+      movableIds: Array.isArray(msg.hold?.movableIds) ? msg.hold.movableIds.map(String) : []
+    };
+    return;
+  }
+
+  if (type === "naiphone:time:thawCollect") {
+    await handleTimeThawCollect(msg);
+    return;
+  }
+
+  if (type === "naiphone:tonic:query") {
+    const reqId = String(msg.requestId || "");
+    const fromId = String(msg.senderScriptId || "");
+    const cid = String(msg.characterId || "");
+    const state = await loadState();
+    const rec = cid ? ensureChar(state, _persona.personaId, cid) : null;
+    if (fromId) {
+      await sendToHost({
+        type: "naiphone:tonic:result",
+        targetScriptId: fromId,
+        requestId: reqId,
+        ok: Boolean(rec),
+        data: rec ? {
+          intox: Math.round(rec.intox),
+          intoxBand: intoxicBand(rec.intox),
+          sleepState: rec.sleepState,
+          sleepDepth: Math.round(rec.sleepDepth),
+          hangoverLevel: rec.hangoverLevel,
+          activeCount: rec.activeEffects.length
+        } : null
+      });
+    }
+    return;
+  }
+}
+
+(async function initTonic() {
+  try {
+    if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
+      api.v1.messaging.onMessage((msg: any) => { void onMessage(msg); });
+    }
+  } catch {}
+  try {
+    if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+      api.v1.hooks.register("onHistoryNavigated", () => {
+        void (async () => {
+          const state = await loadState();
+          await reconcilePassages(state);
+          if (_isOpen) await renderScreen();
+        })();
+      });
+    }
+  } catch {}
+  await loadState();
+  await sendToHost({ type: "host:discover" });
+})();

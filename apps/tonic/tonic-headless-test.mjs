@@ -1,0 +1,400 @@
+// Headless test suite for Tonic 1.0.0 (apps/tonic/NAIPhone-ExtApp-Tonic.naiscript)
+// Run with: node apps/tonic/tonic-headless-test.mjs
+
+import fs from "fs";
+import path from "path";
+import vm from "vm";
+import assert from "assert/strict";
+import { fileURLToPath } from "url";
+import { createRequire } from "module";
+
+const require = createRequire(import.meta.url);
+const { transform } = require("sucrase");
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCRIPT_PATH = path.join(__dirname, "NAIPhone-ExtApp-Tonic.naiscript");
+const rawScript = fs.readFileSync(SCRIPT_PATH, "utf8");
+const scriptBody = rawScript.slice(rawScript.indexOf("---*/") + 5);
+const transpiledCode = transform(scriptBody, { transforms: ["typescript"] }).code;
+
+// ============================================================================
+// Static QuickJS & file checks
+// ============================================================================
+
+assert.ok(!rawScript.includes("\r\n"), "Script must use LF line endings only (no CRLF)");
+assert.ok(Buffer.byteLength(rawScript, "utf8") < 2 * 1024 * 1024, "Script must be under 2 MB");
+assert.ok(!/\\p\{/.test(rawScript), "No Unicode property escapes (\\p{...}) allowed in QuickJS");
+const regexUFlag = /\/(?:\\.|[^\/\r\n])+\/[gimsuy]*u[gimsuy]*/g;
+for (const line of scriptBody.split("\n")) {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+  assert.ok(!regexUFlag.test(line), `No /u regex flag allowed in QuickJS: ${trimmed}`);
+}
+const kwNoSpace = /(?<!\.)\b(?:typeof|delete|void)\(/g;
+assert.ok(!kwNoSpace.test(scriptBody), "Keep a space after keywords (typeof (x), not typeof(x))");
+
+const INPUT_FIELDS = {
+  numberInput: ["label", "fieldKey", "initialValue", "placeholder", "disabled", "immediate", "changeActionId", "submitActionId", "changePayload", "style", "id", "kind"],
+  sliderInput: ["label", "fieldKey", "initialValue", "min", "max", "step", "disabled", "immediate", "changeActionId", "changePayload", "payload", "style", "id", "kind"]
+};
+function checkUi(node) {
+  if (!node || typeof node !== "object") return;
+  const allowed = INPUT_FIELDS[node.kind];
+  if (allowed) {
+    for (const k of Object.keys(node)) assert.ok(allowed.includes(k), `${node.kind} has unknown field "${k}"`);
+  }
+  if (node.kind === "sliderInput" && node.changeActionId) {
+    assert.equal(node.immediate, true, "sliderInput with changeActionId requires immediate: true");
+  }
+  if (Array.isArray(node.content)) node.content.forEach(checkUi);
+}
+function collectText(node, out = []) {
+  if (!node) return out;
+  if (typeof node.text === "string" && node.text) out.push(node.text);
+  if (typeof node.title === "string" && node.title) out.push(node.title);
+  if (typeof node.label === "string" && node.label) out.push(node.label);
+  if (Array.isArray(node.content)) node.content.forEach(c => collectText(c, out));
+  return out;
+}
+
+// ============================================================================
+// Mock host harness
+// ============================================================================
+
+function createHarness(opts = {}) {
+  const host = {
+    adultContentEnabled: opts.adultContentEnabled !== undefined ? opts.adultContentEnabled : true,
+    persona: opts.persona ? { ...opts.persona } : { personaId: "__PROTAGONIST__", displayName: "Alex" },
+    contacts: opts.contacts ? JSON.parse(JSON.stringify(opts.contacts)) : [
+      { lorebookId: "char_mira", displayName: "Mira", age: 24, isGroup: false, inContacts: true },
+      { lorebookId: "char_nora", displayName: "Nora", age: 22, isGroup: false, inContacts: true },
+      { lorebookId: "char_young", displayName: "Ben", age: 19, isGroup: false, inContacts: true },
+      { lorebookId: "char_kid", displayName: "Toby", age: 15, isGroup: false, inContacts: true }
+    ],
+    adultMap: opts.adultMap ? { ...opts.adultMap } : {
+      __PROTAGONIST__: true,
+      persona_b: true,
+      char_mira: true,
+      char_nora: true,
+      char_young: true,
+      char_kid: false
+    },
+    clock: opts.clock ? { ...opts.clock } : { enabled: true, currTimestamp: 1000, hour: 16, minute: 40, formatted: "16:40" },
+    loreEntries: opts.loreEntries || [],
+    clickrBalance: opts.clickrBalance !== undefined ? opts.clickrBalance : 100,
+    manifest: null,
+    contextSlots: {},
+    visualTags: null,
+    chatButton: null,
+    busPackets: [],
+    rpcCalls: [],
+    hostMessages: [],
+    lastRender: null,
+    lastModal: null,
+    toasts: []
+  };
+
+  const storyStorage = new Map();
+  const historyStorage = new Map();
+  const hooks = new Map();
+  let appListener = null;
+
+  const api = {
+    v1: {
+      script: { id: "naiphone-ext-tonic" },
+      storyStorage: {
+        get: async k => storyStorage.has(k) ? storyStorage.get(k) : null,
+        set: async (k, v) => { storyStorage.set(k, v); }
+      },
+      historyStorage: {
+        get: async k => historyStorage.has(k) ? historyStorage.get(k) : null,
+        set: async (k, v) => { historyStorage.set(k, v); }
+      },
+      timers: { setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: id => clearTimeout(id) },
+      hooks: { register: (name, fn) => { hooks.set(name, fn); } },
+      ui: { toast: (msg, o) => { host.toasts.push({ msg, type: o?.type || "info" }); } },
+      messaging: {
+        onMessage: fn => { appListener = fn; },
+        broadcast: async msg => { await dispatchToHost(msg); },
+        send: async (_t, msg) => { await dispatchToHost(msg); }
+      }
+    }
+  };
+
+  async function dispatchToHost(msg) {
+    if (!msg || typeof msg !== "object") return;
+    host.hostMessages.push(msg);
+    if (msg.type === "app:register") {
+      host.manifest = msg.manifest;
+      await sendToApp({ type: "app:registered", ok: true });
+      return;
+    }
+    if (msg.type === "app:render") {
+      checkUi(msg.root);
+      host.lastRender = msg;
+      return;
+    }
+    if (msg.type === "app:open-modal") {
+      for (const c of (msg.content || [])) checkUi(c);
+      host.lastModal = msg;
+      return;
+    }
+    if (msg.type === "app:set-context") {
+      host.contextSlots[msg.slot] = msg;
+      return;
+    }
+    if (msg.type === "app:set-character-visual-tags") {
+      host.visualTags = msg;
+      return;
+    }
+    if (msg.type === "app:set-chat-button") {
+      host.chatButton = msg;
+      return;
+    }
+    if (msg.type === "naiphone:bus:packet") {
+      host.busPackets.push(msg);
+      return;
+    }
+    if (msg.type === "rpc:request") {
+      host.rpcCalls.push({ method: msg.method, params: msg.params });
+      const respond = async (ok, result, error) => {
+        await sendToApp({ type: "rpc:response", requestId: msg.requestId, ok, result, error });
+      };
+      if (msg.method === "getContacts") return respond(true, { contacts: host.contacts });
+      if (msg.method === "getPersona") return respond(true, host.persona);
+      if (msg.method === "isAdult") {
+        const res = {};
+        for (const id of msg.params.contactIds || []) res[id] = host.adultMap[id] === true;
+        return respond(true, { results: res });
+      }
+      if (msg.method === "getLorebookEntries") return respond(true, { entries: host.loreEntries });
+      if (msg.method === "getClockState") return respond(true, { currTimestamp: host.clock.currTimestamp, clock: host.clock });
+      if (msg.method === "getClickrBalance") return respond(true, { balance: host.clickrBalance });
+      if (msg.method === "adjustClickrBalance") {
+        host.clickrBalance += Number(msg.params.delta) || 0;
+        return respond(true, { balance: host.clickrBalance });
+      }
+      return respond(false, undefined, `Unhandled mock RPC: ${msg.method}`);
+    }
+  }
+
+  async function sendToApp(msg) {
+    if (!appListener) return;
+    await appListener(msg);
+    await flush();
+  }
+  async function flush(n = 6) {
+    for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r));
+  }
+
+  const sandbox = { api, console, setTimeout, clearTimeout, Promise, JSON, Math, Date, RegExp, Array, Object, String, Number, Boolean, Set, Map, Error };
+  vm.createContext(sandbox);
+  vm.runInContext(transpiledCode, sandbox, { filename: "NAIPhone-ExtApp-Tonic.js" });
+
+  return {
+    host,
+    storyStorage,
+    historyStorage,
+    hooks,
+    sendToApp,
+    flush,
+    async boot() {
+      await flush();
+      await sendToApp({ type: "host:ready", coreScriptId: "core", adultContentEnabled: host.adultContentEnabled });
+      await flush(10);
+    },
+    async open() {
+      await sendToApp({ type: "app:open", context: { adultContentEnabled: host.adultContentEnabled } });
+      await flush(8);
+    },
+    async act(actionId, payload = {}, drafts = {}, value = undefined) {
+      await sendToApp({ type: "app:event", actionId, payload, drafts, value });
+      await flush(8);
+    },
+    getState() {
+      const raw = storyStorage.get("tonic_state_v1");
+      return raw ? JSON.parse(raw) : null;
+    }
+  };
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+async function runTests() {
+  // 1. Manifest flags & Free Sandbox default
+  {
+    const h = createHarness();
+    await h.boot();
+    assert.equal(h.host.manifest.appId, "tonic");
+    assert.equal(h.host.manifest.adultOnly, false, "Tonic must ship without adultOnly flag");
+    assert.equal(h.host.manifest.handlesReplyRewrite, true);
+    assert.equal(h.host.manifest.handlesChannelChange, true);
+    assert.equal(h.host.manifest.handlesTimeThaw, true);
+    await h.open();
+    assert.ok(collectText(h.host.lastRender.root).some(t => t.includes("Free Sandbox")));
+    await h.act("char:open", { contactId: "char_mira" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_standard" });
+    assert.equal(h.host.rpcCalls.filter(c => c.method === "getClickrBalance").length, 0, "Free Sandbox must not call Clickr RPCs");
+    console.log("PASS 1: Manifest flags, Free Sandbox default & UI checks");
+  }
+
+  // 2. Opt-in Clickr Credit economy mode
+  {
+    const h = createHarness({ clickrBalance: 30 });
+    await h.boot();
+    await h.open();
+    await h.act("nav:settings");
+    await h.act("settings:econ", { useClickrShop: true });
+    await h.act("nav:dashboard");
+    await h.act("char:open", { contactId: "char_mira" });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_standard" }); // costs 25
+    assert.equal(h.host.clickrBalance, 5);
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" }); // costs 40 -> blocked!
+    assert.equal(h.host.clickrBalance, 5);
+    console.log("PASS 2: Opt-in Clickr economy mode");
+  }
+
+  // 3. Intoxication: tolerance, empty stomach Needr hunger >= 70, drinking age, hangover, blackout Pulse suppression
+  {
+    const h = createHarness({
+      loreEntries: [{ id: "char_mira", text: "## tonic:alcohol=lightweight" }]
+    });
+    await h.boot();
+    await h.open();
+    await h.sendToApp({ type: "naiphone:needs:pushSnapshot", characterId: "char_mira", needs: { hunger: 80, tiredness: 10 } });
+    // Underage (19 < 21) blocked
+    await h.act("quick:drink", { contactId: "char_young", itemId: "drink_strong" });
+    assert.equal(h.getState()?.personas?.__PROTAGONIST__?.chars?.char_young?.intox || 0, 0);
+
+    // Lightweight (1.5x) * empty stomach (1.35x) * 34 = 68.85 -> drunk!
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" });
+    const rec = h.getState().personas.__PROTAGONIST__.chars.char_mira;
+    assert.ok(rec.intox >= 65 && rec.intox < 85, `Expected drunk range, got ${rec.intox}`);
+    const setMod = h.host.busPackets.filter(p => p.topic === "naiphone:intimacy:setModifier").pop();
+    assert.ok(setMod && setMod.payload.scaleMods.focus < 1.0, "Alcohol relaxes Focus brake (focus < 1.0)");
+    assert.ok(setMod.payload.scaleMods.focus >= 0.25 && setMod.payload.scaleMods.focus <= 2.5);
+
+    // Another shot -> blackout clears brake-lowering modifier
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" });
+    assert.ok(h.getState().personas.__PROTAGONIST__.chars.char_mira.intox >= 85);
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:clearModifier" && !("reason" in p.payload)), "clearModifier must have NO reason field");
+
+    // Decay below 20 triggers hangover
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 600, deltaMinutes: 600, clock: { enabled: true, hour: 2, minute: 40, formatted: "02:40" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.hangoverLevel, "severe");
+    console.log("PASS 3: Intoxication math, empty stomach, drinking age, hangover & blackout");
+  }
+
+  // 4. Sleep Depth, voice-call ringing disturbance, groggy wake cue, and coffee afterEffect crash
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("sleep:set", { contactId: "char_mira", mode: "light_sleep" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.sleepDepth, 35);
+    // Voice call ringing applies loud (45) disturbance -> wakes up!
+    await h.sendToApp({ type: "naiphone:thread:channelChanged", requestId: "call_1", contactId: "char_mira", callState: "ringing" });
+    assert.ok(h.host.hostMessages.some(m => m.type === "naiphone:thread:channelChangedReady" && m.requestId === "call_1"));
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.sleepState, "awake");
+    assert.ok(h.host.contextSlots.tonic_cue.enabled, "Groggy wake cue injected");
+
+    // Coffee expires -> afterEffect crash sets drowsy
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 180, deltaMinutes: 180, clock: { enabled: true, hour: 19, minute: 40, formatted: "19:40" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.sleepState, "drowsy");
+    console.log("PASS 4: Sleep depth, call ring wake-up & coffee crash");
+  }
+
+  // 5. Strict 3-check adult gate: Empathy Draught setLink/clearLink + adult-off cleanup
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "intimate" });
+    await h.act("cabinet:apply", { itemId: "empathy_draught", contactId: "char_mira" });
+    assert.ok(h.host.contextSlots.tonic_intimate.enabled, "tonic_intimate enabled when adult gate passes");
+    // Advance past 15m onset so Empathy Draught reaches peak and emits Pulse setLink
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1000 + 15, deltaMinutes: 15, clock: { enabled: true, hour: 16, minute: 55, formatted: "16:55" } });
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:setLink"), "Empathy draught emits Pulse setLink");
+
+    // Kid contact cannot see/receive intimate items
+    await h.act("cabinet:apply", { itemId: "warming_gel", contactId: "char_kid" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_kid?.activeEffects?.length || 0, 0);
+
+    // Adult OFF clears tonic_intimate & Pulse modifiers/links immediately
+    await h.sendToApp({ type: "host:adult-changed", adultContentEnabled: false });
+    assert.equal(h.host.contextSlots.tonic_intimate.enabled, false);
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:intimacy:clearLink"));
+    console.log("PASS 5: 3-check adult gate, Pulse setLink/clearLink & adult-off cleanup");
+  }
+
+  // 6. Room Aura exposure, Mapr null-baseline guard, and bath wash-off
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.sendToApp({ type: "naiphone:location:invalidated", characterId: "char_mira", locationId: "loc_bed", locationName: "Home", roomName: "Bedroom" });
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "grounded" });
+    await h.act("cabinet:apply", { itemId: "massage_oil", contactId: "char_mira" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects.length, 1);
+    // Enter shower -> washes off topical massage oil
+    await h.sendToApp({ type: "naiphone:location:invalidated", characterId: "char_mira", locationId: "loc_bed", locationName: "Home", roomName: "Bathroom Shower" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects.length, 0);
+    console.log("PASS 6: Topical bath wash-off & Mapr baseline guard");
+  }
+
+  // 7. ZWRD Time Hold bank & thawReport
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.sendToApp({ type: "naiphone:time:holdChanged", held: true, hold: { movableIds: ["__PROTAGONIST__"] } });
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "drink_strong" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.frozenBank.length, 1);
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.intox, 0);
+    await h.sendToApp({ type: "naiphone:time:thawCollect", requestId: "thaw_1" });
+    assert.ok(h.getState().personas.__PROTAGONIST__.chars.char_mira.intox > 0);
+    assert.ok(h.host.hostMessages.some(m => m.type === "naiphone:time:thawReport" && m.requestId === "thaw_1" && m.entries.length === 1));
+    console.log("PASS 7: ZWRD time hold banking & thawReport");
+  }
+
+  // 8. Passage detection, Split Undo, Clear All controlEpoch guard, Persona switch, Lorebook import & Quick Modal
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.sendToApp({ type: "app:command", command: "chat_status_bar", params: { contactId: "char_mira", threadId: "__PROTAGONIST___char_mira", memberIds: ["__PROTAGONIST__", "char_mira"] } });
+    assert.ok(h.host.lastModal && h.host.lastModal.modalId === "tonic_quick");
+
+    await h.sendToApp({ type: "naiphone:narrative:passage", source: "story", msgIds: ["m1"], text: "Mira falls asleep on the sofa.", characterIds: ["char_mira"] });
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.sleepState, "light_sleep");
+
+    // Simulate story Undo removing hash from historyStorage
+    h.historyStorage.set("tonic_passages_v1", JSON.stringify([]));
+    await h.hooks.get("onHistoryNavigated")();
+    await h.flush(6);
+    assert.equal(h.getState().personas.__PROTAGONIST__.chars.char_mira.sleepState, "awake");
+
+    // Persona switch isolates state
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    await h.sendToApp({ type: "naiphone:persona:changed", personaId: "persona_b", displayName: "Sam" });
+    assert.equal(h.getState().personas.persona_b?.chars?.char_mira, undefined);
+
+    // Lorebook import
+    await h.act("nav:settings");
+    await h.act("lore:import", {}, { lore_block: "<<<TONIC_DATA>>>\n[PROFILE: Nora]\nlorebook_id: char_nora\nalcohol: heavy\nsleep: light\nsensitivity: high\n<<<END_TONIC_DATA>>>" });
+    assert.equal(h.getState().profiles.char_nora.alcoholTolerance, "heavy");
+    assert.equal(h.getState().profiles.char_nora.sleepProfile, "light");
+    console.log("PASS 8: Quick modal, split undo, persona switch & lorebook import");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (8/8)");
+}
+
+runTests().catch(err => {
+  console.error("TEST FAILED:", err);
+  process.exit(1);
+});

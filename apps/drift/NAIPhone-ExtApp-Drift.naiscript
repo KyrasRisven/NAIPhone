@@ -1,0 +1,2227 @@
+/*---
+compatibilityVersion: naiscript-1.0
+id: naiphone-ext-drift
+name: NAIPhone ExtApp — Drift
+createdAt: 1797620000000
+updatedAt: 1797620000000
+version: 1.0.0
+author: NAIPhone
+description: Erotic hypnosis, trance depth, planted triggers, audio loops, and conditioning simulator for NAIPhone (18+ adult-only). Defaults to Sandbox mode with opt-in Game Rolls (opposed willpower rolls, eyewitness checks, and progression).
+memoryLimit: 12
+---*/
+
+// ============================================================================
+// Drift 1.0.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.19 / hooks 1.9)
+// Adult-only (adultOnly: true, 3-check adult gate, per-persona isolation).
+// Defaults to Sandbox mode with opt-in Game Rolls.
+// Phase 1: player-as-hypnotist only (no reverse hypnosis, no dress_habit).
+// ============================================================================
+
+const APP_ID = "drift";
+const APP_VERSION = "1.0.0";
+const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
+const PROTAGONIST_ID = "__PROTAGONIST__";
+const STORAGE_KEY_STATE = "drift_state_v1";
+const STORAGE_KEY_PASSAGES = "drift_passages_v1";
+
+const CONTEXT_SLOT_LIVE = "drift_live";
+const CONTEXT_SLOT_HIT = "drift_hit";
+const CONTEXT_PRIORITY_LIVE = 50;
+const CONTEXT_PRIORITY_HIT = 51;
+
+const DRIFT_DATA_START = "<<<DRIFT_DATA>>>";
+const DRIFT_DATA_END = "<<<END_DRIFT_DATA>>>";
+const LOCK_HELP_TEXT = "Set your persona's age to 18 or more (or tick 'Treat as adult' on your persona's character sheet) to use Drift.";
+
+const MAX_TRIGGERS = 6;
+const MAX_APPLIED_PASSAGES = 60;
+const HIT_TTL_MIN = 15;
+const LARGE_SKIP_MIN = 240;
+const XP_LEVELS = [5, 15, 35, 70, 120, 200];
+
+// ============================================================================
+// Types
+// ============================================================================
+
+type RollMode = "sandbox" | "game";
+type WillpowerTier = -2 | -1 | 0 | 1 | 2 | 3 | 4;
+type TranceBand = "awake" | "relaxed" | "suggestible" | "deep_drift";
+type CommandId = "induce" | "calm" | "excite" | "sensitize" | "orgasm_denial" | "common_sense" | "plant_trigger";
+type TriggerKind = "drop" | "arouse" | "freeze" | "obey_cue" | "denial" | "custom";
+type ScreenId = "home" | "subject" | "triggers" | "settings";
+
+type PlantedTrigger = {
+  triggerId: string;
+  phrase: string;
+  kind: TriggerKind;
+  strength: number;
+  customCue: string;
+  patternAnchor: string;
+  cooldownMin: number;
+  lastFiredTs: number | null;
+  reinforceCount: number;
+};
+
+type ActiveCommand = {
+  cmdId: Exclude<CommandId, "induce" | "plant_trigger">;
+  label: string;
+  appliedAtTs: number;
+  expiresAtTs: number | null;
+  pausedRemainingMin: number;
+  strength: number;
+};
+
+type AudioLoopState = {
+  loopId: string;
+  title: string;
+  startedAtTs: number;
+  endsAtTs: number;
+  pausedRemainingMin: number;
+  reinforceTriggerId: string;
+};
+
+type SubjectRecord = {
+  tranceDepth: number;
+  conditioning: number;
+  consented: boolean;
+  dailyAttempts: number;
+  attemptResetDay: number;
+  tranceStartedTs: number | null;
+  lastReinforcedTs: number | null;
+  lastDecayDay: number;
+  commands: ActiveCommand[];
+  triggers: PlantedTrigger[];
+  audioLoop: AudioLoopState | null;
+  pendingHit: { threadId: string; text: string; expiresAtTs: number } | null;
+  controlEpoch: number;
+  lastManualWakeEpoch: number;
+};
+
+type DriftProfile = {
+  willpowerTier: WillpowerTier;
+  defaultConsented: boolean;
+  likes: string[];
+  limits: string[];
+  note: string;
+};
+
+type AppliedPassageRecord = {
+  hash: string;
+  personaId: string;
+  msgIds: string[];
+  snapshots: Record<string, {
+    tranceDepth: number;
+    conditioning: number;
+    triggerHits: Array<{ triggerId: string; strength: number; reinforceCount: number; lastFiredTs: number | null }>;
+  }>;
+};
+
+type DriftState = {
+  schemaVersion: 1;
+  clockMode: "phone" | "real";
+  settings: {
+    rollMode: RollMode;
+    eyewitnessCheck: boolean;
+    allowDuringTimeStop: boolean;
+    dailyDecayRate: number;
+    visualTags: boolean;
+    showChatButton: boolean;
+    integrations: {
+      pulse: boolean;
+      vibes: boolean;
+      mapr: boolean;
+      zwrd: boolean;
+      tonic: boolean;
+    };
+  };
+  profiles: Record<string, DriftProfile>;
+  personas: Record<string, {
+    hypnotist: { hypnosisLv: number; hypnosisXp: number };
+    subjects: Record<string, SubjectRecord>;
+    mutedThreads: string[];
+  }>;
+  appliedPassages: AppliedPassageRecord[];
+};
+
+type ExtUiNode = {
+  kind:
+    | "column"
+    | "row"
+    | "box"
+    | "collapsibleSection"
+    | "text"
+    | "image"
+    | "button"
+    | "textInput"
+    | "multilineTextInput"
+    | "numberInput"
+    | "sliderInput"
+    | "checkboxInput";
+  id?: string;
+  text?: string;
+  title?: string;
+  label?: string;
+  src?: string;
+  alt?: string;
+  iconId?: string;
+  placeholder?: string;
+  initialValue?: any;
+  initialCollapsed?: boolean;
+  disabled?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  style?: Record<string, any>;
+  actionId?: string;
+  submitActionId?: string;
+  changeActionId?: string;
+  fieldKey?: string;
+  keepTyped?: boolean;
+  immediate?: boolean;
+  closeModalId?: string;
+  payload?: any;
+  changePayload?: any;
+  content?: ExtUiNode[];
+};
+
+// ============================================================================
+// Constants & Presets
+// ============================================================================
+
+const WILLPOWER_MULT: Record<number, number> = {
+  "-2": 0.5,
+  "-1": 0.75,
+  "0": 1.0,
+  "1": 1.5,
+  "2": 2.0,
+  "3": 3.0,
+  "4": 5.0
+};
+
+const WILLPOWER_LABELS: Record<number, string> = {
+  "-2": "very_weak",
+  "-1": "weak",
+  "0": "normal",
+  "1": "strong",
+  "2": "very_strong",
+  "3": "iron_will",
+  "4": "hypnotist"
+};
+
+const WILLPOWER_FROM_LABEL: Record<string, WillpowerTier> = {
+  very_weak: -2,
+  weak: -1,
+  normal: 0,
+  strong: 1,
+  very_strong: 2,
+  iron_will: 3,
+  hypnotist: 4
+};
+
+const TRIGGER_KINDS: TriggerKind[] = ["drop", "arouse", "freeze", "obey_cue", "denial", "custom"];
+const VIBES_PATTERNS = ["none", "pulse", "wave", "burst", "steady", "random", "escalate"];
+
+const AUDIO_LOOPS = [
+  { id: "spiral_drift", title: "Spiral Drift", durationMin: 20 },
+  { id: "quiet_mind", title: "Quiet Mind", durationMin: 30 },
+  { id: "warm_focus", title: "Warm Focus", durationMin: 25 },
+  { id: "trigger_reinforcer", title: "Trigger Reinforcer", durationMin: 20 }
+];
+
+// ============================================================================
+// Runtime State
+// ============================================================================
+
+let _hostScriptId = "";
+let _hostConnected = false;
+let _isOpen = false;
+let _stateCache: DriftState | null = null;
+let _saveQueue: Promise<void> = Promise.resolve();
+let _rpcSeq = 0;
+let _idSeq = 1;
+const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }> = new Map();
+
+let _contacts: any[] = [];
+let _adultContent = false;
+let _adultById: Record<string, boolean> = {};
+let _persona: { personaId: string; displayName: string } = { personaId: PROTAGONIST_ID, displayName: "Player" };
+let _clock = { enabled: true, currTimestamp: 0, hour: 9, minute: 0, formatted: "09:00" };
+let _timeHold: { held: boolean; movableIds: string[] } = { held: false, movableIds: [] };
+
+let _locById: Record<string, any> = {};
+let _pulseById: Record<string, any> = {};
+let _tonicById: Record<string, any> = {};
+let _hexNoteById: Record<string, string> = {};
+let _loreTagsById: Record<string, Partial<DriftProfile>> = {};
+let _pushedPulseModIds: Set<string> = new Set();
+
+let _screen: ScreenId = "home";
+let _selectedCid = "";
+let _triggerPhraseDraft = "";
+let _triggerKindDraft: TriggerKind = "drop";
+let _triggerAnchorDraft = "none";
+let _loreDataDraft = "";
+let _lastQuickThreadId = "";
+let _rollNonce = 1;
+
+// ============================================================================
+// Utilities
+// ============================================================================
+
+function getOwnScriptId(): string {
+  try {
+    const sid = (api.v1 as any).script?.id;
+    if (typeof sid === "string" && sid.trim()) return sid.trim();
+  } catch {}
+  return "naiphone-ext-drift";
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return lo;
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+function safeStr(v: any, maxLen: number = 240): string {
+  if (v === null || v === undefined) return "";
+  return String(v).trim().slice(0, maxLen);
+}
+
+function nextId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${++_idSeq}`;
+}
+
+function hashString(input: string): string {
+  const s = String(input || "");
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function setScriptTimer(fn: () => void, ms: number): any {
+  try {
+    if (api && api.v1 && api.v1.timers && typeof api.v1.timers.setTimeout === "function") {
+      return api.v1.timers.setTimeout(fn, ms);
+    }
+  } catch {}
+  return setTimeout(fn, ms);
+}
+
+function clearScriptTimer(handle: any): void {
+  if (!handle) return;
+  const doClear = (id: any) => {
+    try {
+      if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
+        api.v1.timers.clearTimeout(id);
+        return;
+      }
+    } catch {}
+    try { clearTimeout(id); } catch {}
+  };
+  if (typeof handle.then === "function") handle.then(doClear).catch(() => {});
+  else doClear(handle);
+}
+
+function nowRealMinutes(): number {
+  return Math.floor(Date.now() / 60000);
+}
+
+function getNowTs(state?: DriftState | null): number {
+  const st = state || _stateCache;
+  if (st && st.clockMode === "real") return nowRealMinutes();
+  if (_clock && _clock.enabled && Number.isFinite(_clock.currTimestamp) && _clock.currTimestamp > 0) {
+    return Math.floor(_clock.currTimestamp);
+  }
+  return nowRealMinutes();
+}
+
+function dayFromTs(ts: number): number {
+  return Math.floor((Number(ts) || 0) / 1440);
+}
+
+function toast(msg: string, type: "info" | "success" | "warning" | "error" = "info"): void {
+  try {
+    if (api && api.v1 && api.v1.ui && typeof api.v1.ui.toast === "function") {
+      api.v1.ui.toast(msg, { type });
+    }
+  } catch {}
+}
+
+function threadIdFor(a: string, b: string): string {
+  return [String(a || PROTAGONIST_ID), String(b || "")].sort().join("_");
+}
+
+function normalizeLimit(s: string): string {
+  return String(s || "").toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function escapeRegExp(s: string): string {
+  return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function containsWholePhrase(haystack: string, needle: string): boolean {
+  const clean = String(needle || "").trim().toLowerCase();
+  if (clean.length < 3) return false;
+  const re = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(clean)}(?:$|[^a-z0-9])`, "i");
+  return re.test(String(haystack || ""));
+}
+
+function tranceBand(depth: number): TranceBand {
+  if (depth >= 75) return "deep_drift";
+  if (depth >= 45) return "suggestible";
+  if (depth >= 20) return "relaxed";
+  return "awake";
+}
+
+function rollDie(max: number, seedTag: string): number {
+  const m = Math.max(1, Math.floor(max));
+  try {
+    if (api && api.v1 && api.v1.random && typeof api.v1.random.int === "function") {
+      return api.v1.random.int(1, m);
+    }
+  } catch {}
+  const h = parseInt(hashString(`${seedTag}:${++_rollNonce}:${Date.now()}`), 16);
+  return 1 + (h % m);
+}
+
+// ============================================================================
+// State & Storage
+// ============================================================================
+
+function defaultState(): DriftState {
+  return {
+    schemaVersion: 1,
+    clockMode: "phone",
+    settings: {
+      rollMode: "sandbox",
+      eyewitnessCheck: true,
+      allowDuringTimeStop: false,
+      dailyDecayRate: 4,
+      visualTags: true,
+      showChatButton: true,
+      integrations: {
+        pulse: true,
+        vibes: true,
+        mapr: true,
+        zwrd: true,
+        tonic: true
+      }
+    },
+    profiles: {},
+    personas: {},
+    appliedPassages: []
+  };
+}
+
+function defaultProfile(cid: string): DriftProfile {
+  const tag = _loreTagsById[cid] || {};
+  return {
+    willpowerTier: typeof tag.willpowerTier === "number" ? tag.willpowerTier as WillpowerTier : 0,
+    defaultConsented: tag.defaultConsented === true,
+    likes: Array.isArray(tag.likes) ? tag.likes.slice(0, 6) : [],
+    limits: Array.isArray(tag.limits) ? tag.limits.slice(0, 8) : [],
+    note: tag.note || ""
+  };
+}
+
+function defaultSubject(state: DriftState, cid: string): SubjectRecord {
+  const prof = ensureProfile(state, cid);
+  const curDay = dayFromTs(getNowTs(state));
+  return {
+    tranceDepth: 0,
+    conditioning: 0,
+    consented: prof.defaultConsented,
+    dailyAttempts: 0,
+    attemptResetDay: curDay,
+    tranceStartedTs: null,
+    lastReinforcedTs: null,
+    lastDecayDay: curDay,
+    commands: [],
+    triggers: [],
+    audioLoop: null,
+    pendingHit: null,
+    controlEpoch: 0,
+    lastManualWakeEpoch: 0
+  };
+}
+
+function ensureProfile(state: DriftState, cid: string): DriftProfile {
+  if (!state.profiles[cid]) state.profiles[cid] = defaultProfile(cid);
+  return state.profiles[cid];
+}
+
+function ensurePersona(state: DriftState, personaId?: string) {
+  const pid = String(personaId || _persona.personaId || PROTAGONIST_ID);
+  if (!state.personas[pid]) {
+    state.personas[pid] = {
+      hypnotist: { hypnosisLv: 0, hypnosisXp: 0 },
+      subjects: {},
+      mutedThreads: []
+    };
+  }
+  const p = state.personas[pid];
+  if (!p.hypnotist) p.hypnotist = { hypnosisLv: 0, hypnosisXp: 0 };
+  if (!p.subjects) p.subjects = {};
+  if (!Array.isArray(p.mutedThreads)) p.mutedThreads = [];
+  return p;
+}
+
+function ensureSubject(state: DriftState, personaId: string, cid: string): SubjectRecord {
+  const p = ensurePersona(state, personaId);
+  if (!p.subjects[cid]) p.subjects[cid] = defaultSubject(state, cid);
+  const s = p.subjects[cid];
+  if (!Array.isArray(s.commands)) s.commands = [];
+  if (!Array.isArray(s.triggers)) s.triggers = [];
+  if (typeof s.controlEpoch !== "number") s.controlEpoch = 0;
+  if (typeof s.lastManualWakeEpoch !== "number") s.lastManualWakeEpoch = 0;
+  return s;
+}
+
+function normalizeLoadedState(raw: any): DriftState {
+  const st = defaultState();
+  if (!raw || typeof raw !== "object") return st;
+  st.clockMode = raw.clockMode === "real" ? "real" : "phone";
+  if (raw.settings && typeof raw.settings === "object") {
+    const s = raw.settings;
+    st.settings.rollMode = s.rollMode === "game" ? "game" : "sandbox";
+    st.settings.eyewitnessCheck = s.eyewitnessCheck !== false;
+    st.settings.allowDuringTimeStop = s.allowDuringTimeStop === true;
+    st.settings.dailyDecayRate = clamp(Number(s.dailyDecayRate) || 4, 0, 20);
+    st.settings.visualTags = s.visualTags !== false;
+    st.settings.showChatButton = s.showChatButton !== false;
+    if (s.integrations && typeof s.integrations === "object") {
+      const ig = s.integrations;
+      st.settings.integrations.pulse = ig.pulse !== false;
+      st.settings.integrations.vibes = ig.vibes !== false;
+      st.settings.integrations.mapr = ig.mapr !== false;
+      st.settings.integrations.zwrd = ig.zwrd !== false;
+      st.settings.integrations.tonic = ig.tonic !== false;
+    }
+  }
+  if (raw.profiles && typeof raw.profiles === "object") st.profiles = raw.profiles;
+  if (raw.personas && typeof raw.personas === "object") st.personas = raw.personas;
+  if (Array.isArray(raw.appliedPassages)) st.appliedPassages = raw.appliedPassages.slice(-MAX_APPLIED_PASSAGES);
+  return st;
+}
+
+async function loadState(): Promise<DriftState> {
+  if (_stateCache) return _stateCache;
+  let parsed: any = null;
+  try {
+    const raw = await api.v1.storyStorage.get(STORAGE_KEY_STATE);
+    if (typeof raw === "string" && raw.trim()) parsed = JSON.parse(raw);
+    else if (raw && typeof raw === "object") parsed = raw;
+  } catch {}
+  _stateCache = normalizeLoadedState(parsed);
+  return _stateCache;
+}
+
+function saveState(state: DriftState): Promise<void> {
+  _stateCache = state;
+  const payload = JSON.stringify(state);
+  _saveQueue = _saveQueue.catch(() => {}).then(async () => {
+    try { await api.v1.storyStorage.set(STORAGE_KEY_STATE, payload); } catch {}
+  });
+  return _saveQueue;
+}
+
+async function getPassageHashes(): Promise<string[]> {
+  try {
+    const raw = await api.v1.historyStorage.get(STORAGE_KEY_PASSAGES);
+    if (Array.isArray(raw)) return raw.map(String);
+    if (typeof raw === "string" && raw.trim()) {
+      const p = JSON.parse(raw);
+      return Array.isArray(p) ? p.map(String) : [];
+    }
+  } catch {}
+  return [];
+}
+
+async function savePassageHashes(hashes: string[]): Promise<void> {
+  try {
+    await api.v1.historyStorage.set(STORAGE_KEY_PASSAGES, JSON.stringify(hashes.slice(-MAX_APPLIED_PASSAGES)));
+  } catch {}
+}
+
+// ============================================================================
+// Messaging, RPC, and Bus Helpers
+// ============================================================================
+
+async function sendToHost(payload: any): Promise<void> {
+  if (!api || !api.v1 || !api.v1.messaging) return;
+  const envelope = Object.assign({
+    protocol: NAIPHONE_EXT_PROTOCOL,
+    senderScriptId: getOwnScriptId()
+  }, payload);
+  try {
+    if (_hostScriptId) {
+      await api.v1.messaging.send(_hostScriptId, Object.assign({ targetScriptId: _hostScriptId }, envelope));
+    } else if (typeof api.v1.messaging.broadcast === "function") {
+      await api.v1.messaging.broadcast(envelope);
+    }
+  } catch {}
+}
+
+function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: number = 12000): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const reqId = `dr_rpc_${++_rpcSeq}_${Date.now()}`;
+    const timer = setScriptTimer(() => {
+      _pendingRpcs.delete(reqId);
+      reject(new Error(`RPC timeout: ${method}`));
+    }, timeoutMs);
+    _pendingRpcs.set(reqId, { resolve, reject, timer });
+    void sendToHost({ type: "rpc:request", requestId: reqId, method, params });
+  });
+}
+
+async function emitBusEvent(topic: string, payload: any): Promise<void> {
+  await sendToHost({ type: "naiphone:bus:packet", mode: "event", topic, payload });
+}
+
+function getManifestPayload() {
+  return {
+    appId: APP_ID,
+    label: "Drift",
+    emoji: "🌀",
+    iconBg: "linear-gradient(135deg, #4c1d95 0%, #9d174d 100%)",
+    iconShadow: "0 4px 12px rgba(157, 23, 77, 0.35)",
+    homePartId: "ext-home-drift",
+    adultOnly: true,
+    hasSettings: true,
+    settingsSummary: "Sandbox/Game rolls, triggers, conditioning, Pulse & Vibes",
+    hasBackgroundActivity: false,
+    handlesReplyRewrite: true,
+    handlesChannelChange: true,
+    version: APP_VERSION
+  };
+}
+
+function getBusRoutes() {
+  return {
+    subscribe: [
+      "naiphone:clock:tick",
+      "naiphone:narrative:passage",
+      "naiphone:thread:messagesRemoved",
+      "naiphone:thread:replyRewrite",
+      "naiphone:thread:channelChanged",
+      "naiphone:contacts:changed",
+      "naiphone:persona:changed",
+      "naiphone:location:invalidated",
+      "naiphone:intimacy:ready",
+      "naiphone:intimacy:result",
+      "naiphone:intimacy:pushSnapshot",
+      "naiphone:vibes:ready",
+      "naiphone:vibes:result",
+      "naiphone:vibes:commandAck",
+      "naiphone:time:holdChanged",
+      "naiphone:tonic:pushSnapshot",
+      "naiphone:drift:*"
+    ],
+    provides: [{ topic: "naiphone:drift:*", priority: 60, providerId: APP_ID }]
+  };
+}
+
+// ============================================================================
+// Contacts, 3-Check Adult Gate, and Hard Limits
+// ============================================================================
+
+function getNonGroupContacts(): any[] {
+  return (_contacts || []).filter(c => c && !c.isGroup && c.lorebookId && c.lorebookId !== PROTAGONIST_ID && c.lorebookId !== _persona.personaId);
+}
+
+function getContactById(cid: string): any {
+  return (_contacts || []).find(c => c && c.lorebookId === cid) || null;
+}
+
+function getDisplayName(id: string): string {
+  if (id === _persona.personaId || id === PROTAGONIST_ID) return _persona.displayName || "Player";
+  const c = getContactById(id);
+  return (c && (c.displayName || c.name || c.rawName)) || id || "Contact";
+}
+
+function isEntityAdult(id: string): boolean {
+  return Boolean(id) && _adultById[id] === true;
+}
+
+function isGateOpen(): boolean {
+  return _adultContent && isEntityAdult(_persona.personaId);
+}
+
+function isContactEligible(cid: string): boolean {
+  return isGateOpen() && cid !== _persona.personaId && isEntityAdult(cid);
+}
+
+function areAllSceneIdsAdult(ids: string[]): boolean {
+  if (!isGateOpen()) return false;
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    if (!id || id === _persona.personaId || id === PROTAGONIST_ID) continue;
+    if (!isEntityAdult(id)) return false;
+  }
+  return true;
+}
+
+function getCombinedLimits(state: TonicOrDriftLimits, cid: string): string[] {
+  const prof = ensureProfile(state as DriftState, cid);
+  const pulseLims = Array.isArray(_pulseById[cid]?.limits) ? _pulseById[cid].limits : [];
+  return [...prof.limits, ...pulseLims].map(normalizeLimit).filter(Boolean);
+}
+
+type TonicOrDriftLimits = DriftState;
+
+function isCommandBlockedByLimits(state: DriftState, cid: string, cmdId: CommandId, trigKind?: TriggerKind): string | null {
+  const lims = getCombinedLimits(state, cid);
+  if (lims.length === 0) return null;
+  for (let i = 0; i < lims.length; i++) {
+    const lim = lims[i];
+    if (lim === "hypnosis" || lim === "trance" || lim === "mind control") {
+      return `Blocked by ${getDisplayName(cid)}'s hard limit (${lim}).`;
+    }
+    if ((cmdId === "orgasm_denial" || (cmdId === "plant_trigger" && trigKind === "denial")) &&
+        (lim === "denial" || lim === "chastity" || lim === "orgasm denial")) {
+      return `Blocked by ${getDisplayName(cid)}'s hard limit (${lim}).`;
+    }
+    if (cmdId === "plant_trigger" && lim === "triggers") {
+      return `Blocked by ${getDisplayName(cid)}'s hard limit (triggers).`;
+    }
+  }
+  return null;
+}
+
+async function refreshContactsAndAdult(): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getContacts", { includeHidden: false, includeAvatars: false }, 8000);
+    if (res && Array.isArray(res.contacts)) _contacts = res.contacts;
+    else if (Array.isArray(res)) _contacts = res;
+  } catch {}
+  try {
+    const p = await callHostRpc<any>("getPersona", {}, 5000);
+    if (p && p.personaId) _persona = { personaId: String(p.personaId), displayName: String(p.displayName || "Player") };
+  } catch {}
+  const ids = Array.from(new Set([_persona.personaId, ...(_contacts || []).filter(c => c && !c.isGroup && c.lorebookId).map(c => String(c.lorebookId))])).slice(0, 200);
+  if (ids.length > 0) {
+    try {
+      const aRes = await callHostRpc<any>("isAdult", { contactIds: ids }, 5000);
+      if (aRes && aRes.results && typeof aRes.results === "object") _adultById = aRes.results;
+    } catch {}
+  }
+}
+
+async function refreshHexReadOnly(cid: string): Promise<void> {
+  try {
+    const hx = await callHostRpc<any>("getHexState", { contactId: cid, consume: false }, 4000);
+    if (hx && hx.active && hx.readout) _hexNoteById[cid] = safeStr(hx.readout, 120);
+    else delete _hexNoteById[cid];
+  } catch {}
+}
+
+// ============================================================================
+// Lorebook Tags (`## drift:`) & Data Block (`<<<DRIFT_DATA>>>`)
+// ============================================================================
+
+async function refreshLoreTags(): Promise<void> {
+  try {
+    const res = await callHostRpc<any>("getLorebookEntries", { useCharacterSheets: true, includePictures: false }, 8000);
+    const entries = (res && Array.isArray(res.entries)) ? res.entries : (Array.isArray(res) ? res : []);
+    const map: Record<string, Partial<DriftProfile>> = {};
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || !e.id) continue;
+      const lines = String(e.text || "").split("\n");
+      const found: Partial<DriftProfile> = {};
+      for (let j = 0; j < lines.length; j++) {
+        const line = lines[j].trim();
+        if (!line.startsWith("##")) continue;
+        const re = /drift:([a-z_]+)=([^\s]+)/gi;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(line)) !== null) {
+          const k = String(m[1] || "").toLowerCase();
+          const v = String(m[2] || "").trim().toLowerCase();
+          if (k === "willpower" && v in WILLPOWER_FROM_LABEL) found.willpowerTier = WILLPOWER_FROM_LABEL[v];
+          else if (k === "consented") found.defaultConsented = v === "true" || v === "yes";
+          else if (k === "likes") found.likes = v.split(",").map(x => x.trim()).filter(Boolean).slice(0, 6);
+          else if (k === "limits") found.limits = v.split(",").map(x => x.trim()).filter(Boolean).slice(0, 8);
+        }
+      }
+      if (Object.keys(found).length > 0) map[String(e.id)] = found;
+    }
+    _loreTagsById = map;
+  } catch {}
+}
+
+function exportLorebookBlock(state: DriftState): string {
+  const out: string[] = [DRIFT_DATA_START];
+  for (const cid of Object.keys(state.profiles)) {
+    const p = state.profiles[cid];
+    out.push(`[PROFILE: ${getDisplayName(cid)}]`);
+    out.push(`lorebook_id: ${cid}`);
+    out.push(`willpower: ${WILLPOWER_LABELS[p.willpowerTier] || "normal"}`);
+    out.push(`consented: ${p.defaultConsented ? "true" : "false"}`);
+    if (p.limits.length > 0) out.push(`limits: ${p.limits.join(", ")}`);
+    out.push("");
+  }
+  out.push(DRIFT_DATA_END);
+  return out.join("\n");
+}
+
+function importLorebookBlock(state: DriftState, text: string): number {
+  const raw = String(text || "");
+  const s = raw.indexOf(DRIFT_DATA_START);
+  const e = raw.indexOf(DRIFT_DATA_END);
+  if (s === -1 || e === -1 || e <= s) return 0;
+  const lines = raw.slice(s + DRIFT_DATA_START.length, e).split("\n");
+  let count = 0;
+  let cur: Record<string, string> = {};
+  let inProf = false;
+  const flush = () => {
+    if (inProf && cur.lorebook_id) {
+      const p = ensureProfile(state, cur.lorebook_id);
+      if (cur.willpower && cur.willpower in WILLPOWER_FROM_LABEL) p.willpowerTier = WILLPOWER_FROM_LABEL[cur.willpower];
+      if (cur.consented) p.defaultConsented = cur.consented === "true";
+      if (cur.limits) p.limits = cur.limits.split(",").map(x => x.trim()).filter(Boolean).slice(0, 8);
+      count++;
+    }
+    cur = {};
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    if (/^\[PROFILE:/i.test(line)) { flush(); inProf = true; continue; }
+    const kv = line.match(/^([a-z_]+):\s*(.*)$/i);
+    if (kv) cur[kv[1].toLowerCase()] = kv[2].trim();
+  }
+  flush();
+  return count;
+}
+
+// ============================================================================
+// Opposed Roll Engine, Commands, Triggers, Audio Loops & Pulse Sync
+// ============================================================================
+
+function getCommonSenseStrength(sub: SubjectRecord): number {
+  const c = sub.commands.find(x => x.cmdId === "common_sense");
+  return c ? c.strength : 0;
+}
+
+function hasEyewitness(state: DriftState, cid: string): boolean {
+  if (!state.settings.eyewitnessCheck) return false;
+  const targetLoc = _locById[cid];
+  if (!targetLoc || !targetLoc.locationId) return false;
+  const p = ensurePersona(state, _persona.personaId);
+  for (const otherId of Object.keys(_locById)) {
+    if (otherId === cid || otherId === _persona.personaId || otherId === PROTAGONIST_ID) continue;
+    const oLoc = _locById[otherId];
+    if (!oLoc || oLoc.locationId !== targetLoc.locationId) continue;
+    const sameRoom = !targetLoc.roomName || !oLoc.roomName || targetLoc.roomName === oLoc.roomName;
+    if (!sameRoom) continue;
+    const otherSub = p.subjects[otherId];
+    if (otherSub && getCommonSenseStrength(otherSub) >= 75) continue;
+    return true;
+  }
+  return false;
+}
+
+function evaluateCastRoll(state: DriftState, cid: string, sub: SubjectRecord): {
+  allowed: boolean;
+  blockedReason?: string;
+  outcome: "critical_success" | "success" | "fail" | "critical_fail";
+  hypRoll: number;
+  subRoll: number;
+} {
+  if (state.settings.rollMode === "sandbox") {
+    return { allowed: true, outcome: "success", hypRoll: 100, subRoll: 0 };
+  }
+  if (state.settings.integrations.zwrd && _timeHold.held && _timeHold.movableIds.indexOf(cid) === -1 && !state.settings.allowDuringTimeStop) {
+    return { allowed: false, blockedReason: "Target is frozen in time.", outcome: "fail", hypRoll: 0, subRoll: 0 };
+  }
+  if (state.settings.integrations.tonic) {
+    const sl = String(_tonicById[cid]?.sleepState || "");
+    if (sl === "light_sleep" || sl === "deep_sleep" || sl === "exhausted_collapse") {
+      return { allowed: false, blockedReason: "Target is asleep.", outcome: "fail", hypRoll: 0, subRoll: 0 };
+    }
+  }
+  if (hasEyewitness(state, cid)) {
+    return { allowed: false, blockedReason: "Eyewitness nearby.", outcome: "fail", hypRoll: 0, subRoll: 0 };
+  }
+
+  const p = ensurePersona(state, _persona.personaId);
+  const prof = ensureProfile(state, cid);
+  const curDay = dayFromTs(getNowTs(state));
+  if (sub.attemptResetDay !== curDay) {
+    sub.attemptResetDay = curDay;
+    sub.dailyAttempts = 0;
+  }
+
+  const hypDie = Math.max(1, 30 + p.hypnotist.hypnosisLv * 20);
+  const hypBonus = (sub.tranceDepth >= 45 ? 20 : 0) + (sub.audioLoop ? 15 : 0);
+  const hypRoll = rollDie(hypDie, `hyp:${cid}`) + hypBonus;
+
+  const wpMult = WILLPOWER_MULT[prof.willpowerTier] ?? 1.0;
+  const baseSubDie = Math.max(1, (100 - Math.floor(sub.conditioning / 10) * 8) + 10 * sub.dailyAttempts);
+  let subScore = rollDie(Math.max(1, Math.round(baseSubDie * wpMult)), `sub:${cid}`);
+
+  const pulse = state.settings.integrations.pulse ? _pulseById[cid] : null;
+  if (pulse) {
+    subScore -= 0.3 * (Number(pulse.arousal) || 0);
+    subScore -= 0.25 * (100 - (Number(pulse.composure) || 100));
+    subScore += 0.35 * (Number(pulse.focusBrake) || 0);
+  }
+  const tonic = state.settings.integrations.tonic ? _tonicById[cid] : null;
+  if (tonic) {
+    subScore -= 0.4 * (Number(tonic.intox) || 0);
+    if (tonic.sleepState === "drowsy") subScore -= 15;
+  }
+  if (sub.consented) subScore *= 0.5;
+
+  const subRoll = Math.max(1, Math.round(subScore));
+  const margin = hypRoll - subRoll;
+  let outcome: "critical_success" | "success" | "fail" | "critical_fail" = "success";
+  if (margin >= 35) outcome = "critical_success";
+  else if (margin >= 0) outcome = "success";
+  else if (margin <= -40) outcome = "critical_fail";
+  else outcome = "fail";
+
+  // Progress hypnotist XP
+  const xpGain = outcome === "critical_success" ? 3 : (outcome === "success" ? 2 : 1);
+  p.hypnotist.hypnosisXp += xpGain;
+  while (p.hypnotist.hypnosisLv < 6 && p.hypnotist.hypnosisXp >= XP_LEVELS[p.hypnotist.hypnosisLv]) {
+    p.hypnotist.hypnosisLv++;
+  }
+
+  return { allowed: true, outcome, hypRoll, subRoll };
+}
+
+async function syncPulseForSubject(state: DriftState, cid: string, sub: SubjectRecord): Promise<void> {
+  const modId = `drift:${cid}`;
+  if (!state.settings.integrations.pulse || !isContactEligible(cid)) {
+    if (_pushedPulseModIds.has(modId)) {
+      _pushedPulseModIds.delete(modId);
+      await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+    }
+    return;
+  }
+
+  const band = tranceBand(sub.tranceDepth);
+  const scales: Record<string, number> = { drive: 1, focus: 1, risk: 1, sensitivity: 1, toyResponse: 1 };
+  const traitsAdd: string[] = [];
+  const triggerWordsAdd: string[] = sub.triggers.map(t => t.phrase).slice(0, MAX_TRIGGERS);
+  let active = triggerWordsAdd.length > 0 || sub.commands.length > 0 || band !== "awake";
+
+  if (band === "relaxed") {
+    scales.focus *= 0.85;
+  } else if (band === "suggestible") {
+    scales.focus *= 0.70;
+    traitsAdd.push("mind_fog");
+  } else if (band === "deep_drift") {
+    scales.focus *= 0.50;
+    scales.sensitivity *= 1.25;
+    traitsAdd.push("mind_fog");
+  }
+
+  if (sub.conditioning >= 40 && triggerWordsAdd.length > 0) {
+    traitsAdd.push("voice_trigger");
+  }
+
+  for (let i = 0; i < sub.commands.length; i++) {
+    const c = sub.commands[i];
+    if (c.cmdId === "calm") scales.focus *= 0.80;
+    else if (c.cmdId === "excite") scales.drive *= 1.45;
+    else if (c.cmdId === "sensitize") {
+      scales.sensitivity *= 1.50;
+      if (traitsAdd.indexOf("hypersensitive") === -1) traitsAdd.push("hypersensitive");
+    } else if (c.cmdId === "orgasm_denial") {
+      if (traitsAdd.indexOf("orgasm_lock") === -1) traitsAdd.push("orgasm_lock");
+    } else if (c.cmdId === "common_sense") {
+      scales.focus *= 0.65;
+      scales.risk *= 0.70;
+    }
+  }
+
+  if (!active) {
+    if (_pushedPulseModIds.has(modId)) {
+      _pushedPulseModIds.delete(modId);
+      await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+    }
+    return;
+  }
+
+  const clamped: Record<string, number> = {};
+  for (const k of Object.keys(scales)) clamped[k] = clamp(Number(scales[k].toFixed(3)), 0.25, 2.5);
+  _pushedPulseModIds.add(modId);
+  await emitBusEvent("naiphone:intimacy:setModifier", {
+    modifierId: modId,
+    source: APP_ID,
+    characterId: cid,
+    personaId: _persona.personaId,
+    scaleMods: clamped,
+    traitsAdd: traitsAdd.slice(0, 6),
+    triggerWordsAdd,
+    note: `Drift (${band})`,
+    ttlMinutes: 240
+  });
+}
+
+async function castCommand(state: DriftState, cid: string, cmdId: Exclude<CommandId, "plant_trigger">): Promise<{ ok: boolean; msg: string }> {
+  if (!isContactEligible(cid)) return { ok: false, msg: "Requires adult mode and 18+ ages." };
+  const limBlock = isCommandBlockedByLimits(state, cid, cmdId);
+  if (limBlock) return { ok: false, msg: limBlock };
+
+  const sub = ensureSubject(state, _persona.personaId, cid);
+  const nowTs = getNowTs(state);
+  const roll = evaluateCastRoll(state, cid, sub);
+  if (!roll.allowed) return { ok: false, msg: roll.blockedReason || "Cast blocked." };
+
+  if (roll.outcome === "fail" || roll.outcome === "critical_fail") {
+    sub.dailyAttempts++;
+    if (roll.outcome === "critical_fail" && !sub.consented) {
+      sub.tranceDepth = 0;
+      sub.tranceStartedTs = null;
+    }
+    await saveState(state);
+    await syncPulseForSubject(state, cid, sub);
+    await pushAllContexts(state);
+    return { ok: false, msg: `${getDisplayName(cid)} resisted (${roll.hypRoll} vs ${roll.subRoll}).` };
+  }
+
+  const crit = roll.outcome === "critical_success";
+  sub.lastReinforcedTs = nowTs;
+  if (sub.tranceStartedTs === null) sub.tranceStartedTs = nowTs;
+
+  if (cmdId === "induce") {
+    sub.tranceDepth = clamp(sub.tranceDepth + (crit ? 45 : 30), 0, 100);
+    sub.conditioning = clamp(sub.conditioning + (crit ? 6 : 4), 0, 100);
+  } else {
+    const labels: Record<string, string> = {
+      calm: "Soothe / Drop Guard",
+      excite: "Wave of Heat",
+      sensitize: "Heighten Senses",
+      orgasm_denial: "Hypno Denial",
+      common_sense: "Dreamy Compliance"
+    };
+    const existing = sub.commands.find(c => c.cmdId === cmdId);
+    const dur = cmdId === "calm" ? 120 : (cmdId === "sensitize" ? 1440 : null);
+    const str = cmdId === "common_sense" ? (crit || sub.tranceDepth >= 75 ? 85 : 60) : 100;
+    if (existing) {
+      existing.strength = Math.max(existing.strength, str);
+      existing.expiresAtTs = dur !== null ? nowTs + dur : null;
+    } else {
+      sub.commands.push({ cmdId, label: labels[cmdId] || cmdId, appliedAtTs: nowTs, expiresAtTs: dur !== null ? nowTs + dur : null, pausedRemainingMin: 0, strength: str });
+    }
+    if (cmdId === "calm") {
+      await emitBusEvent("naiphone:intimacy:applyEvent", {
+        eventId: nextId("dr_ev"), source: APP_ID, characterId: cid, personaId: _persona.personaId,
+        event: "brake_release", brakeKind: "focus", delta: 18
+      });
+    } else if (cmdId === "excite") {
+      await emitBusEvent("naiphone:intimacy:applyEvent", {
+        eventId: nextId("dr_ev"), source: APP_ID, characterId: cid, personaId: _persona.personaId,
+        event: "excitation_delta", delta: 16, composureDelta: -10
+      });
+    }
+  }
+
+  await saveState(state);
+  await syncPulseForSubject(state, cid, sub);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  return { ok: true, msg: crit ? `Critical success on ${getDisplayName(cid)}!` : `Cast ${cmdId} on ${getDisplayName(cid)}.` };
+}
+
+async function fireTrigger(state: DriftState, cid: string, trig: PlantedTrigger, threadId: string, viaVibes: boolean = false): Promise<void> {
+  const nowTs = getNowTs(state);
+  const sub = ensureSubject(state, _persona.personaId, cid);
+  trig.lastFiredTs = nowTs;
+  trig.reinforceCount++;
+  trig.strength = clamp(trig.strength + 5, 0, 100);
+  sub.conditioning = clamp(sub.conditioning + 3, 0, 100);
+  sub.tranceDepth = clamp(sub.tranceDepth + (trig.kind === "drop" || trig.kind === "freeze" ? 15 : 8), 0, 100);
+  sub.lastReinforcedTs = nowTs;
+  if (sub.tranceStartedTs === null) sub.tranceStartedTs = nowTs;
+
+  const loc = _locById[cid];
+  const pubNote = loc && loc.isPublic ? " They are in public and must fight to keep a straight face." : "";
+  const hitText = trig.customCue
+    ? `${getDisplayName(cid)}'s trigger "${trig.phrase}" fired: ${trig.customCue}.${pubNote}`
+    : `${getDisplayName(cid)}'s conditioned trigger "${trig.phrase}" (${trig.kind}) just landed — instant rush of warmth and hazy focus.${pubNote}`;
+  sub.pendingHit = { threadId: threadId || threadIdFor(_persona.personaId, cid), text: hitText, expiresAtTs: nowTs + HIT_TTL_MIN };
+
+  await emitBusEvent("naiphone:intimacy:applyEvent", {
+    eventId: nextId("dr_th"), source: APP_ID, characterId: cid, personaId: _persona.personaId,
+    event: "excitation_delta", delta: 14, composureDelta: -20
+  });
+
+  if (viaVibes && state.settings.integrations.vibes && trig.patternAnchor && trig.patternAnchor !== "none") {
+    await emitBusEvent("naiphone:vibes:command", {
+      command: "set",
+      wearerId: cid,
+      personaId: _persona.personaId,
+      pattern: trig.patternAnchor,
+      intensity: 45,
+      source: APP_ID
+    });
+  }
+
+  await saveState(state);
+  await syncPulseForSubject(state, cid, sub);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+}
+
+async function wakeAllSubjects(state: DriftState): Promise<void> {
+  const p = ensurePersona(state, _persona.personaId);
+  const nowTs = getNowTs(state);
+  for (const cid of Object.keys(p.subjects)) {
+    const s = p.subjects[cid];
+    if (!s) continue;
+    s.controlEpoch++;
+    s.lastManualWakeEpoch = s.controlEpoch;
+    s.tranceDepth = 0;
+    s.tranceStartedTs = null;
+    s.commands = [];
+    s.audioLoop = null;
+    s.pendingHit = { threadId: threadIdFor(_persona.personaId, cid), text: `${getDisplayName(cid)} snaps cleanly back to full awareness, clear-headed and grounded.`, expiresAtTs: nowTs + HIT_TTL_MIN };
+  }
+  for (const modId of _pushedPulseModIds) {
+    const cid = modId.replace(/^drift:/, "");
+    await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+  }
+  _pushedPulseModIds.clear();
+  await saveState(state);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  toast("Woke all subjects and cleared Drift effects.", "success");
+}
+
+// ============================================================================
+// Context, Visual Tags, and Chat Button
+// ============================================================================
+
+async function pushAllContexts(state: DriftState): Promise<void> {
+  const pid = _persona.personaId;
+  const p = ensurePersona(state, pid);
+  const nowTs = getNowTs(state);
+  const liveSections: Array<{ characterId: string; body: string }> = [];
+  const liveThreads: Array<{ threadId: string; body: string }> = [];
+  const hitThreads: Array<{ threadId: string; body: string }> = [];
+
+  if (isGateOpen()) {
+    for (const cid of Object.keys(p.subjects)) {
+      if (!isContactEligible(cid)) continue;
+      const sub = p.subjects[cid];
+      if (!sub) continue;
+      const tid = threadIdFor(pid, cid);
+      if (p.mutedThreads.indexOf(tid) !== -1) continue;
+      const name = getDisplayName(cid);
+      const band = tranceBand(sub.tranceDepth);
+      const parts: string[] = [];
+
+      if (band !== "awake") {
+        parts.push(`${name} is in a ${band.replace("_", " ")} trance (depth ${Math.round(sub.tranceDepth)}/100, conditioning ${Math.round(sub.conditioning)}%).`);
+      }
+      if (sub.commands.length > 0) {
+        parts.push(`Active cues: ${sub.commands.map(c => c.label).join(", ")}.`);
+      }
+      if (sub.audioLoop && nowTs < sub.audioLoop.endsAtTs) {
+        parts.push(`Listening to hypnosis audio loop "${sub.audioLoop.title}".`);
+      }
+      if (parts.length > 0) {
+        const body = `${parts.join(" ")} (Creates hazy pull and flustered focus — never overrides hard limits or right to stop.)`;
+        liveSections.push({ characterId: cid, body });
+        liveThreads.push({ threadId: tid, body });
+      }
+      if (sub.pendingHit) {
+        if (nowTs <= sub.pendingHit.expiresAtTs) {
+          hitThreads.push({ threadId: sub.pendingHit.threadId || tid, body: `[ Drift Cue: ${sub.pendingHit.text} ]` });
+        } else {
+          sub.pendingHit = null;
+        }
+      }
+    }
+  }
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_LIVE,
+    header: "## Drift Trance State",
+    enabled: liveSections.length > 0,
+    priority: CONTEXT_PRIORITY_LIVE,
+    target: "both",
+    chatPlacement: "system",
+    adultOnly: true,
+    sections: liveSections,
+    threadSections: liveThreads,
+    sharedBody: "",
+    body: liveSections.map(s => s.body).join("\n")
+  });
+
+  await sendToHost({
+    type: "app:set-context",
+    appId: APP_ID,
+    slot: CONTEXT_SLOT_HIT,
+    header: "## Drift Trigger Hit",
+    enabled: hitThreads.length > 0,
+    priority: CONTEXT_PRIORITY_HIT,
+    target: "chat",
+    chatPlacement: "reply_note",
+    adultOnly: true,
+    threadSections: hitThreads,
+    sharedBody: "",
+    body: hitThreads.map(s => s.body).join("\n")
+  });
+}
+
+async function pushVisualTags(state: DriftState): Promise<void> {
+  const tagsByCharacterId: Record<string, { tags: string; updatedAt: number }> = {};
+  if (state.settings.visualTags && isGateOpen()) {
+    const p = ensurePersona(state, _persona.personaId);
+    for (const cid of Object.keys(p.subjects)) {
+      if (!isContactEligible(cid)) continue;
+      const band = tranceBand(p.subjects[cid].tranceDepth);
+      if (band === "suggestible") tagsByCharacterId[cid] = { tags: "heavy-lidded, blush, dreamy expression", updatedAt: Date.now() };
+      else if (band === "deep_drift") tagsByCharacterId[cid] = { tags: "glazed eyes, dazed, heavy-lidded, blush", updatedAt: Date.now() };
+    }
+  }
+  await sendToHost({
+    type: "app:set-character-visual-tags",
+    appId: APP_ID,
+    adultOnly: true,
+    tagsByCharacterId
+  });
+}
+
+async function pushChatButton(state: DriftState): Promise<void> {
+  const p = ensurePersona(state, _persona.personaId);
+  let active = false;
+  if (isGateOpen()) {
+    for (const cid of Object.keys(p.subjects)) {
+      const s = p.subjects[cid];
+      if (s && (s.tranceDepth >= 20 || s.commands.length > 0 || s.audioLoop !== null)) {
+        active = true;
+        break;
+      }
+    }
+  }
+  await sendToHost({
+    type: "app:set-chat-button",
+    appId: APP_ID,
+    enabled: state.settings.showChatButton && isGateOpen(),
+    emoji: "🌀",
+    label: "Drift",
+    active,
+    openMode: "modal",
+    adultOnly: true
+  });
+}
+
+// ============================================================================
+// Tick, Passage Scanner, Rewrite, Persona Handoff, Adult-Off, Cleanup
+// ============================================================================
+
+async function handleClockTick(data: any): Promise<void> {
+  const prevTs = _clock.currTimestamp;
+  const nextTs = Number(data?.currTimestamp);
+  if (data && data.clock) {
+    _clock.enabled = data.clock.enabled !== false;
+    _clock.hour = Number(data.clock.hour) || 0;
+    _clock.minute = Number(data.clock.minute) || 0;
+    _clock.formatted = String(data.clock.formatted || _clock.formatted);
+  }
+  if (Number.isFinite(nextTs) && nextTs > 0) _clock.currTimestamp = Math.floor(nextTs);
+
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+  const delta = Number.isFinite(data?.deltaMinutes) ? Number(data.deltaMinutes) : (prevTs > 0 ? nowTs - prevTs : 0);
+  const curDay = dayFromTs(nowTs);
+  const p = ensurePersona(state, _persona.personaId);
+
+  for (const cid of Object.keys(p.subjects)) {
+    const s = p.subjects[cid];
+    if (!s) continue;
+
+    if (delta < 0) {
+      if (s.lastReinforcedTs !== null && s.lastReinforcedTs > nowTs) s.lastReinforcedTs = nowTs;
+      if (s.pendingHit && s.pendingHit.expiresAtTs > nowTs + HIT_TTL_MIN) s.pendingHit.expiresAtTs = nowTs + HIT_TTL_MIN;
+      continue;
+    }
+
+    // Expire timed commands
+    s.commands = s.commands.filter(c => c.expiresAtTs === null || nowTs < c.expiresAtTs);
+
+    // Advance active audio loop
+    if (s.audioLoop) {
+      const listeningMin = Math.min(delta, Math.max(0, s.audioLoop.endsAtTs - Math.max(s.audioLoop.startedAtTs, nowTs - delta)));
+      if (listeningMin > 0) {
+        s.tranceDepth = clamp(s.tranceDepth + listeningMin * 1.2, 0, 100);
+        s.conditioning = clamp(s.conditioning + listeningMin * 0.2, 0, 100);
+        s.lastReinforcedTs = nowTs;
+      }
+      if (nowTs >= s.audioLoop.endsAtTs) s.audioLoop = null;
+    }
+
+    // Large skip decays unreinforced trance
+    if (delta >= LARGE_SKIP_MIN) {
+      s.tranceDepth = 0;
+      s.tranceStartedTs = null;
+      s.pendingHit = null;
+    }
+
+    // Daily conditioning decay
+    if (curDay > s.lastDecayDay) {
+      const days = curDay - s.lastDecayDay;
+      s.lastDecayDay = curDay;
+      if (s.conditioning > 0 && (s.lastReinforcedTs === null || nowTs - s.lastReinforcedTs >= 1440)) {
+        s.conditioning = Math.max(0, s.conditioning - days * state.settings.dailyDecayRate);
+      }
+      s.dailyAttempts = 0;
+      s.attemptResetDay = curDay;
+    }
+
+    if (s.pendingHit && nowTs > s.pendingHit.expiresAtTs) s.pendingHit = null;
+    await syncPulseForSubject(state, cid, s);
+  }
+
+  await saveState(state);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  if (_isOpen) await renderScreen();
+}
+
+async function handleNarrativePassage(data: any): Promise<void> {
+  if (!isGateOpen()) return;
+  const text = safeStr(data?.text, 1600);
+  if (!text) return;
+  const memberIds: string[] = Array.isArray(data?.memberIds) ? data.memberIds.map(String) : [];
+  const nearbyIds: string[] = Array.isArray(data?.nearbyIds) ? data.nearbyIds.map(String) : [];
+  const charIds: string[] = Array.isArray(data?.characterIds) ? data.characterIds.map(String) : [];
+  if (!areAllSceneIdsAdult([...memberIds, ...nearbyIds, ...charIds])) return;
+
+  const state = await loadState();
+  const p = ensurePersona(state, _persona.personaId);
+  const tid = String(data?.threadId || "");
+  if (tid && p.mutedThreads.indexOf(tid) !== -1) return;
+
+  const nowTs = getNowTs(state);
+  const scanIds = charIds.length > 0 ? charIds : Object.keys(p.subjects);
+  const snapshots: AppliedPassageRecord["snapshots"] = {};
+  let hitAny = false;
+
+  for (let i = 0; i < scanIds.length; i++) {
+    const cid = scanIds[i];
+    if (!isContactEligible(cid)) continue;
+    const sub = p.subjects[cid];
+    if (!sub || sub.triggers.length === 0) continue;
+
+    // Multi-trigger tie-break: pick ONLY the highest-strength off-cooldown matching trigger.
+    let best: PlantedTrigger | null = null;
+    for (let j = 0; j < sub.triggers.length; j++) {
+      const tr = sub.triggers[j];
+      const offCd = tr.lastFiredTs === null || (nowTs - tr.lastFiredTs) >= tr.cooldownMin;
+      if (!offCd) continue;
+      if (containsWholePhrase(text, tr.phrase)) {
+        if (!best || tr.strength > best.strength) best = tr;
+      }
+    }
+    if (best) {
+      snapshots[cid] = {
+        tranceDepth: sub.tranceDepth,
+        conditioning: sub.conditioning,
+        triggerHits: sub.triggers.map(t => ({ triggerId: t.triggerId, strength: t.strength, reinforceCount: t.reinforceCount, lastFiredTs: t.lastFiredTs }))
+      };
+      await fireTrigger(state, cid, best, tid || threadIdFor(_persona.personaId, cid), false);
+      hitAny = true;
+    }
+  }
+
+  if (hitAny) {
+    const hash = hashString(`${data?.source || ""}:${(data?.msgIds || []).join(",")}:${text.slice(0, 120)}`);
+    state.appliedPassages.push({
+      hash,
+      personaId: _persona.personaId,
+      msgIds: Array.isArray(data?.msgIds) ? data.msgIds.map(String) : [],
+      snapshots
+    });
+    if (state.appliedPassages.length > MAX_APPLIED_PASSAGES) state.appliedPassages = state.appliedPassages.slice(-MAX_APPLIED_PASSAGES);
+    const hashes = await getPassageHashes();
+    hashes.push(hash);
+    await savePassageHashes(hashes);
+    await saveState(state);
+  }
+}
+
+async function reconcilePassages(state: DriftState): Promise<void> {
+  if (state.appliedPassages.length === 0) return;
+  const valid = new Set(await getPassageHashes());
+  const kept: AppliedPassageRecord[] = [];
+  let changed = false;
+  for (let i = state.appliedPassages.length - 1; i >= 0; i--) {
+    const ap = state.appliedPassages[i];
+    if (valid.has(ap.hash)) { kept.unshift(ap); continue; }
+    for (const cid of Object.keys(ap.snapshots || {})) {
+      const sub = ensureSubject(state, ap.personaId, cid);
+      if (sub.lastManualWakeEpoch >= sub.controlEpoch && sub.lastManualWakeEpoch > 0) continue;
+      const snap = ap.snapshots[cid];
+      sub.tranceDepth = snap.tranceDepth;
+      sub.conditioning = snap.conditioning;
+      for (const th of snap.triggerHits) {
+        const tr = sub.triggers.find(x => x.triggerId === th.triggerId);
+        if (tr) { tr.strength = th.strength; tr.reinforceCount = th.reinforceCount; tr.lastFiredTs = th.lastFiredTs; }
+      }
+      changed = true;
+    }
+  }
+  if (kept.length !== state.appliedPassages.length) { state.appliedPassages = kept; changed = true; }
+  if (changed) {
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+  }
+}
+
+async function handlePersonaChanged(data: any): Promise<void> {
+  const newPid = String(data?.personaId || "");
+  if (!newPid || newPid === _persona.personaId) return;
+  const state = await loadState();
+  const nowTs = getNowTs(state);
+
+  const prevP = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(prevP.subjects)) {
+    const s = prevP.subjects[cid];
+    s.controlEpoch++;
+    s.pendingHit = null;
+    for (const c of s.commands) {
+      c.pausedRemainingMin = c.expiresAtTs !== null ? Math.max(0, c.expiresAtTs - nowTs) : 0;
+    }
+    if (s.audioLoop) s.audioLoop.pausedRemainingMin = Math.max(0, s.audioLoop.endsAtTs - nowTs);
+  }
+  for (const modId of _pushedPulseModIds) {
+    const cid = modId.replace(/^drift:/, "");
+    await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: modId, source: APP_ID, characterId: cid, personaId: _persona.personaId });
+  }
+  _pushedPulseModIds.clear();
+
+  _persona = { personaId: newPid, displayName: String(data?.displayName || "Player") };
+  const nextP = ensurePersona(state, newPid);
+  for (const cid of Object.keys(nextP.subjects)) {
+    const s = nextP.subjects[cid];
+    for (const c of s.commands) {
+      if (c.pausedRemainingMin > 0) { c.expiresAtTs = nowTs + c.pausedRemainingMin; c.pausedRemainingMin = 0; }
+    }
+    if (s.audioLoop && s.audioLoop.pausedRemainingMin > 0) {
+      s.audioLoop.endsAtTs = nowTs + s.audioLoop.pausedRemainingMin;
+      s.audioLoop.pausedRemainingMin = 0;
+    }
+  }
+
+  await saveState(state);
+  await refreshContactsAndAdult();
+  for (const cid of Object.keys(nextP.subjects)) await syncPulseForSubject(state, cid, nextP.subjects[cid]);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  if (_isOpen) await renderScreen();
+}
+
+async function handleAdultChanged(enabled: boolean): Promise<void> {
+  _adultContent = enabled === true;
+  const state = await loadState();
+  if (!_adultContent) {
+    await wakeAllSubjects(state);
+  } else {
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    await pushChatButton(state);
+  }
+  if (_isOpen) await renderScreen();
+}
+
+async function handleContactsChanged(): Promise<void> {
+  const prevIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
+  await refreshContactsAndAdult();
+  const curIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
+  const state = await loadState();
+  let changed = false;
+  for (const oldId of prevIds) {
+    if (!curIds.has(oldId)) {
+      delete state.profiles[oldId];
+      for (const pid of Object.keys(state.personas)) {
+        if (state.personas[pid]?.subjects?.[oldId]) { delete state.personas[pid].subjects[oldId]; changed = true; }
+      }
+      if (_pushedPulseModIds.has(`drift:${oldId}`)) {
+        _pushedPulseModIds.delete(`drift:${oldId}`);
+        await emitBusEvent("naiphone:intimacy:clearModifier", { modifierId: `drift:${oldId}`, source: APP_ID, characterId: oldId, personaId: _persona.personaId });
+      }
+    }
+  }
+  if (changed) {
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+  }
+  if (_isOpen) await renderScreen();
+}
+
+async function convertClockMode(state: DriftState, nextMode: "phone" | "real"): Promise<void> {
+  if (state.clockMode === nextMode) return;
+  const oldNow = getNowTs(state);
+  state.clockMode = nextMode;
+  const newNow = getNowTs(state);
+  const shift = (ts: number | null) => (ts === null || !Number.isFinite(ts) ? null : newNow + (ts - oldNow));
+  for (const pid of Object.keys(state.personas)) {
+    const p = state.personas[pid];
+    for (const cid of Object.keys(p.subjects || {})) {
+      const s = p.subjects[cid];
+      s.tranceStartedTs = shift(s.tranceStartedTs);
+      s.lastReinforcedTs = shift(s.lastReinforcedTs);
+      if (s.pendingHit) s.pendingHit.expiresAtTs = shift(s.pendingHit.expiresAtTs) || newNow + HIT_TTL_MIN;
+      for (const c of s.commands) {
+        c.appliedAtTs = shift(c.appliedAtTs) || newNow;
+        c.expiresAtTs = shift(c.expiresAtTs);
+      }
+      if (s.audioLoop) {
+        s.audioLoop.startedAtTs = shift(s.audioLoop.startedAtTs) || newNow;
+        s.audioLoop.endsAtTs = shift(s.audioLoop.endsAtTs) || newNow;
+      }
+    }
+  }
+  await saveState(state);
+}
+
+// ============================================================================
+// UI Helpers & Screens (380x600 Phone Window)
+// ============================================================================
+
+const ui = {
+  col: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "column", ...(id ? { id } : {}), style, content }),
+  row: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "row", ...(id ? { id } : {}), style, content }),
+  box: (content: ExtUiNode[], style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "box", ...(id ? { id } : {}), style, content }),
+  text: (text: string, style: Record<string, any> = {}, id?: string): ExtUiNode =>
+    ({ kind: "text", ...(id ? { id } : {}), text, style }),
+  btn: (text: string, actionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "button", text, actionId, ...opts }),
+  input: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "textInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  textarea: (fieldKey: string, initialValue: string, placeholder: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "multilineTextInput", fieldKey, initialValue, placeholder, keepTyped: true, ...opts }),
+  check: (fieldKey: string, label: string, initialValue: boolean, changeActionId: string, opts: Partial<ExtUiNode> = {}): ExtUiNode =>
+    ({ kind: "checkboxInput", fieldKey, label, initialValue, changeActionId, immediate: true, ...opts })
+};
+
+function pill(label: string, bg: string, color: string = "#ffffff"): ExtUiNode {
+  return ui.box([ui.text(label, { fontSize: "9px", fontWeight: "700", color, margin: "0" })], {
+    background: bg, borderRadius: "999px", padding: "2px 6px", display: "inline-flex", alignItems: "center"
+  });
+}
+
+function buildLockedScreen(): ExtUiNode {
+  return ui.col([
+    ui.text("🌀 Drift", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", margin: "0 0 8px" }),
+    ui.text(LOCK_HELP_TEXT, { fontSize: "12px", color: "#f9a8d4", textAlign: "center", margin: "0" })
+  ], { width: "100%", minHeight: "100%", padding: "24px", alignItems: "center", justifyContent: "center", background: "#0f172a" });
+}
+
+function buildHomeScreen(state: DriftState): ExtUiNode {
+  const p = ensurePersona(state, _persona.personaId);
+  const modePill = state.settings.rollMode === "sandbox" ? "Mode: Sandbox" : "Mode: Game";
+  const modeBg = state.settings.rollMode === "sandbox" ? "#6d28d9" : "#b45309";
+  const contacts = getNonGroupContacts().filter(c => isEntityAdult(String(c.lorebookId)));
+
+  const header = ui.row([
+    ui.text("🌀 Drift", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ...(state.settings.rollMode === "game" ? [pill(`Lv ${p.hypnotist.hypnosisLv}`, "#3730a3")] : []),
+    ui.btn(modePill, "mode:toggle", { style: { background: modeBg, color: "#fff", border: "none", borderRadius: "999px", padding: "4px 9px", fontSize: "10px", fontWeight: "700" } }),
+    ui.btn("⚙", "nav:settings", { style: { background: "rgba(148,163,184,0.2)", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px" } })
+  ], { alignItems: "center", gap: "5px", padding: "10px 10px 6px" });
+
+  const subBar = ui.row([
+    ui.text("Trance, triggers, audio loops & conditioning", { fontSize: "10px", color: "#94a3b8", flex: "1", margin: "0" }),
+    ui.btn("Wake / Clear All", "wake:all", { style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "10px", fontWeight: "700" } })
+  ], { alignItems: "center", gap: "6px", padding: "0 10px 8px" });
+
+  const rows: ExtUiNode[] = [];
+  if (contacts.length === 0) {
+    rows.push(ui.text("No eligible 18+ contacts found.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "16px" }));
+  } else {
+    for (let i = 0; i < contacts.length; i++) {
+      const cid = String(contacts[i].lorebookId);
+      const sub = ensureSubject(state, _persona.personaId, cid);
+      const band = tranceBand(sub.tranceDepth);
+      const tags: ExtUiNode[] = [];
+      if (band !== "awake") tags.push(pill(`${band.replace("_", " ")} (${Math.round(sub.tranceDepth)})`, "#7e22ce"));
+      if (sub.conditioning > 0) tags.push(pill(`cond ${Math.round(sub.conditioning)}%`, "#9d174d"));
+      if (sub.triggers.length > 0) tags.push(pill(`${sub.triggers.length}/${MAX_TRIGGERS} trig`, "#0369a1"));
+      if (sub.audioLoop) tags.push(pill(`🎧 ${sub.audioLoop.title}`, "#0f766e"));
+      rows.push(ui.btn("", "subject:open", {
+        payload: { contactId: cid },
+        style: { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)", borderRadius: "10px", padding: "8px 10px", textAlign: "left", width: "100%" },
+        content: [
+          ui.col([
+            ui.text(getDisplayName(cid), { fontSize: "13px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+            ...(tags.length > 0
+              ? [ui.row(tags, { gap: "4px", flexWrap: "wrap", marginTop: "4px" })]
+              : [ui.text("Awake • No active suggestions", { fontSize: "10px", color: "#94a3b8", margin: "2px 0 0" })])
+          ], { gap: "0px" })
+        ]
+      }));
+    }
+  }
+
+  return ui.col([header, subBar, ui.col(rows, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })], {
+    width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc"
+  });
+}
+
+function buildSubjectScreen(state: DriftState, cid: string): ExtUiNode {
+  const sub = ensureSubject(state, _persona.personaId, cid);
+  const prof = ensureProfile(state, cid);
+  const band = tranceBand(sub.tranceDepth);
+  const hexNote = _hexNoteById[cid] || "";
+
+  const header = ui.row([
+    ui.btn("‹", "nav:home", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
+    ui.text(getDisplayName(cid), { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.btn(`Triggers (${sub.triggers.length}/${MAX_TRIGGERS})`, "nav:triggers", { payload: { contactId: cid }, style: { background: "#0369a1", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px", fontWeight: "600" } })
+  ], { alignItems: "center", gap: "6px", padding: "8px 10px 6px" });
+
+  return ui.col([
+    header,
+    ui.col([
+      ui.box([
+        ui.text(`Trance: ${band.replace("_", " ")} (${Math.round(sub.tranceDepth)}/100) • Conditioning: ${Math.round(sub.conditioning)}%`, { fontSize: "11px", fontWeight: "700", color: "#e9d5ff", margin: "0" }),
+        ...(hexNote ? [ui.text(`Hex active (read-only): ${hexNote}`, { fontSize: "9px", color: "#fde68a", margin: "3px 0 0" })] : []),
+        ui.check("sub_consent", "Consented (halves roll resistance)", sub.consented, "subject:consent", { changePayload: { contactId: cid }, style: { marginTop: "4px" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Cast Command", { fontSize: "11px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("Deepen Trance", "cmd:cast", { payload: { contactId: cid, cmdId: "induce" }, style: { flex: "1", background: "#6d28d9", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } }),
+          ui.btn("Calm / Drop Guard", "cmd:cast", { payload: { contactId: cid, cmdId: "calm" }, style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } })
+        ], { gap: "4px", marginBottom: "4px" }),
+        ui.row([
+          ui.btn("Wave of Heat", "cmd:cast", { payload: { contactId: cid, cmdId: "excite" }, style: { flex: "1", background: "#9d174d", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } }),
+          ui.btn("Heighten Senses", "cmd:cast", { payload: { contactId: cid, cmdId: "sensitize" }, style: { flex: "1", background: "#be185d", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } })
+        ], { gap: "4px", marginBottom: "4px" }),
+        ui.row([
+          ui.btn("Hypno Denial", "cmd:cast", { payload: { contactId: cid, cmdId: "orgasm_denial" }, style: { flex: "1", background: "#7e22ce", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } }),
+          ui.btn("Dreamy Compliance", "cmd:cast", { payload: { contactId: cid, cmdId: "common_sense" }, style: { flex: "1", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 4px", fontSize: "10px" } })
+        ], { gap: "4px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Active Suggestions", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+        ...(sub.commands.length > 0
+          ? sub.commands.map(c => ui.row([
+            ui.text(`${c.label}`, { fontSize: "11px", color: "#f8fafc", flex: "1", margin: "0" }),
+            ui.btn("Dispel", "cmd:dispel", { payload: { contactId: cid, cmdId: c.cmdId }, style: { background: "#334155", color: "#fecaca", border: "none", borderRadius: "5px", padding: "2px 7px", fontSize: "9px" } })
+          ], { alignItems: "center", marginBottom: "3px" }))
+          : [ui.text("None active.", { fontSize: "10px", color: "#94a3b8", margin: "0" })])
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Send Audio Loop", { fontSize: "11px", fontWeight: "700", color: "#93c5fd", margin: "0 0 6px" }),
+        ui.row(
+          AUDIO_LOOPS.slice(0, 2).map(lp => ui.btn(`🎧 ${lp.title}`, "audio:send", { payload: { contactId: cid, loopId: lp.id }, style: { flex: "1", background: "#1e3a8a", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })),
+          { gap: "4px", marginBottom: "4px" }
+        ),
+        ui.row(
+          AUDIO_LOOPS.slice(2).map(lp => ui.btn(`🎧 ${lp.title}`, "audio:send", { payload: { contactId: cid, loopId: lp.id }, style: { flex: "1", background: "#1e3a8a", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })),
+          { gap: "4px" }
+        )
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.row([
+        ui.btn(`Willpower: ${WILLPOWER_LABELS[prof.willpowerTier] || "normal"}`, "profile:willpower", { payload: { contactId: cid }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px" } })
+      ], {})
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildTriggersScreen(state: DriftState, cid: string): ExtUiNode {
+  const sub = ensureSubject(state, _persona.personaId, cid);
+  return ui.col([
+    ui.row([
+      ui.btn("‹", "subject:open", { payload: { contactId: cid }, style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
+      ui.text(`Triggers — ${getDisplayName(cid)}`, { fontSize: "13px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+      pill(`${sub.triggers.length}/${MAX_TRIGGERS}`, "#0369a1")
+    ], { alignItems: "center", gap: "6px", padding: "8px 10px 6px" }),
+
+    ui.col([
+      ui.box([
+        ui.text("Plant Sleeper Trigger", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+        ui.input("trig_phrase", _triggerPhraseDraft, "Trigger phrase (e.g. velvet dusk)", { style: { width: "100%", background: "#0f172a", color: "#fff", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "11px" } }),
+        ui.row([
+          ui.btn(`Kind: ${_triggerKindDraft}`, "trig:cycle-kind", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn(`Vibes: ${_triggerAnchorDraft}`, "trig:cycle-anchor", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+        ], { gap: "4px", marginTop: "4px" }),
+        ui.btn("+ Plant Trigger", "trig:add", { payload: { contactId: cid }, style: { width: "100%", marginTop: "6px", background: "#7e22ce", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px", fontWeight: "700" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ...sub.triggers.map(tr => ui.box([
+        ui.row([
+          ui.text(`"${tr.phrase}"`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+          pill(`${tr.kind} • ${tr.strength}%`, "#6d28d9")
+        ], { alignItems: "center", gap: "4px" }),
+        ui.text(`Fired ${tr.reinforceCount}× • Vibes anchor: ${tr.patternAnchor}`, { fontSize: "9px", color: "#94a3b8", margin: "2px 0 6px" }),
+        ui.row([
+          ui.btn(tr.patternAnchor !== "none" ? "Fire + Vibes" : "Fire Now", "trig:fire", { payload: { contactId: cid, triggerId: tr.triggerId }, style: { flex: "1", background: "#9d174d", color: "#fff", border: "none", borderRadius: "5px", padding: "4px", fontSize: "10px" } }),
+          ui.btn("Delete", "trig:delete", { payload: { contactId: cid, triggerId: tr.triggerId }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "4px 8px", fontSize: "10px" } })
+        ], { gap: "4px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }))
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+function buildSettingsScreen(state: DriftState): ExtUiNode {
+  const s = state.settings;
+  const ig = s.integrations;
+  return ui.col([
+    ui.row([
+      ui.btn("‹ Back", "nav:home", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.text("Drift Settings", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+
+    ui.col([
+      ui.box([
+        ui.text("Roll Mode", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([
+          ui.btn("Sandbox (Default)", "settings:mode", { payload: { rollMode: "sandbox" }, style: { flex: "1", background: s.rollMode === "sandbox" ? "#6d28d9" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px" } }),
+          ui.btn("Game Rolls", "settings:mode", { payload: { rollMode: "game" }, style: { flex: "1", background: s.rollMode === "game" ? "#b45309" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px" } })
+        ], { gap: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Options", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.check("opt_eye", "Eyewitness check (Game Rolls)", s.eyewitnessCheck, "settings:toggle", { changePayload: { key: "eyewitnessCheck" } }),
+        ui.check("opt_ts", "Allow casts during ZWRD time stop", s.allowDuringTimeStop, "settings:toggle", { changePayload: { key: "allowDuringTimeStop" } }),
+        ui.check("opt_vt", "Visual tags (dazed / glazed eyes)", s.visualTags, "settings:toggle", { changePayload: { key: "visualTags" } }),
+        ui.check("opt_cb", "Messenger status-bar button", s.showChatButton, "settings:toggle", { changePayload: { key: "showChatButton" } }),
+        ui.btn(`Clock: ${state.clockMode === "phone" ? "Phone Clock" : "Real Time"}`, "settings:clock", { style: { width: "100%", marginTop: "6px", background: "#475569", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Integrations", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.check("ig_pulse", "Pulse (triggers, fog, brakes)", ig.pulse, "settings:ig", { changePayload: { key: "pulse" } }),
+        ui.check("ig_vibes", "Vibes (pattern anchors)", ig.vibes, "settings:ig", { changePayload: { key: "vibes" } }),
+        ui.check("ig_mapr", "Mapr (eyewitness & public cues)", ig.mapr, "settings:ig", { changePayload: { key: "mapr" } }),
+        ui.check("ig_zwrd", "ZWRD (time-stop guard)", ig.zwrd, "settings:ig", { changePayload: { key: "zwrd" } }),
+        ui.check("ig_tonic", "Tonic (intox & sleep modifiers)", ig.tonic, "settings:ig", { changePayload: { key: "tonic" } })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
+        ui.text("Lorebook Data (<<<DRIFT_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<DRIFT_DATA>>> here...", {
+          style: { width: "100%", height: "74px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+        }),
+        ui.row([
+          ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
+          ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#6d28d9", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+        ], { gap: "6px", marginTop: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
+    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
+  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+async function renderScreen(): Promise<void> {
+  if (!_isOpen) return;
+  const state = await loadState();
+  let root: ExtUiNode;
+  if (!isGateOpen()) root = buildLockedScreen();
+  else if (_screen === "settings") root = buildSettingsScreen(state);
+  else if (_screen === "subject" && _selectedCid) root = buildSubjectScreen(state, _selectedCid);
+  else if (_screen === "triggers" && _selectedCid) root = buildTriggersScreen(state, _selectedCid);
+  else root = buildHomeScreen(state);
+
+  await sendToHost({
+    type: "app:render",
+    appId: APP_ID,
+    windowTitle: "Drift",
+    statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true },
+    containerStyle: { background: "#0f172a" },
+    root
+  });
+}
+
+async function openQuickModal(params: any): Promise<void> {
+  if (!isGateOpen()) return;
+  const state = await loadState();
+  const threadId = String(params?.threadId || "");
+  const members: string[] = Array.isArray(params?.memberIds) ? params.memberIds.map(String) : (params?.contactId ? [String(params.contactId)] : []);
+  if (!areAllSceneIdsAdult(members)) return;
+  _lastQuickThreadId = threadId;
+  const targetCid = members.find(id => id !== _persona.personaId && isEntityAdult(id)) || "";
+  if (!targetCid) return;
+  const sub = ensureSubject(state, _persona.personaId, targetCid);
+  const p = ensurePersona(state, _persona.personaId);
+  const muted = Boolean(threadId && p.mutedThreads.indexOf(threadId) !== -1);
+  const topTrig = sub.triggers.length > 0 ? sub.triggers.slice().sort((a, b) => b.strength - a.strength)[0] : null;
+
+  await sendToHost({
+    type: "app:open-modal",
+    appId: APP_ID,
+    modalId: "drift_quick",
+    title: `🌀 Drift — ${getDisplayName(targetCid)}`,
+    size: "small",
+    content: [
+      ui.row([
+        ui.btn("Deepen", "cmd:cast", { payload: { contactId: targetCid, cmdId: "induce" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
+        ui.btn("Calm", "cmd:cast", { payload: { contactId: targetCid, cmdId: "calm" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
+        ui.btn("Excite", "cmd:cast", { payload: { contactId: targetCid, cmdId: "excite" }, style: { flex: "1", padding: "6px", fontSize: "11px" } })
+      ], { gap: "6px", marginBottom: "6px" }),
+      ui.row([
+        ...(topTrig ? [ui.btn(`Fire "${topTrig.phrase}"`, "trig:fire", { payload: { contactId: targetCid, triggerId: topTrig.triggerId }, style: { flex: "1", padding: "6px", fontSize: "10px" } })] : []),
+        ui.btn("Spiral Loop", "audio:send", { payload: { contactId: targetCid, loopId: "spiral_drift" }, style: { flex: "1", padding: "6px", fontSize: "10px" } }),
+        ui.btn(muted ? "Unmute" : "Mute", "quick:mute", { payload: { threadId }, style: { padding: "6px 10px", fontSize: "10px" } })
+      ], { gap: "6px", marginBottom: "6px" }),
+      ui.btn("Wake / Clear All", "wake:all", { style: { width: "100%", padding: "6px", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", fontSize: "11px" } })
+    ]
+  });
+}
+
+// ============================================================================
+// Action Dispatcher
+// ============================================================================
+
+async function handleAppEvent(data: any): Promise<void> {
+  const actionId = String(data?.actionId || "");
+  const payload = data?.payload || data?.changePayload || {};
+  const drafts = data?.drafts || {};
+  const state = await loadState();
+
+  if (typeof drafts.trig_phrase === "string") _triggerPhraseDraft = drafts.trig_phrase;
+  if (typeof drafts.lore_block === "string") _loreDataDraft = drafts.lore_block;
+
+  if (actionId === "nav:home") { _screen = "home"; await renderScreen(); return; }
+  if (actionId === "nav:settings") { _screen = "settings"; await renderScreen(); return; }
+  if (actionId === "subject:open") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!isContactEligible(cid)) { toast("Contact must be 18+.", "warning"); return; }
+    _selectedCid = cid;
+    _screen = "subject";
+    await refreshHexReadOnly(cid);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "nav:triggers") {
+    _selectedCid = String(payload.contactId || _selectedCid);
+    _screen = "triggers";
+    await renderScreen();
+    return;
+  }
+  if (actionId === "mode:toggle") {
+    state.settings.rollMode = state.settings.rollMode === "sandbox" ? "game" : "sandbox";
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:mode") {
+    state.settings.rollMode = payload.rollMode === "game" ? "game" : "sandbox";
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:clock") {
+    await convertClockMode(state, state.clockMode === "phone" ? "real" : "phone");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:toggle") {
+    const k = String(payload.key || "");
+    if (["eyewitnessCheck", "allowDuringTimeStop", "visualTags", "showChatButton"].includes(k)) {
+      (state.settings as any)[k] = data?.value === true;
+      await saveState(state);
+      await pushVisualTags(state);
+      await pushChatButton(state);
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "settings:ig") {
+    const k = String(payload.key || "");
+    if (k in state.settings.integrations) {
+      (state.settings.integrations as any)[k] = data?.value === true;
+      await saveState(state);
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "wake:all") {
+    await wakeAllSubjects(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "subject:consent") {
+    const cid = String(payload.contactId || _selectedCid);
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    sub.consented = data?.value === true;
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "profile:willpower") {
+    const cid = String(payload.contactId || _selectedCid);
+    const prof = ensureProfile(state, cid);
+    const ord: WillpowerTier[] = [-2, -1, 0, 1, 2, 3, 4];
+    prof.willpowerTier = ord[(ord.indexOf(prof.willpowerTier) + 1) % ord.length];
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "cmd:cast") {
+    const cid = String(payload.contactId || _selectedCid);
+    const cmdId = String(payload.cmdId || "induce") as Exclude<CommandId, "plant_trigger">;
+    const res = await castCommand(state, cid, cmdId);
+    toast(res.msg, res.ok ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "cmd:dispel") {
+    const cid = String(payload.contactId || _selectedCid);
+    const cmdId = String(payload.cmdId || "");
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    sub.commands = sub.commands.filter(c => c.cmdId !== cmdId);
+    await saveState(state);
+    await syncPulseForSubject(state, cid, sub);
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    await pushChatButton(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "audio:send") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!isContactEligible(cid)) return;
+    const loop = AUDIO_LOOPS.find(l => l.id === String(payload.loopId || "spiral_drift")) || AUDIO_LOOPS[0];
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    const nowTs = getNowTs(state);
+    sub.audioLoop = {
+      loopId: loop.id,
+      title: loop.title,
+      startedAtTs: nowTs,
+      endsAtTs: nowTs + loop.durationMin,
+      pausedRemainingMin: 0,
+      reinforceTriggerId: sub.triggers[0]?.triggerId || ""
+    };
+    try {
+      await callHostRpc("appendThreadMessages", {
+        contactId: cid,
+        messages: [{ from: "persona", text: `*Sent an audio file: "${loop.title}.mp3" (${loop.durationMin}m)*` }],
+        triggerReply: false,
+        locationChat: false
+      }, 6000);
+    } catch {}
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushChatButton(state);
+    toast(`Sent "${loop.title}" (${loop.durationMin}m).`, "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "trig:cycle-kind") {
+    _triggerKindDraft = TRIGGER_KINDS[(TRIGGER_KINDS.indexOf(_triggerKindDraft) + 1) % TRIGGER_KINDS.length];
+    await renderScreen();
+    return;
+  }
+  if (actionId === "trig:cycle-anchor") {
+    _triggerAnchorDraft = VIBES_PATTERNS[(VIBES_PATTERNS.indexOf(_triggerAnchorDraft) + 1) % VIBES_PATTERNS.length];
+    await renderScreen();
+    return;
+  }
+  if (actionId === "trig:add") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!isContactEligible(cid)) return;
+    const phrase = safeStr(drafts.trig_phrase || _triggerPhraseDraft, 60).toLowerCase();
+    if (phrase.length < 3) { toast("Trigger phrase must be at least 3 characters.", "warning"); return; }
+    const limBlock = isCommandBlockedByLimits(state, cid, "plant_trigger", _triggerKindDraft);
+    if (limBlock) { toast(limBlock, "warning"); return; }
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    if (sub.triggers.length >= MAX_TRIGGERS) { toast(`Max ${MAX_TRIGGERS} triggers reached.`, "warning"); return; }
+    sub.triggers.push({
+      triggerId: nextId("dr_tr"),
+      phrase,
+      kind: _triggerKindDraft,
+      strength: 50,
+      customCue: "",
+      patternAnchor: _triggerAnchorDraft,
+      cooldownMin: 15,
+      lastFiredTs: null,
+      reinforceCount: 0
+    });
+    _triggerPhraseDraft = "";
+    await saveState(state);
+    await syncPulseForSubject(state, cid, sub);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "trig:fire") {
+    const cid = String(payload.contactId || _selectedCid);
+    const tid = String(payload.triggerId || "");
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    const tr = sub.triggers.find(x => x.triggerId === tid);
+    if (tr) {
+      await fireTrigger(state, cid, tr, threadIdFor(_persona.personaId, cid), true);
+      toast(`Fired trigger "${tr.phrase}".`, "success");
+      await renderScreen();
+    }
+    return;
+  }
+  if (actionId === "trig:delete") {
+    const cid = String(payload.contactId || _selectedCid);
+    const tid = String(payload.triggerId || "");
+    const sub = ensureSubject(state, _persona.personaId, cid);
+    sub.triggers = sub.triggers.filter(x => x.triggerId !== tid);
+    await saveState(state);
+    await syncPulseForSubject(state, cid, sub);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "quick:mute") {
+    const tid = String(payload.threadId || _lastQuickThreadId);
+    if (tid) {
+      const p = ensurePersona(state, _persona.personaId);
+      const idx = p.mutedThreads.indexOf(tid);
+      if (idx >= 0) p.mutedThreads.splice(idx, 1);
+      else p.mutedThreads.push(tid);
+      await saveState(state);
+      await pushAllContexts(state);
+    }
+    return;
+  }
+  if (actionId === "lore:export") {
+    _loreDataDraft = exportLorebookBlock(state);
+    toast("Exported <<<DRIFT_DATA>>> block.", "success");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "lore:import") {
+    const n = importLorebookBlock(state, _loreDataDraft);
+    await saveState(state);
+    toast(n > 0 ? `Imported ${n} profile(s).` : "No valid <<<DRIFT_DATA>>> block.", n > 0 ? "success" : "warning");
+    await renderScreen();
+    return;
+  }
+}
+
+// ============================================================================
+// Incoming Message Router & Initialization
+// ============================================================================
+
+async function onMessage(msg: any): Promise<void> {
+  if (!msg || typeof msg !== "object") return;
+  const type = String(msg.type || "");
+
+  if (type === "host:ready" || type === "naiphone:core:ready") {
+    _hostScriptId = String(msg.coreScriptId || msg.senderScriptId || _hostScriptId);
+    _hostConnected = true;
+    if (typeof msg.adultContentEnabled === "boolean") _adultContent = msg.adultContentEnabled;
+    await sendToHost({ type: "app:register", manifest: getManifestPayload(), bus: getBusRoutes() });
+    return;
+  }
+
+  if (type === "app:registered") {
+    _hostConnected = true;
+    await refreshContactsAndAdult();
+    await refreshLoreTags();
+    const state = await loadState();
+    await reconcilePassages(state);
+    try {
+      const clk = await callHostRpc<any>("getClockState", {}, 5000);
+      if (clk && clk.clock) {
+        _clock.enabled = clk.clock.enabled !== false;
+        _clock.currTimestamp = Number(clk.currTimestamp) || _clock.currTimestamp;
+        _clock.hour = Number(clk.clock.hour) || _clock.hour;
+        _clock.minute = Number(clk.clock.minute) || _clock.minute;
+        _clock.formatted = String(clk.clock.formatted || _clock.formatted);
+      }
+    } catch {}
+    await pushAllContexts(state);
+    await pushVisualTags(state);
+    await pushChatButton(state);
+    if (_isOpen) await renderScreen();
+    return;
+  }
+
+  if (type === "rpc:response") {
+    const reqId = String(msg.requestId || "");
+    const pending = _pendingRpcs.get(reqId);
+    if (!pending) return;
+    _pendingRpcs.delete(reqId);
+    clearScriptTimer(pending.timer);
+    if (msg.ok) pending.resolve(msg.result);
+    else pending.reject(new Error(String(msg.error || "RPC failed")));
+    return;
+  }
+
+  if (type === "app:open") {
+    _isOpen = true;
+    if (msg.context && typeof msg.context.adultContentEnabled === "boolean") _adultContent = msg.context.adultContentEnabled;
+    await refreshContactsAndAdult();
+    await renderScreen();
+    return;
+  }
+
+  if (type === "app:open-settings") { _isOpen = true; _screen = "settings"; await renderScreen(); return; }
+  if (type === "app:leave") { _isOpen = false; return; }
+  if (type === "app:event") { await handleAppEvent(msg); return; }
+  if (type === "app:command" && msg.command === "chat_status_bar") { await openQuickModal(msg.params || {}); return; }
+  if (type === "host:adult-changed") { await handleAdultChanged(msg.adultContentEnabled === true); return; }
+  if (type === "naiphone:clock:tick") { await handleClockTick(msg); return; }
+  if (type === "naiphone:narrative:passage") { await handleNarrativePassage(msg); return; }
+  if (type === "naiphone:persona:changed") { await handlePersonaChanged(msg); return; }
+  if (type === "naiphone:contacts:changed") { await handleContactsChanged(); return; }
+
+  if (type === "naiphone:location:invalidated") {
+    const cid = String(msg.characterId || "");
+    if (cid) {
+      _locById[cid] = {
+        locationId: String(msg.locationId || ""),
+        roomName: safeStr(msg.roomName || msg.areaName || "", 60),
+        isPublic: msg.isPublic === true
+      };
+    }
+    return;
+  }
+
+  if (type === "naiphone:intimacy:pushSnapshot" || type === "naiphone:intimacy:result") {
+    if (msg.characterId) {
+      _pulseById[String(msg.characterId)] = {
+        arousal: Number(msg.arousal) || 0,
+        composure: Number(msg.composure) || 100,
+        focusBrake: Number(msg.focusBrake) || 0,
+        limits: Array.isArray(msg.profileSummary?.limits) ? msg.profileSummary.limits.map(String) : (_pulseById[String(msg.characterId)]?.limits || [])
+      };
+    }
+    return;
+  }
+
+  if (type === "naiphone:tonic:pushSnapshot") {
+    if (msg.characterId) {
+      _tonicById[String(msg.characterId)] = {
+        intox: Number(msg.intox) || 0,
+        sleepState: String(msg.sleepState || "awake")
+      };
+    }
+    return;
+  }
+
+  if (type === "naiphone:vibes:result") {
+    if (!isGateOpen() || !Array.isArray(msg.devices)) return;
+    const state = await loadState();
+    if (!state.settings.integrations.vibes) return;
+    const nowTs = getNowTs(state);
+    for (const dev of msg.devices) {
+      if (!dev || !dev.wearerId || !(Number(dev.intensity) > 0)) continue;
+      const cid = String(dev.wearerId);
+      if (!isContactEligible(cid)) continue;
+      const sub = ensureSubject(state, _persona.personaId, cid);
+      const match = sub.triggers.find(t => t.patternAnchor === dev.pattern && (t.lastFiredTs === null || (nowTs - t.lastFiredTs) >= t.cooldownMin));
+      if (match) await fireTrigger(state, cid, match, threadIdFor(_persona.personaId, cid), false);
+    }
+    return;
+  }
+
+  if (type === "naiphone:thread:messagesRemoved") {
+    const state = await loadState();
+    const removedIds: string[] = Array.isArray(msg.msgIds) ? msg.msgIds.map(String) : [];
+    if (removedIds.length > 0) {
+      const remSet = new Set(removedIds);
+      let changed = false;
+      state.appliedPassages = state.appliedPassages.filter(ap => {
+        if (!ap.msgIds.some(id => remSet.has(id))) return true;
+        for (const cid of Object.keys(ap.snapshots || {})) {
+          const sub = ensureSubject(state, ap.personaId, cid);
+          if (sub.lastManualWakeEpoch >= sub.controlEpoch && sub.lastManualWakeEpoch > 0) continue;
+          sub.tranceDepth = ap.snapshots[cid].tranceDepth;
+          sub.conditioning = ap.snapshots[cid].conditioning;
+          changed = true;
+        }
+        return false;
+      });
+      if (changed) {
+        await saveState(state);
+        await pushAllContexts(state);
+        await pushVisualTags(state);
+      }
+    }
+    return;
+  }
+
+  if (type === "naiphone:thread:replyRewrite") {
+    const reqId = String(msg.requestId || "");
+    await pushAllContexts(await loadState());
+    if (msg.phase === "start") {
+      await sendToHost({ type: "naiphone:thread:replyRewriteReady", requestId: reqId });
+    }
+    return;
+  }
+
+  if (type === "naiphone:thread:channelChanged") {
+    const reqId = String(msg.requestId || "");
+    await pushAllContexts(await loadState());
+    await sendToHost({ type: "naiphone:thread:channelChangedReady", requestId: reqId });
+    return;
+  }
+
+  if (type === "naiphone:time:holdChanged") {
+    _timeHold = {
+      held: msg.held === true,
+      movableIds: Array.isArray(msg.hold?.movableIds) ? msg.hold.movableIds.map(String) : []
+    };
+    return;
+  }
+
+  if (type === "naiphone:drift:query") {
+    const reqId = String(msg.requestId || "");
+    const fromId = String(msg.senderScriptId || "");
+    const cid = String(msg.characterId || "");
+    const state = await loadState();
+    const sub = (cid && isContactEligible(cid)) ? ensureSubject(state, _persona.personaId, cid) : null;
+    if (fromId) {
+      await sendToHost({
+        type: "naiphone:drift:result",
+        targetScriptId: fromId,
+        requestId: reqId,
+        ok: Boolean(sub),
+        data: sub ? {
+          tranceDepth: Math.round(sub.tranceDepth),
+          tranceBand: tranceBand(sub.tranceDepth),
+          conditioning: Math.round(sub.conditioning),
+          triggerCount: sub.triggers.length
+        } : null
+      });
+    }
+    return;
+  }
+}
+
+(async function initDrift() {
+  try {
+    if (api && api.v1 && api.v1.messaging && typeof api.v1.messaging.onMessage === "function") {
+      api.v1.messaging.onMessage((msg: any) => { void onMessage(msg); });
+    }
+  } catch {}
+  try {
+    if (api && api.v1 && api.v1.hooks && typeof api.v1.hooks.register === "function") {
+      api.v1.hooks.register("onHistoryNavigated", () => {
+        void (async () => {
+          const state = await loadState();
+          await reconcilePassages(state);
+          if (_isOpen) await renderScreen();
+        })();
+      });
+    }
+  } catch {}
+  await loadState();
+  await sendToHost({ type: "host:discover" });
+})();
