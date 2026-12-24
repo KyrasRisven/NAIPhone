@@ -75,7 +75,7 @@
       "id": "hackme",
       "name": "HackMe",
       "emoji": "🔓",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "file": "apps/hackme/NAIPhone-ExtApp-HackMe.naiscript",
       "lorebookDoc": "apps/hackme/HackMe-Lorebook-Data-Format.md",
       "about": "Private smartphone snooping and diary viewer: read each character's Notes, Unsent Drafts, Search History, Activity Trail, and Hidden Vault photos in Sandbox or opt-in Game Mode."

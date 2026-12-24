@@ -4,7 +4,7 @@ id: naiphone-ext-hackme
 name: NAIPhone ExtApp — HackMe
 createdAt: 1797600000000
 updatedAt: 1797600000000
-version: 1.0.0
+version: 1.1.0
 author: NAIPhone
 description: Smartphone diary and private device snooping app for NAIPhone. Read private Notes, Unsent Drafts, Search History, Activity Trails, and Hidden Vault photos with Sandbox (default) and Game Mode (PIN cracking, sneak-peek windows, phishing links, suspicion, and slip-up detection).
 memoryLimit: 12
@@ -17,7 +17,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "hackme";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "hackme_state_v1";
@@ -148,6 +148,7 @@ type DeviceRecord = {
   entries: HackMeEntry[];
   trail: Array<{ ts: number; locationName: string; roomName: string }>;
   pendingSlipUp: { threadId: string; keyword: string; noteTitle: string; atTs: number; expiresAtTs: number } | null;
+  pendingPhishSentTs?: number | null;
   controlEpoch: number;
   lastManualWipeEpoch: number;
 };
@@ -161,6 +162,7 @@ type HackMeState = {
     slipUpDetector: boolean;
     vaultPhotos: boolean;
     adultVaultContent: boolean;
+    showChatButton: boolean;
     integrations: {
       mapr: boolean;
       planr: boolean;
@@ -271,6 +273,10 @@ let _statusBanner = "";
 let _lastVaultHint = "";
 let _vaultAdultDraft = false;
 let _loreDataDraft = "";
+let _manualKindDraft: "note" | "draft" | "search" = "note";
+let _manualTitleDraft = "";
+let _manualBodyDraft = "";
+let _manualKeywordsDraft = "";
 
 // ============================================================================
 // Utilities & Safe Helpers
@@ -415,6 +421,7 @@ function defaultSettings(): HackMeState["settings"] {
     slipUpDetector: true,
     vaultPhotos: true,
     adultVaultContent: true,
+    showChatButton: true,
     integrations: {
       mapr: true,
       planr: true,
@@ -1145,16 +1152,19 @@ async function triggerCaughtSnooping(state: HackMeState, cid: string, dev: Devic
   await emitBusEvent("naiphone:memory:add", {
     characterId: cid,
     personaId: _persona.personaId,
+    pairKey: `${cid}|${_persona.personaId}`,
     kind: "conflict",
-    weight: 5,
+    weight: 4,
     text: `${personaName} was caught snooping through ${charName}'s private phone (${mem.detail}).`,
     atTs: nowTs,
     source: "app",
-    sourceRef: { appId: APP_ID, eventId: mem.id }
+    sourceRef: { appId: APP_ID },
+    eventId: mem.id
   });
 
   await saveState(state);
   await pushAllContexts(state);
+  await pushChatButton(state);
   _statusBanner = `🚨 ${charName} caught you snooping! Strong memory recorded.`;
   toast(`${charName} caught you snooping!`, "error");
 }
@@ -1852,8 +1862,8 @@ async function handleNarrativePassage(data: any): Promise<void> {
     }
   }
 
-  // 2. Slip-Up Detector: check ONLY player-authored lines in chat with that contact.
-  if (state.settings.slipUpDetector && source !== "story" && charIds.length > 0) {
+  // 2. Phishing link reply follow-up (Game Mode) + Slip-Up Detector on chat lines.
+  if (source !== "story" && charIds.length > 0) {
     const playerLines: string[] = [];
     const npcLines: string[] = [];
     for (let i = 0; i < messages.length; i++) {
@@ -1867,7 +1877,30 @@ async function handleNarrativePassage(data: any): Promise<void> {
     }
     const playerText = playerLines.join(" ");
     const npcText = npcLines.join(" ");
-    if (playerText) {
+    if (npcText) {
+      for (let i = 0; i < charIds.length; i++) {
+        const cid = charIds[i];
+        if (!cid || cid === _persona.personaId || cid === PROTAGONIST_ID) continue;
+        const dev = ensureDevice(state, _persona.personaId, cid);
+        if (dev.pendingPhishSentTs) {
+          if (/\b(?:clicked|tapped|opened (?:the|your) link|installed|looks legit|synced|ran it)\b/i.test(npcText)) {
+            dev.pendingPhishSentTs = null;
+            if (state.settings.mode === "game") {
+              dev.accessLevel = "remote_mirror";
+              toast(`${getContactName(cid)} opened the sync link — Remote Mirror active!`, "success");
+            }
+            changed = true;
+          } else if (/\b(?:phishing|scam|weird link|not clicking|malware|sketchy link|virus)\b/i.test(npcText)) {
+            dev.pendingPhishSentTs = null;
+            if (state.settings.mode === "game") {
+              await addSuspicion(state, cid, dev, 25, "sending a suspicious phishing link");
+            }
+            changed = true;
+          }
+        }
+      }
+    }
+    if (state.settings.slipUpDetector && playerText) {
       for (let i = 0; i < charIds.length; i++) {
         const cid = charIds[i];
         if (!cid || cid === _persona.personaId || cid === PROTAGONIST_ID) continue;
@@ -1908,6 +1941,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
   if (changed) {
     await saveState(state);
     await pushAllContexts(state);
+    await pushChatButton(state);
   }
 }
 
@@ -2655,6 +2689,29 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
     }
   }
 
+  // Manual pinned secret entry creator
+  bodyNodes.push(ui.box([
+    ui.text("+ Add Manual Pinned Secret", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+    ui.row([
+      ui.btn(`Kind: ${_manualKindDraft}`, "manual:cycle-kind", {
+        style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" }
+      })
+    ], { marginBottom: "4px" }),
+    ui.input("man_title", _manualTitleDraft, "Title (optional)", {
+      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" }
+    }),
+    ui.textarea("man_body", _manualBodyDraft, "Private note, unsent draft, or search query...", {
+      style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "4px" }
+    }),
+    ui.input("man_keywords", _manualKeywordsDraft, "Secret keywords (comma-separated)", {
+      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "10px", marginBottom: "6px" }
+    }),
+    ui.btn("+ Save Pinned Secret", "manual:add", {
+      payload: { contactId: cid },
+      style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" }
+    })
+  ], { background: "rgba(15,23,42,0.85)", border: "1px solid rgba(94,234,212,0.28)", borderRadius: "8px", padding: "8px", marginTop: "4px" }));
+
   // Sandbox helper to test Caught Snooping memory block directly.
   if (state.settings.mode === "sandbox") {
     bodyNodes.push(ui.row([
@@ -2715,6 +2772,7 @@ function buildSettingsScreen(state: HackMeState): ExtUiNode {
         ui.check("opt_slipup", "Slip-Up Detector (\"How did you know?\")", s.slipUpDetector, "settings:toggle", { payload: { key: "slipUpDetector" } }),
         ui.check("opt_vault", "Hidden Vault Photos", s.vaultPhotos, "settings:toggle", { payload: { key: "vaultPhotos" } }),
         ui.check("opt_adult", "Adult Vault Content (18+ gated)", s.adultVaultContent, "settings:toggle", { payload: { key: "adultVaultContent" } }),
+        ui.check("opt_chatbtn", "Messenger status-bar button", s.showChatButton !== false, "settings:toggle", { payload: { key: "showChatButton" } }),
         ui.check("opt_auto_mid", "Auto-generate at midnight (experimental)", s.autoGenerateMidnight, "settings:toggle", { payload: { key: "autoGenerateMidnight" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
@@ -2744,6 +2802,61 @@ function buildSettingsScreen(state: HackMeState): ExtUiNode {
       })
     ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
   ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+}
+
+async function pushChatButton(state: HackMeState): Promise<void> {
+  const p = ensurePersona(state, _persona.personaId);
+  let active = false;
+  for (const cid of Object.keys(p.devices)) {
+    const d = p.devices[cid];
+    if (!d) continue;
+    if (d.accessLevel === "remote_mirror" || d.pendingSlipUp || d.caughtMemories.some(m => !m.resolved)) {
+      active = true;
+      break;
+    }
+  }
+  await sendToHost({
+    type: "app:set-chat-button",
+    appId: APP_ID,
+    enabled: state.settings.showChatButton !== false,
+    emoji: "🔓",
+    label: "HackMe",
+    active,
+    openMode: "modal",
+    adultOnly: false
+  });
+}
+
+async function openQuickModal(params: any): Promise<void> {
+  const state = await loadState();
+  const cid = String(params?.contactId || _selectedCid || "");
+  const content: ExtUiNode[] = [];
+  if (!cid) {
+    content.push(ui.text("Open a character chat to inspect HackMe status.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
+  } else {
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    content.push(ui.text(`${getContactName(cid)} — ${dev.accessLevel.replace("_", " ")}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0 0 4px" }));
+    content.push(ui.text(`Suspicion: ${Math.round(dev.suspicion)}%`, { fontSize: "11px", color: dev.suspicion >= 70 ? "#fca5a5" : "#cbd5e1", margin: "0 0 4px" }));
+    if (dev.pendingSlipUp) {
+      content.push(ui.text(`🤫 Active slip-up cue: "${dev.pendingSlipUp.keyword}"`, { fontSize: "11px", color: "#fde68a", margin: "0 0 4px" }));
+    }
+    const caught = dev.caughtMemories.filter(m => !m.resolved);
+    if (caught.length > 0) {
+      content.push(ui.text(`🚨 Caught memory: ${caught[0].detail}`, { fontSize: "11px", color: "#fecaca", margin: "0 0 4px" }));
+    }
+    if (dev.pendingPhishSentTs) {
+      content.push(ui.text("📨 Sync link pending reply...", { fontSize: "10px", color: "#93c5fd", margin: "0 0 4px" }));
+    }
+  }
+  await sendToHost({
+    type: "app:open-modal",
+    appId: APP_ID,
+    modalId: "hackme_quick",
+    title: "🔓 HackMe Quick Status",
+    size: "small",
+    replaceExisting: true,
+    content
+  });
 }
 
 async function renderScreen(): Promise<void> {
@@ -2818,12 +2931,53 @@ async function handleAppEvent(data: any): Promise<void> {
   }
   if (actionId === "settings:toggle") {
     const k = String(payload.key || "");
-    if (k === "slipUpDetector" || k === "vaultPhotos" || k === "adultVaultContent" || k === "autoGenerateMidnight") {
+    if (k === "slipUpDetector" || k === "vaultPhotos" || k === "adultVaultContent" || k === "autoGenerateMidnight" || k === "showChatButton") {
       (state.settings as any)[k] = data?.value === true;
       await saveState(state);
       await pushAllContexts(state);
+      await pushChatButton(state);
       await renderScreen();
     }
+    return;
+  }
+  if (actionId === "manual:cycle-kind") {
+    const ord: Array<"note" | "draft" | "search"> = ["note", "draft", "search"];
+    _manualKindDraft = ord[(ord.indexOf(_manualKindDraft) + 1) % ord.length];
+    await renderScreen();
+    return;
+  }
+  if (actionId === "manual:add") {
+    const cid = String(payload.contactId || _selectedCid);
+    const body = safeStr(drafts.man_body || _manualBodyDraft, 500);
+    if (!cid || !body) { toast("Enter text for the secret entry.", "warning"); return; }
+    const title = safeStr(drafts.man_title || _manualTitleDraft, 80) || (_manualKindDraft === "search" ? body.slice(0, 40) : "Pinned Secret");
+    const kws = String(drafts.man_keywords || _manualKeywordsDraft || "")
+      .split(",")
+      .map(x => x.trim().toLowerCase())
+      .filter(x => x.length >= 3)
+      .slice(0, 6);
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    const nowTs = getNowTs(state);
+    dev.entries.unshift({
+      id: nextId("hm_man"),
+      kind: _manualKindDraft,
+      title,
+      body,
+      mood: "private",
+      dayNum: dayFromTs(nowTs),
+      createdAtTs: nowTs,
+      secretKeywords: kws,
+      adultOnly: false,
+      read: false,
+      pinned: true,
+      resolved: false
+    });
+    _manualTitleDraft = "";
+    _manualBodyDraft = "";
+    _manualKeywordsDraft = "";
+    await saveState(state);
+    toast("Saved pinned secret.", "success");
+    await renderScreen();
     return;
   }
   if (actionId === "settings:ig") {
@@ -2960,11 +3114,14 @@ async function handleAppEvent(data: any): Promise<void> {
       }, 8000);
     } catch {}
     if (accepted) {
+      dev.pendingPhishSentTs = null;
       dev.accessLevel = "remote_mirror";
       await saveState(state);
+      await pushChatButton(state);
       _screen = "device";
       toast("Sync link accepted! Remote Mirror active.", "success");
     } else {
+      dev.pendingPhishSentTs = getNowTs(state);
       await addSuspicion(state, cid, dev, 25, "sending a suspicious device sync link");
       toast("Link refused (+25% suspicion).", "warning");
     }
@@ -3154,6 +3311,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     const state = await loadState();
     await reconcileBranchUndo(state);
     await pushAllContexts(state);
+    await pushChatButton(state);
     try {
       const clk = await callHostRpc<any>("getClockState", {}, 5000);
       if (clk && clk.clock) {
@@ -3209,6 +3367,12 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
   if (type === "app:event") {
     if (msg.appId && msg.appId !== APP_ID) return;
     await handleAppEvent(msg);
+    return;
+  }
+
+  if (type === "app:command" && msg.command === "chat_status_bar") {
+    if (msg.appId && msg.appId !== APP_ID) return;
+    await openQuickModal(msg.params || {});
     return;
   }
 

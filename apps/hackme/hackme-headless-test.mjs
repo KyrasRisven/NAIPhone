@@ -132,6 +132,9 @@ function createHarness(opts = {}) {
   };
 
   const storyStorage = new Map();
+  if (opts.initialState) {
+    storyStorage.set("hackme_state_v1", JSON.stringify(opts.initialState));
+  }
   const historyStorage = new Map();
   const hooks = new Map();
   let appListener = null;
@@ -179,6 +182,15 @@ function createHarness(opts = {}) {
     }
     if (msg.type === "app:set-context") {
       host.contextSlots[msg.slot] = msg;
+      return;
+    }
+    if (msg.type === "app:set-chat-button") {
+      host.chatButton = msg;
+      return;
+    }
+    if (msg.type === "app:open-modal") {
+      for (const c of (msg.content || [])) checkUi(c);
+      host.lastModal = msg;
       return;
     }
     if (msg.type === "naiphone:bus:packet") {
@@ -522,7 +534,40 @@ async function runTests() {
     console.log("PASS 9: Lorebook import & contact deletion cleanup");
   }
 
-  console.log("ALL HACKME HEADLESS TESTS PASSED (9/9)");
+  // 10. Phase 2/3 polish: chat quick modal, phishing reply follow-up, manual pinned secret & Recallr memory payload
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    assert.ok(h.host.chatButton && h.host.chatButton.appId === "hackme" && h.host.chatButton.enabled === true);
+
+    await h.act("target:open", { contactId: "char_mira" });
+    await h.act("manual:add", { contactId: "char_mira" }, { man_title: "Secret Note", man_body: "She hid the spare key under the blue pot.", man_keywords: "spare key, blue pot" });
+    const entry = h.getState().personas.__PROTAGONIST__.devices.char_mira.entries[0];
+    assert.ok(entry && entry.pinned === true && entry.title === "Secret Note" && entry.secretKeywords.includes("blue pot"));
+
+    // Simulate caught snooping & verify full Recallr payload shape
+    await h.act("caught:simulate", { contactId: "char_mira" });
+    const memEv = h.host.busPackets.find(p => p.topic === "naiphone:memory:add");
+    assert.ok(memEv && memEv.payload.pairKey === "char_mira|__PROTAGONIST__" && memEv.payload.eventId && memEv.payload.weight === 4);
+
+    // Quick modal opens cleanly
+    await h.sendToApp({ type: "app:command", appId: "hackme", command: "chat_status_bar", params: { contactId: "char_mira" } });
+    assert.ok(h.host.lastModal && h.host.lastModal.modalId === "hackme_quick");
+
+    // Game Mode phishing reply follow-up (accept)
+    const seeded = h.getState();
+    seeded.settings.mode = "game";
+    seeded.personas.__PROTAGONIST__.devices.char_mira.pendingPhishSentTs = 1000;
+    seeded.personas.__PROTAGONIST__.devices.char_mira.accessLevel = "locked";
+    const h2 = createHarness({ initialState: seeded });
+    await h2.boot();
+    await h2.sendToApp({ type: "naiphone:narrative:passage", source: "chat", characterIds: ["char_mira"], text: "Mira: Oh cool, I clicked the link and synced it.", messages: [{ senderId: "char_mira", text: "Oh cool, I clicked the link and synced it." }] });
+    assert.equal(h2.getState().personas.__PROTAGONIST__.devices.char_mira.accessLevel, "remote_mirror");
+    console.log("PASS 10: Chat quick modal, phishing reply follow-up, manual pinned secret & Recallr payload");
+  }
+
+  console.log("ALL HACKME HEADLESS TESTS PASSED (10/10)");
 }
 
 runTests().catch(err => {
