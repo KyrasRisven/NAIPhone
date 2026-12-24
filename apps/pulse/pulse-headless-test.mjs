@@ -4924,6 +4924,82 @@ test("75. Uncapped 6-level multi-climax count and commando/braless underlayer de
   } finally { h.dispose(); }
 });
 
+test("76. Frozen-time Quick Modal shows highlighted +X/-X queued badges and clears on thaw", async () => {
+  const h = createPulseHarness();
+  try {
+    await h.boot();
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 20,
+      currTimestamp: 1000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: true },
+      timeHold: { appId: "test", label: "Test", movableIds: ["__PROTAGONIST__"], startedAt: 1 }
+    });
+    for (let i = 0; i < 3; i++) {
+      await h.sendHook({
+        type: "naiphone:narrative:passage",
+        source: "story",
+        personaId: "__PROTAGONIST__",
+        text: `Turn ${i + 1}: Player caresses Mira intimately, sliding a hand between her thighs and touching her clit.`,
+        priorText: "",
+        timeHeld: true,
+        movableIds: ["__PROTAGONIST__"]
+      });
+    }
+    await h.sendHook({
+      type: "naiphone:outfit:coverageUpdated",
+      characterId: "char_mira",
+      diff: { isBaseline: false, newlyExposed: [{ zone: "groin" }] },
+      snapshot: { flags: { isCommando: true } }
+    });
+    await h.sendHook({
+      type: "naiphone:intimacy:applyEvent",
+      characterId: "char_mira",
+      event: "excitation_delta",
+      delta: 30,
+      eventId: "frozen_badge_ev_1"
+    });
+
+    await h.sendCommand("chat_status_bar", {
+      contactId: "char_mira",
+      threadId: DM,
+      isGroup: false,
+      memberIds: ["char_mira", "__PROTAGONIST__"]
+    });
+    const modalJson = JSON.stringify(h.host.modals.pulse_quick.content);
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_mira.arousal, 0, "live arousal stays 0 while frozen");
+    assert.match(modalJson, /"0%"/, "base live bar percentage still shown");
+    assert.match(modalJson, /"color":"#67e8f9"/, "queued badge uses special frozen highlight color");
+    assert.match(modalJson, /"background":"#22d3ee"/, "meter bar track shows highlighted queued segment");
+    assert.match(modalJson, /"\+\d+"/, "positive queued +X badge shown (Arousal/Sensitivity)");
+    assert.match(modalJson, /"-\d+"/, "negative queued -X badge shown (Composure/Stamina)");
+    assert.match(modalJson, /Time stopped · Queued:/, "queued summary line shown inside modal");
+    assert.match(modalJson, /exposed: groin/, "exposed zones included in queued summary");
+
+    // Thaw time -> frozen badges and summary disappear
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 21,
+      currTimestamp: 1000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: false },
+      timeHold: null
+    });
+    await h.sendCommand("chat_status_bar", {
+      contactId: "char_mira",
+      threadId: DM,
+      isGroup: false,
+      memberIds: ["char_mira", "__PROTAGONIST__"]
+    });
+    const thawedJson = JSON.stringify(h.host.modals.pulse_quick.content);
+    assert.ok(!thawedJson.includes("#67e8f9"), "frozen highlight badges clear after thaw");
+    assert.ok(!thawedJson.includes("Time stopped · Queued:"), "queued summary clears after thaw");
+  } finally { h.dispose(); }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================
