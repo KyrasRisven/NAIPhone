@@ -392,7 +392,22 @@ async function runTests() {
     console.log("PASS 8: Quick modal, split undo, persona switch & lorebook import");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (8/8)");
+  // 9. Bidirectional Needr sync (coffee & broth emit naiphone:needs:applyEvent)
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    const tiredEv = h.host.busPackets.find(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "tiredness_delta" && p.payload?.characterId === "char_mira");
+    assert.ok(tiredEv && tiredEv.payload.delta === -22 && tiredEv.payload.source === "tonic");
+
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "tonic_broth" });
+    const hungerEv = h.host.busPackets.find(p => p.topic === "naiphone:needs:applyEvent" && p.payload?.event === "hunger_delta" && p.payload?.characterId === "char_mira");
+    assert.ok(hungerEv && hungerEv.payload.delta === -25 && hungerEv.payload.source === "tonic");
+    console.log("PASS 9: Bidirectional Needr sync (tiredness_delta & hunger_delta)");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (9/9)");
 }
 
 runTests().catch(err => {

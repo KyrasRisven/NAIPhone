@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.0.0
+version: 1.1.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -68,6 +68,8 @@ type TonicCatalogItem = {
   defaultZone?: string;
   intoxDelta?: number;
   sleepDepthDelta?: number;
+  tirednessDelta?: number;
+  hungerDelta?: number;
   hangoverReliefMin?: number;
   cueText: string;
   visualTags: string[];
@@ -153,6 +155,7 @@ type AppliedPassageRecord = {
     hangoverLevel: "none" | "mild" | "severe";
     hangoverUntilTs: number | null;
   }>;
+  needrEventIds?: Array<{ eventId: string; characterId: string; need: "tiredness" | "hunger"; delta: number }>;
 };
 
 type TonicProfile = {
@@ -258,23 +261,28 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
   // Grounded (all-ages)
   {
     id: "coffee", name: "Espresso / Coffee", emoji: "☕", tier: "grounded", delivery: "consume",
-    price: 15, onsetMin: 10, peakMin: 90, fadeMin: 60, sleepDepthDelta: -30, afterEffect: "crash",
+    price: 15, onsetMin: 10, peakMin: 90, fadeMin: 60, sleepDepthDelta: -30, tirednessDelta: -22, afterEffect: "crash",
     cueText: "alert and caffeinated", visualTags: []
   },
   {
     id: "energy_drink", name: "Energy Drink", emoji: "⚡", tier: "grounded", delivery: "consume",
-    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 60, sleepDepthDelta: -45, afterEffect: "crash",
+    price: 25, onsetMin: 10, peakMin: 120, fadeMin: 60, sleepDepthDelta: -45, tirednessDelta: -35, afterEffect: "crash",
     cueText: "wired and jittery with caffeine", visualTags: []
   },
   {
     id: "chamomile_tea", name: "Chamomile Tea", emoji: "🍵", tier: "grounded", delivery: "consume",
-    price: 12, onsetMin: 15, peakMin: 60, fadeMin: 45, sleepDepthDelta: 22,
+    price: 12, onsetMin: 15, peakMin: 60, fadeMin: 45, sleepDepthDelta: 22, tirednessDelta: 12,
     cueText: "warm, relaxed, and softly sleepy", visualTags: ["relaxed"]
   },
   {
     id: "electrolytes", name: "Water & Electrolytes", emoji: "💧", tier: "grounded", delivery: "consume",
-    price: 10, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 120,
+    price: 10, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 120, tirednessDelta: -10, hungerDelta: -12,
     cueText: "rehydrated and clearing up", visualTags: []
+  },
+  {
+    id: "tonic_broth", name: "Warm Broth & Snacks", emoji: "🍲", tier: "grounded", delivery: "consume",
+    price: 18, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 45, hungerDelta: -25, tirednessDelta: -8,
+    cueText: "comforted and steadied by a warm snack", visualTags: []
   },
   {
     id: "massage_oil", name: "Warm Massage Oil", emoji: "🧴", tier: "grounded", delivery: "topical",
@@ -1099,6 +1107,35 @@ async function applyTonicItem(
     });
   }
 
+  // Bidirectional Needr sync (tiredness_delta & hunger_delta)
+  const emittedNeedr: Array<{ eventId: string; characterId: string; need: "tiredness" | "hunger"; delta: number }> = [];
+  if (state.settings.integrations.needr) {
+    if (item.tirednessDelta) {
+      const eventId = nextId("tn_nr_t");
+      await emitBusEvent("naiphone:needs:applyEvent", {
+        characterId: cid,
+        event: "tiredness_delta",
+        delta: item.tirednessDelta,
+        source: APP_ID,
+        eventId,
+        why: item.name
+      });
+      emittedNeedr.push({ eventId, characterId: cid, need: "tiredness", delta: item.tirednessDelta });
+    }
+    if (item.hungerDelta) {
+      const eventId = nextId("tn_nr_h");
+      await emitBusEvent("naiphone:needs:applyEvent", {
+        characterId: cid,
+        event: "hunger_delta",
+        delta: item.hungerDelta,
+        source: APP_ID,
+        eventId,
+        why: item.name
+      });
+      emittedNeedr.push({ eventId, characterId: cid, need: "hunger", delta: item.hungerDelta });
+    }
+  }
+
   await saveState(state);
   await syncPulseForEntity(state, cid, rec, nowTs);
   await emitTonicSnapshot(cid, rec);
@@ -1814,6 +1851,20 @@ async function reconcilePassages(state: TonicState): Promise<void> {
       Object.assign(ch, recP.snapshots[cid]);
       changed = true;
     }
+    if (state.settings.integrations.needr && Array.isArray(recP.needrEventIds)) {
+      for (let j = 0; j < recP.needrEventIds.length; j++) {
+        const ne = recP.needrEventIds[j];
+        await emitBusEvent("naiphone:needs:applyEvent", {
+          characterId: ne.characterId,
+          event: "revert",
+          eventId: ne.eventId,
+          need: ne.need,
+          delta: ne.delta,
+          source: APP_ID,
+          why: "Undone"
+        });
+      }
+    }
   }
   if (kept.length !== state.appliedPassages.length) {
     state.appliedPassages = kept;
@@ -2355,7 +2406,7 @@ function buildSettingsScreen(state: TonicState): ExtUiNode {
       ui.box([
         ui.text("Integrations", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.check("ig_pulse", "Pulse (18+ physiology & links)", ig.pulse, "settings:ig", { payload: { key: "pulse" } }),
-        ui.check("ig_needr", "Needr (read hunger & tiredness)", ig.needr, "settings:ig", { payload: { key: "needr" } }),
+        ui.check("ig_needr", "Needr (sync hunger & tiredness)", ig.needr, "settings:ig", { payload: { key: "needr" } }),
         ui.check("ig_mapr", "Mapr (room auras & bath wash-off)", ig.mapr, "settings:ig", { payload: { key: "mapr" } }),
         ui.check("ig_dressr", "Dressr (zone coverage awareness)", ig.dressr, "settings:ig", { payload: { key: "dressr" } }),
         ui.check("ig_zwrd", "ZWRD (time hold freeze & thaw rush)", ig.zwrd, "settings:ig", { payload: { key: "zwrd" } })
