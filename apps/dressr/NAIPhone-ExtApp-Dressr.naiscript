@@ -4743,11 +4743,13 @@ interface FrozenBaselineSlotItem {
     name: string;
     slot: DressrSlot;
     accessorySlot?: string;
+    isIntimate?: boolean;
 }
 
 interface FrozenOutfitBaseline {
     itemIds: string[];
     namesById: Record<string, string>;
+    isIntimateById: Record<string, boolean>;
     bySlot: Partial<Record<DressrSlot, FrozenBaselineSlotItem>>;
     accessories: FrozenBaselineSlotItem[];
     flags: Record<string, boolean>;
@@ -4763,6 +4765,28 @@ function isCharacterFrozenInTimeHold(cid: string): boolean {
     return _movableIds.indexOf(cid) === -1;
 }
 
+function countFrozenSlotChangesForCharacter(state: DressrState, cid: string): number {
+    if (!isCharacterFrozenInTimeHold(cid)) return 0;
+    const frozenBase = _frozenOutfitBaselines[cid];
+    if (!frozenBase) return 0;
+    const eq = getEquippedItemsForCharacter(state, cid);
+    const allowInt = isIntimateAllowed(state, cid);
+    const curIds = new Set(eq.wearable.filter(it => !it.lockedDefault).map(it => it.id));
+    let count = 0;
+    for (const sl of Object.keys(frozenBase.bySlot) as DressrSlot[]) {
+        if (sl === "accessory") continue;
+        const entry = frozenBase.bySlot[sl];
+        if (!entry) continue;
+        if (!allowInt && (isIntimateSlot(sl) || entry.isIntimate)) continue;
+        if (!curIds.has(entry.itemId)) count += 1;
+    }
+    for (const acc of frozenBase.accessories) {
+        if (!allowInt && acc.isIntimate) continue;
+        if (!curIds.has(acc.itemId)) count += 1;
+    }
+    return count;
+}
+
 function captureFrozenOutfitBaselines(state: DressrState, movableIds: string[], preserveExisting: boolean = false): void {
     const next: Record<string, FrozenOutfitBaseline> = {};
     for (const cid of Object.keys(state.wardrobes || {})) {
@@ -4774,21 +4798,23 @@ function captureFrozenOutfitBaselines(state: DressrState, movableIds: string[], 
         }
         const eq = getEquippedItemsForCharacter(state, cid);
         const cov = computeCoverageForCharacter(state, cid);
-        const allowInt = isIntimateAllowed(state, cid);
         const namesById: Record<string, string> = {};
+        const isIntimateById: Record<string, boolean> = {};
         const itemIds: string[] = [];
         const bySlot: Partial<Record<DressrSlot, FrozenBaselineSlotItem>> = {};
         const accessories: FrozenBaselineSlotItem[] = [];
         for (const it of eq.wearable) {
             if (it.lockedDefault) continue;
-            if (!allowInt && isIntimateItem(it)) continue;
+            const intimate = isIntimateItem(it);
             itemIds.push(it.id);
             namesById[it.id] = it.name;
+            isIntimateById[it.id] = intimate;
             const entry: FrozenBaselineSlotItem = {
                 itemId: it.id,
                 name: it.name,
                 slot: it.slot,
-                ...(it.accessorySlot ? { accessorySlot: it.accessorySlot } : {})
+                ...(it.accessorySlot ? { accessorySlot: it.accessorySlot } : {}),
+                ...(intimate ? { isIntimate: true } : {})
             };
             if (it.slot === "accessory") accessories.push(entry);
             else bySlot[it.slot] = entry;
@@ -4796,6 +4822,7 @@ function captureFrozenOutfitBaselines(state: DressrState, movableIds: string[], 
         next[cid] = {
             itemIds,
             namesById,
+            isIntimateById,
             bySlot,
             accessories,
             flags: {
@@ -4882,12 +4909,15 @@ function buildFrozenOutfitThawReports(state: DressrState): { characterId: string
     for (const cid of Object.keys(baselines)) {
         const base = baselines[cid];
         if (!state.wardrobes[cid]) continue;
+        const allowInt = isIntimateAllowed(state, cid);
         const eq = getEquippedItemsForCharacter(state, cid);
         const cov = computeCoverageForCharacter(state, cid);
-        const curIds = new Set(eq.wearable.map(it => it.id));
-        const baseIds = new Set(base.itemIds);
-        const removed = base.itemIds.filter(id => !curIds.has(id)).map(id => base.namesById[id] || "item");
-        const added = eq.wearable.filter(it => !baseIds.has(it.id)).map(it => it.lock ? `${it.name} (locked)` : it.name);
+        const curWearable = eq.wearable.filter(it => !it.lockedDefault && (allowInt || !isIntimateItem(it)));
+        const baseItemIds = base.itemIds.filter(id => allowInt || !base.isIntimateById?.[id]);
+        const curIds = new Set(curWearable.map(it => it.id));
+        const baseIds = new Set(baseItemIds);
+        const removed = baseItemIds.filter(id => !curIds.has(id)).map(id => base.namesById[id] || "item");
+        const added = curWearable.filter(it => !baseIds.has(it.id)).map(it => it.lock ? `${it.name} (locked)` : it.name);
         const states: string[] = [];
         if (cov.flags.isNude && !base.flags.isNude) states.push("completely naked");
         else {
@@ -10724,13 +10754,22 @@ function buildCharacterSelectorBar(state: DressrState): ExternalUiNode {
             const isSel = c.lorebookId === _selectedCharacterId;
             const equippedCount = getEquippedItemsForCharacter(state, c.lorebookId).wearable.length;
             const badge = equippedCount > 0 ? ` •${equippedCount}` : "";
+            const frozenChanges = countFrozenSlotChangesForCharacter(state, c.lorebookId);
+            const frozenBadge = frozenChanges > 0 ? ` ⏱️${frozenChanges}` : "";
             const shield = isHostAdult(c.lorebookId) ? "" : "🛡️ ";
+            const baseStyle = UI_STYLES.pillBtn(isSel);
             return {
                 kind: "button",
-                text: `${shield}${c.displayName}${c.isPlayer ? " (you)" : ""}${badge}`,
+                text: `${shield}${c.displayName}${c.isPlayer ? " (you)" : ""}${badge}${frozenBadge}`,
                 actionId: "select_character",
                 payload: { characterId: c.lorebookId },
-                style: UI_STYLES.pillBtn(isSel)
+                style: frozenChanges > 0
+                    ? {
+                        ...baseStyle,
+                        border: "1px solid rgba(251,191,36,0.75)",
+                        ...(isSel ? {} : { color: "#fde68a", background: "rgba(245,158,11,0.16)" })
+                    }
+                    : baseStyle
             };
         });
         containerContent.push({
@@ -10928,7 +10967,7 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
     const charName = getContactName(_selectedCharacterId);
     const w = ensureWardrobe(state, _selectedCharacterId);
     const snap = assembleOutfitSnapshot(state, _selectedCharacterId);
-    const { bySlot: rawBySlot } = getEquippedItemsForCharacter(state, _selectedCharacterId);
+    const { wearable, bySlot: rawBySlot } = getEquippedItemsForCharacter(state, _selectedCharacterId);
     // 1.1.4: while Adult Content is off, the underwear rows show the locked
     // plain underwear instead of any hidden intimate piece.
     const bySlot: Partial<Record<WearKey, DressrItem>> = { ...rawBySlot };
@@ -11258,9 +11297,12 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
 
     // Equipped Slots Grid
     const charGender = getCharacterGender(_selectedCharacterId);
+    const allowInt = isIntimateAllowed(state);
     const frozenBase = isCharacterFrozenInTimeHold(_selectedCharacterId) ? _frozenOutfitBaselines[_selectedCharacterId] : undefined;
     const curWearableIds = new Set(wearable.filter(it => !it.lockedDefault).map(it => it.id));
-    const missingFrozenAccessories = frozenBase ? frozenBase.accessories.filter(a => !curWearableIds.has(a.itemId)) : [];
+    const missingFrozenAccessories = frozenBase
+        ? frozenBase.accessories.filter(a => (allowInt || !a.isIntimate) && !curWearableIds.has(a.itemId))
+        : [];
     const visibleSlots = getClosetVisibleSlots(state, bySlot, frozenBase);
     nodes.push({ kind: "text", text: "EQUIPPED SLOTS", style: UI_STYLES.sectionLabel });
     // 1.4.0: one row per worn accessory ("Accessory 2"...), and the first row even when empty.
@@ -11345,7 +11387,10 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
 
         // Non-accessory slot removed during time stop.
         if (slot !== "accessory") {
-            const frozenSlotItem = frozenBase ? frozenBase.bySlot[slot] : undefined;
+            const rawFrozenSlotItem = frozenBase ? frozenBase.bySlot[slot] : undefined;
+            const frozenSlotItem = (rawFrozenSlotItem && (allowInt || (!isIntimateSlot(slot) && !rawFrozenSlotItem.isIntimate)))
+                ? rawFrozenSlotItem
+                : undefined;
             const frozenRemoved = !!(frozenSlotItem && !equipped && !curWearableIds.has(frozenSlotItem.itemId));
             if (frozenRemoved && frozenSlotItem) {
                 slotRows.push(buildFrozenRemovedSlotRow(`${sm.emoji} ${wearKeyLabel(key)}`, frozenSlotItem, emptySlotButtons));
@@ -11363,7 +11408,10 @@ function buildClosetScreen(state: DressrState): ExternalUiNode[] {
             continue;
         }
 
-        const frozenSlotItem = (slot !== "accessory" && frozenBase) ? frozenBase.bySlot[slot] : undefined;
+        const rawFrozenSlotItem = (slot !== "accessory" && frozenBase) ? frozenBase.bySlot[slot] : undefined;
+        const frozenSlotItem = (rawFrozenSlotItem && (allowInt || (!isIntimateSlot(slot) && !rawFrozenSlotItem.isIntimate)))
+            ? rawFrozenSlotItem
+            : undefined;
         const frozenSwapped = !!(frozenSlotItem && equipped && !isLocked && equipped.id !== frozenSlotItem.itemId && !curWearableIds.has(frozenSlotItem.itemId));
         const canPutBackOriginal = !!(frozenSwapped && frozenSlotItem && state.itemsById[frozenSlotItem.itemId] && !lockBlockerFor(state, w, state.itemsById[frozenSlotItem.itemId]));
         const mainTextNode: ExternalUiNode = {
@@ -15185,6 +15233,9 @@ async function handleHostMessage(arg0: any, arg1?: any): Promise<void> {
         const state = await loadState();
         if (state.settings.autoParseLoreDressrData !== false && state.settings.ignoreLoreDressrData !== true) {
             await syncDressrDataFromLorebook(state, { onlyIfChanged: true, forceUpdate: false, quiet: true });
+        }
+        if (_timeHeld) {
+            captureFrozenOutfitBaselines(state, _movableIds, true);
         }
         await pushAllActiveOutfitSnapshots(state, "sync");
         await hydrateExternalOverridesFromCore(state);

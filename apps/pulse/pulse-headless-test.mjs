@@ -5000,6 +5000,79 @@ test("76. Frozen-time Quick Modal shows highlighted +X/-X queued badges and clea
   } finally { h.dispose(); }
 });
 
+test("77. Frozen-time UI and banking isolate individual characters in group/story scenes", async () => {
+  const h = createPulseHarness();
+  try {
+    await h.boot();
+    await h.sendHook({
+      type: "naiphone:clock:tick",
+      tickSeq: 30,
+      currTimestamp: 1000,
+      deltaMinutes: 0,
+      reason: "sync",
+      clock: { enabled: true, hour: 12, minute: 0, formatted: "12:00 PM", held: true },
+      timeHold: { appId: "test", label: "Test", movableIds: ["__PROTAGONIST__"], startedAt: 1 }
+    });
+
+    // In-person group passage stimulating ONLY Mira while mentioning Nyx standing motionless
+    await h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "chat",
+      personaId: "__PROTAGONIST__",
+      contactId: "grp_adults",
+      threadId: "thread_grp_adults",
+      isGroup: true,
+      inPerson: true,
+      memberIds: ["char_mira", "char_nyx", "__PROTAGONIST__"],
+      text: "Player slides a hand between Mira's thighs and touches her clit firmly. Meanwhile, Nyx stands completely motionless across the room.",
+      msgIds: ["m_grp_1"]
+    });
+
+    await h.sendCommand("chat_status_bar", {
+      contactId: "grp_adults",
+      threadId: "thread_grp_adults",
+      isGroup: true,
+      memberIds: ["char_mira", "char_nyx", "__PROTAGONIST__"]
+    });
+
+    const miraModalJson = JSON.stringify(h.host.modals.pulse_quick.content);
+    assert.ok(miraModalJson.includes("❄️ Mira"), "Mira chip shows frozen queue indicator");
+    assert.ok(!miraModalJson.includes("❄️ Nyx"), "Nyx chip has no frozen queue indicator");
+    assert.match(miraModalJson, /"color":"#67e8f9"/, "Mira shows queued highlight badges");
+    assert.match(miraModalJson, /Time stopped · Queued:/, "Mira shows queued summary");
+
+    // Live exposure event for Mira only refreshes open Quick Modal
+    await h.sendHook({
+      type: "naiphone:outfit:coverageUpdated",
+      characterId: "char_mira",
+      diff: { isBaseline: false, newlyExposed: [{ zone: "groin" }] },
+      snapshot: { flags: { isCommando: true } }
+    });
+    const miraAfterExpJson = JSON.stringify(h.host.modals.pulse_quick.content);
+    assert.ok(miraAfterExpJson.includes("exposed: groin"), "Mira Quick Modal refreshes with exposure");
+
+    // Verify Nyx has no frozenBank at all after the Mira-only group passage & exposure
+    assert.equal(h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.frozenBank || null, null, "Nyx has no frozenBank from Mira-only action");
+
+    // Story passage with gentle touch on Nyx and explicit climax on Mira
+    await h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "story",
+      personaId: "__PROTAGONIST__",
+      text: "Player brushes a gentle hand across Nyx's cheek. Meanwhile, Mira trembles and reaches a shattering orgasm, gasping uncontrollably.",
+      priorText: "",
+      timeHeld: true,
+      movableIds: ["__PROTAGONIST__"]
+    });
+
+    const miraBank = h.getState().personas.__PROTAGONIST__.physiology.char_mira?.frozenBank;
+    const nyxBank = h.getState().personas.__PROTAGONIST__.physiology.char_nyx?.frozenBank;
+    assert.ok(miraBank && miraBank.climaxCount >= 1, "Mira banked climax from her clause");
+    assert.ok(!nyxBank || nyxBank.climaxCount === 0, "Nyx did not inherit Mira's climax");
+    assert.ok(!nyxBank || nyxBank.rawExc < miraBank.rawExc, "Nyx banked less arousal than Mira");
+  } finally { h.dispose(); }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================

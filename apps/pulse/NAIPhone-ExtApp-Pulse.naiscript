@@ -1283,6 +1283,95 @@ function ensureFrozenBank(phy: PulsePhysiology, sceneKey: string): PulseFrozenBa
   return phy.frozenBank;
 }
 
+function getCandidateNameTerms(candidateIds: string[]): Record<string, string[]> {
+  const rawTermsById: Record<string, string[]> = {};
+  const termCounts: Record<string, number> = {};
+  for (const cid of candidateIds) {
+    if (!cid) continue;
+    const seen = new Set<string>();
+    const add = (raw: string) => {
+      const t = String(raw || "").replace(/^\/|\/$/g, "").trim().toLowerCase();
+      if (t.length >= 2 && !seen.has(t)) {
+        seen.add(t);
+        termCounts[t] = (termCounts[t] || 0) + 1;
+      }
+    };
+    const c = _contacts.find(x => x && x.lorebookId === cid);
+    if (c && c.displayName) {
+      const full = String(c.displayName).trim().toLowerCase();
+      add(full);
+      const first = full.split(/\s+/)[0] || "";
+      add(first);
+    }
+    const lore = _loreEntries.find(e => e && e.id === cid);
+    if (lore && Array.isArray(lore.keys)) {
+      for (const k of lore.keys) add(String(k || ""));
+    }
+    rawTermsById[cid] = Array.from(seen);
+  }
+  const uniqueById: Record<string, string[]> = {};
+  for (const cid of Object.keys(rawTermsById)) {
+    uniqueById[cid] = rawTermsById[cid].filter(t => termCounts[t] === 1);
+  }
+  return uniqueById;
+}
+
+function extractFrozenPassageTextForEntity(text: string, targetId: string, candidateIds: string[]): string {
+  const uniqueCandidates = Array.from(new Set((candidateIds || []).filter(Boolean)));
+  if (uniqueCandidates.length <= 1) return text;
+  if (uniqueCandidates.indexOf(targetId) === -1) return "";
+  const termsById = getCandidateNameTerms(uniqueCandidates);
+  const findMatchingIds = (segment: string): string[] => {
+    const low = String(segment || "").toLowerCase();
+    const out: string[] = [];
+    for (const cid of uniqueCandidates) {
+      const terms = termsById[cid] || [];
+      if (terms.some(t => wholeWordMatch(low, t))) out.push(cid);
+    }
+    return out;
+  };
+  const lines = String(text || "").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const preparedLines: string[] = [];
+  const namedSet = new Set<string>();
+  for (const line of lines) {
+    const m = line.match(/^([^:]{1,40}):\s*([\s\S]*)$/);
+    const inspect = m && findMatchingIds(m[2]).length > 0 ? m[2] : line;
+    preparedLines.push(inspect);
+    for (const id of findMatchingIds(inspect)) namedSet.add(id);
+  }
+  const allNamedIds = Array.from(namedSet);
+  const matchedClauses: string[] = [];
+  let lastActiveId = "";
+  for (const inspect of preparedLines) {
+    const sentences = (inspect.match(/[^.!?]+[.!?]*/g) || [inspect]).map(s => s.trim()).filter(Boolean);
+    for (const sentence of sentences) {
+      const sentMatched = findMatchingIds(sentence);
+      const clauses = sentMatched.length > 1
+        ? sentence.split(/\s*(?:;|\b(?:while|whereas|meanwhile)\b|\band then\b|\bthen\b)\s*/i).map(c => c.trim()).filter(Boolean)
+        : [sentence];
+      for (const clause of clauses) {
+        const matched = findMatchingIds(clause);
+        let owners: string[] = [];
+        if (matched.length === 1) {
+          owners = [matched[0]];
+          lastActiveId = matched[0];
+        } else if (matched.length > 1) {
+          owners = matched;
+          lastActiveId = "";
+        } else if (lastActiveId) {
+          owners = [lastActiveId];
+        } else if (allNamedIds.length === 1) {
+          owners = [allNamedIds[0]];
+        } else if (allNamedIds.length === 0) {
+          owners = uniqueCandidates;
+        }
+        if (owners.indexOf(targetId) !== -1) matchedClauses.push(clause);
+      }
+    }
+  }
+  return matchedClauses.join(". ");
+}
+
 function bankFrozenPassageForEntity(
   state: PulseState,
   personaId: string,
@@ -3977,9 +4066,11 @@ function handleNarrativePassage(data: any): Promise<void> {
       const activeMentioned = held ? mentioned.filter(id => id === personaId || mov.indexOf(id) !== -1) : mentioned;
       let bankedAny = false;
       if (held) {
-        const frozenMentioned = mentioned.filter(id => id !== personaId && mov.indexOf(id) === -1);
+        const allTargets = mentioned.filter(id => id !== personaId);
+        const frozenMentioned = allTargets.filter(id => mov.indexOf(id) === -1);
         for (const fid of frozenMentioned) {
-          if (bankFrozenPassageForEntity(state, personaId, fid, "story", "story", text)) bankedAny = true;
+          const subText = extractFrozenPassageTextForEntity(text, fid, allTargets);
+          if (subText && bankFrozenPassageForEntity(state, personaId, fid, "story", "story", subText)) bankedAny = true;
         }
       }
       if (!activeMentioned.length) {
@@ -4046,10 +4137,12 @@ function handleNarrativePassage(data: any): Promise<void> {
         _timeHeld = true;
         if (Array.isArray(data.movableIds)) _movableIds = mov.slice();
       }
-      const frozenMembers = memberIds.filter(id => id !== personaId && mov.indexOf(id) === -1);
+      const allTargets = memberIds.filter(id => id && id !== personaId && id !== SYSTEM_ID);
+      const frozenMembers = allTargets.filter(id => mov.indexOf(id) === -1);
       if (mode === "in_person") {
         for (const fid of frozenMembers) {
-          if (bankFrozenPassageForEntity(state, personaId, fid, "in_person", threadId, text)) bankedChat = true;
+          const subText = extractFrozenPassageTextForEntity(text, fid, allTargets);
+          if (subText && bankFrozenPassageForEntity(state, personaId, fid, "in_person", threadId, subText)) bankedChat = true;
         }
       }
       if (!memberIds.some(id => id !== personaId && mov.indexOf(id) !== -1)) {
@@ -6841,11 +6934,18 @@ async function openQuickModal(params: { contactId: string; threadId: string; isG
     if (activeContacts.length > 1) {
       content.push(vui.part.row({
         style: { gap: "4px", flexWrap: "wrap", marginBottom: "6px" },
-        content: activeContacts.map(cid => vui.part.button({
-          text: getContactName(cid),
-          style: chipStyle(cid === primaryId, PUI.accent),
-          callback: async () => { _quickModalPartnerId = cid; _confirmAction = ""; await redrawModal(); }
-        }))
+        content: activeContacts.map(cid => {
+          const isSelected = cid === primaryId;
+          const hasQueued = !!previewFrozenBankDeltas(state, personaId, cid, ensurePhysiology(state, personaId, cid), sc, nowTs);
+          const baseChip = chipStyle(isSelected, PUI.accent);
+          return vui.part.button({
+            text: `${hasQueued ? "❄️ " : ""}${getContactName(cid)}`,
+            style: hasQueued && !isSelected
+              ? { ...baseChip, border: `1px solid ${PUI.frozenBorder}`, color: PUI.frozen }
+              : baseChip,
+            callback: async () => { _quickModalPartnerId = cid; _confirmAction = ""; await redrawModal(); }
+          });
+        })
       }));
     }
 
@@ -7843,6 +7943,7 @@ async function handleCoverageUpdated(data: any): Promise<void> {
   gain = Math.min(20, gain);
   if (gain <= 0) return;
   // Directional rule: contact exposure raises persona drive; persona exposure raises co-located contacts.
+  let bankedExposure = false;
   if (cid === personaId) {
     const pData = ensurePersonaData(state, personaId);
     for (const scKey of Object.keys(pData.scenes)) {
@@ -7859,6 +7960,7 @@ async function handleCoverageUpdated(data: any): Promise<void> {
     const prof = getEffectiveProfile(state, cid, false);
     const pair = ensurePair(state, cid, personaId);
     if (!canActInTime(cid, personaId)) {
+      bankedExposure = true;
       const bank = ensureFrozenBank(ensurePhysiology(state, personaId, cid), "");
       bank.exposureGain += gain;
       const zones: string[] = [];
@@ -7880,6 +7982,10 @@ async function handleCoverageUpdated(data: any): Promise<void> {
   }
   await saveState(state);
   await pushAllContexts(state);
+  if (bankedExposure) {
+    if (_isOpen) await renderActiveScreen();
+    if (_modalOpen && _quickModalParams) await openQuickModal(_quickModalParams, false);
+  }
 }
 
 async function handleLocationInvalidated(data: any): Promise<void> {
@@ -8130,6 +8236,8 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
           bank.directTurns += 1;
           bank.turns += 1;
           await saveState(state);
+          if (_isOpen) await renderActiveScreen();
+          if (_modalOpen && _quickModalParams) await openQuickModal(_quickModalParams, false);
         }
         return;
       }
@@ -8140,6 +8248,8 @@ async function handleIntimacyMessage(type: string, data: any, fromId: string): P
         bank.turns += 1;
         bank.rawExc += 25;
         await saveState(state);
+        if (_isOpen) await renderActiveScreen();
+        if (_modalOpen && _quickModalParams) await openQuickModal(_quickModalParams, false);
         return;
       }
     }
