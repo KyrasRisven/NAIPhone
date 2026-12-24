@@ -137,7 +137,9 @@ function createHarness(opts = {}) {
         onMessage: fn => { appListener = fn; },
         broadcast: async msg => { await dispatchToHost(msg); },
         send: async (target, msg) => {
-          if (msg && msg.type === "naiphone:tonic:result") host.directSends.push({ target, msg });
+          if (msg && (msg.type === "naiphone:tonic:result" || msg.type === "naiphone:tonic:registerItemAck" || msg.type === "naiphone:tonic:unregisterItemAck" || msg.type === "naiphone:tonic:setSignalCadenceAck" || msg.type === "naiphone:tonic:itemSignal")) {
+            host.directSends.push({ target, msg });
+          }
           await dispatchToHost(msg);
         }
       }
@@ -650,7 +652,93 @@ async function runTests() {
     console.log("PASS 12: Custom items creator, [ITEM: ...] round-trip, pulse_* fields & Lorebook save/load/auto-load");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (12/12)");
+  // 13. Linked external app items: registerItem, 🔗 UI badge in existing category, not in <<<TONIC_DATA>>>, strength signal callbacks & configurable cadence, expired/removed signals, unregisterItem
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:tonic:ready"), "Should emit naiphone:tonic:ready on app:registered");
+
+    // External app registers a drink with 10m signal cadence
+    await h.sendToApp({
+      type: "naiphone:tonic:registerItem",
+      requestId: "reg_1",
+      senderScriptId: "naiphone-ext-brew",
+      sourceAppId: "brew",
+      sourceAppName: "BrewBar",
+      signalIntervalMin: 10,
+      item: {
+        id: "brew_spiced_mead",
+        name: "Spiced Mead",
+        emoji: "🍯",
+        tier: "drink",
+        delivery: "drink",
+        price: 20,
+        onsetMin: 10,
+        peakMin: 30,
+        fadeMin: 20,
+        intoxDelta: 18,
+        cueText: "warm honeyed spice"
+      }
+    });
+    assert.ok(h.host.directSends.some(s => s.target === "naiphone-ext-brew" && s.msg.type === "naiphone:tonic:registerItemAck" && s.msg.ok === true && s.msg.registeredIds.includes("brew_spiced_mead")));
+
+    // Appears in existing Drinks tab with 🔗 Linked indicator
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "drink" });
+    const cabText = collectText(h.host.lastRender.root);
+    assert.ok(cabText.some(t => t.includes("🔗") && t.includes("Spiced Mead")), "Linked item must show 🔗 icon in Drinks tab");
+    assert.ok(cabText.some(t => t.includes("Linked (BrewBar)")), "Linked item must name source app");
+
+    // Must NOT appear in <<<TONIC_DATA>>> export
+    await h.act("nav:settings");
+    await h.act("lore:export");
+    const expText = JSON.stringify(h.host.lastRender.root);
+    assert.ok(!expText.includes("[ITEM: Spiced Mead]"), "Linked items must not be exported into <<<TONIC_DATA>>>");
+
+    // Apply linked item -> immediate "applied" signal sent directly to source app
+    const sigs = () => h.host.directSends.filter(s => s.target === "naiphone-ext-brew" && s.msg.type === "naiphone:tonic:itemSignal").map(s => s.msg);
+    await h.act("cabinet:apply", { itemId: "brew_spiced_mead", contactId: "char_mira" });
+    assert.ok(sigs().length === 1 && sigs()[0].event === "applied" && sigs()[0].itemId === "brew_spiced_mead" && typeof sigs()[0].strengthPct === "number");
+
+    // Advance 5m (< 10m cadence, still rising) -> no extra tick signal
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1005, deltaMinutes: 5, clock: { enabled: true, hour: 16, minute: 45, formatted: "16:45" } });
+    assert.equal(sigs().length, 1, "No signal before 10m cadence");
+
+    // Advance 5m more (hits onsetEnd=1010 -> peak) -> "peak" signal fires
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1010, deltaMinutes: 5, clock: { enabled: true, hour: 16, minute: 50, formatted: "16:50" } });
+    assert.ok(sigs().some(s => s.event === "peak" && s.strength > 0), "Peak signal must fire at peak phase");
+
+    // Advance 10m -> periodic "tick" fires
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1020, deltaMinutes: 10, clock: { enabled: true, hour: 17, minute: 0, formatted: "17:00" } });
+    assert.ok(sigs().some(s => s.event === "tick"), "Periodic tick must fire at 10m cadence");
+
+    // Change cadence to 30m -> advance 15m (no tick), then 15m (tick fires!)
+    await h.sendToApp({ type: "naiphone:tonic:setSignalCadence", requestId: "cad_1", senderScriptId: "naiphone-ext-brew", sourceAppId: "brew", itemId: "brew_spiced_mead", signalIntervalMin: 30 });
+    assert.ok(h.host.directSends.some(s => s.msg.type === "naiphone:tonic:setSignalCadenceAck" && s.msg.signalIntervalMin === 30));
+    const countBefore = sigs().length;
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1035, deltaMinutes: 15, clock: { enabled: true, hour: 17, minute: 15, formatted: "17:15" } });
+    assert.equal(sigs().length, countBefore, "No tick before new 30m cadence");
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1050, deltaMinutes: 15, clock: { enabled: true, hour: 17, minute: 30, formatted: "17:30" } });
+    assert.equal(sigs().length, countBefore + 1, "Tick must fire at new 30m cadence");
+
+    // Advance past fade (1060+) -> "expired" signal fires with strength 0
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1070, deltaMinutes: 20, clock: { enabled: true, hour: 17, minute: 50, formatted: "17:50" } });
+    assert.ok(sigs().some(s => s.event === "expired" && s.strength === 0), "Expired signal must fire with strength 0");
+
+    // Apply again & remove -> "removed" signal fires
+    await h.act("cabinet:apply", { itemId: "brew_spiced_mead", contactId: "char_mira" });
+    const instId = h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects[0].instanceId;
+    await h.act("effect:remove", { contactId: "char_mira", instanceId: instId });
+    assert.ok(sigs().some(s => s.event === "removed" && s.strength === 0), "Removed signal must fire");
+
+    // Unregister -> removed from linkedItems
+    await h.sendToApp({ type: "naiphone:tonic:unregisterItem", requestId: "unreg_1", senderScriptId: "naiphone-ext-brew", sourceAppId: "brew", itemId: "brew_spiced_mead" });
+    assert.equal(h.getState().linkedItems.length, 0);
+    console.log("PASS 13: Linked external items, 🔗 badge, strength signals, cadence updates & unregister");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (13/13)");
 }
 
 runTests().catch(err => {

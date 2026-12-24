@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.3.0
+version: 1.4.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.4.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -53,6 +53,14 @@ type DrugSensitivity = "low" | "normal" | "high";
 type SleepState = "awake" | "drowsy" | "light_sleep" | "deep_sleep" | "exhausted_collapse";
 type ItemTier = "grounded" | "drink" | "fantasy" | "intimate";
 type ItemDelivery = "consume" | "drink" | "topical" | "aura";
+type LinkedItemMeta = {
+  appId: string;
+  appName: string;
+  scriptId: string;
+  signalIntervalMin: number; // 0 = lifecycle/phase changes only; >0 = phone minutes between periodic strength signals
+  signalTopic?: string;      // defaults to "naiphone:tonic:itemSignal"
+  meta?: Record<string, any> | null;
+};
 type ScreenId = "dashboard" | "detail" | "cabinet" | "settings";
 
 type TonicCatalogItem = {
@@ -96,6 +104,7 @@ type TonicCatalogItem = {
   };
   afterEffect?: "crash" | "mild_hangover" | "none";
   isCustom?: boolean;
+  linkedFrom?: LinkedItemMeta;
 };
 
 type ActiveSubstance = {
@@ -113,6 +122,8 @@ type ActiveSubstance = {
   pausedPeakMin: number;
   pausedFadeMin: number;
   peakEventFired: boolean;
+  lastSignalTs?: number;
+  lastSignalPhase?: string;
 };
 
 type FrozenBankItem = {
@@ -152,6 +163,7 @@ type RoomAuraRecord = {
   deployedAtTs: number;
   expiresAtTs: number;
   pausedRemainingMin: number;
+  lastSignalTs?: number;
 };
 
 type AppliedPassageRecord = {
@@ -199,6 +211,7 @@ type TonicState = {
   };
   profiles: Record<string, TonicProfile>;
   customItems: TonicCatalogItem[];
+  linkedItems: TonicCatalogItem[];
   lastLoreDataHash?: string;
   personas: Record<string, {
     chars: Record<string, CharTonicRecord>;
@@ -701,7 +714,10 @@ function normalizeLimit(s: string): string {
 }
 
 function getAllCatalogItems(state: TonicState): TonicCatalogItem[] {
-  return BUILTIN_CATALOG.concat(Array.isArray(state.customItems) ? state.customItems : []);
+  return BUILTIN_CATALOG.concat(
+    Array.isArray(state.linkedItems) ? state.linkedItems : [],
+    Array.isArray(state.customItems) ? state.customItems : []
+  );
 }
 
 function getCatalogItem(state: TonicState, itemId: string): TonicCatalogItem | null {
@@ -738,6 +754,7 @@ function defaultState(): TonicState {
     },
     profiles: {},
     customItems: [],
+    linkedItems: [],
     lastLoreDataHash: "",
     personas: {},
     appliedPassages: []
@@ -830,6 +847,7 @@ function normalizeLoadedState(raw: any): TonicState {
   }
   if (raw.profiles && typeof raw.profiles === "object") st.profiles = raw.profiles;
   if (Array.isArray(raw.customItems)) st.customItems = raw.customItems;
+  if (Array.isArray(raw.linkedItems)) st.linkedItems = raw.linkedItems;
   if (typeof raw.lastLoreDataHash === "string") st.lastLoreDataHash = raw.lastLoreDataHash;
   if (raw.personas && typeof raw.personas === "object") st.personas = raw.personas;
   if (Array.isArray(raw.appliedPassages)) st.appliedPassages = raw.appliedPassages.slice(-MAX_APPLIED_PASSAGES);
@@ -1118,8 +1136,165 @@ async function refreshContactsAndAdult(): Promise<void> {
 // ============================================================================
 
 const MAX_CUSTOM_ITEMS = 60;
+const MAX_LINKED_ITEMS = 60;
 const TONIC_LORE_ENTRY_NAME = "Tonic Data";
 const TONIC_LORE_PERMISSION_REASON = "Tonic saves profiles and custom items to a disabled <<<TONIC_DATA>>> Lorebook entry.";
+
+function sanitizeLinkedItem(raw: any, src: { appId: string; appName: string; scriptId: string; signalIntervalMin?: any; signalTopic?: any; meta?: any }): TonicCatalogItem | null {
+  if (!raw || typeof raw !== "object") return null;
+  const name = safeStr(raw.name || "", 60);
+  if (!name) return null;
+  const cleanAppId = safeStr(src.appId || "external", 32).toLowerCase().replace(/[^a-z0-9_-]/g, "_") || "external";
+  let id = safeStr(raw.id || "", 48).toLowerCase().replace(/[^a-z0-9_-]/g, "_").replace(/^_+|_+$/g, "");
+  if (!id) id = `ext_${cleanAppId}_${tonicSlug(name)}`;
+  if (BUILTIN_CATALOG.some(b => b.id === id)) id = `ext_${cleanAppId}_${id}`;
+
+  const rawTier = String(raw.tier || "grounded").toLowerCase();
+  const tier: ItemTier = ["grounded", "drink", "fantasy", "intimate"].includes(rawTier) ? (rawTier as ItemTier) : "grounded";
+  const rawDel = String(raw.delivery || "consume").toLowerCase();
+  const delivery: ItemDelivery = ["consume", "drink", "topical", "aura"].includes(rawDel) ? (rawDel as ItemDelivery) : "consume";
+  const num = (v: any, def: number, min: number, max: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clamp(Math.round(n), min, max) : def;
+  };
+  const optNum = (v: any, min: number, max: number): number | undefined => {
+    if (v === undefined || v === null || v === "") return undefined;
+    const n = Number(v);
+    return Number.isFinite(n) && n !== 0 ? clamp(Math.round(n), min, max) : undefined;
+  };
+  const rawInterval = raw.signalIntervalMin !== undefined ? raw.signalIntervalMin : src.signalIntervalMin;
+  const signalIntervalMin = Number.isFinite(Number(rawInterval)) ? clamp(Math.round(Number(rawInterval)), 0, 1440) : 15;
+  const signalTopic = safeStr(raw.signalTopic || src.signalTopic || "naiphone:tonic:itemSignal", 80) || "naiphone:tonic:itemSignal";
+
+  const item: TonicCatalogItem = {
+    id,
+    name,
+    emoji: safeStr(raw.emoji || (tier === "intimate" ? "💜" : tier === "fantasy" ? "✨" : delivery === "drink" ? "🍹" : "🧪"), 8),
+    tier,
+    delivery,
+    price: num(raw.price, 25, 0, 9999),
+    onsetMin: num(raw.onsetMin !== undefined ? raw.onsetMin : raw.onset, 10, 1, 240),
+    peakMin: num(raw.peakMin !== undefined ? raw.peakMin : raw.peak, 45, 5, 720),
+    fadeMin: num(raw.fadeMin !== undefined ? raw.fadeMin : raw.fade, 30, 5, 720),
+    cueText: safeStr(raw.cueText || raw.cue || `affected by ${name}`, 160),
+    visualTags: Array.isArray(raw.visualTags) ? raw.visualTags.map((x: any) => safeStr(x, 40)).filter(Boolean).slice(0, 6) : [],
+    isCustom: false,
+    linkedFrom: {
+      appId: cleanAppId,
+      appName: safeStr(src.appName || src.appId || "External App", 40),
+      scriptId: safeStr(src.scriptId || "", 80),
+      signalIntervalMin,
+      signalTopic,
+      meta: (raw.meta && typeof raw.meta === "object") ? raw.meta : ((src.meta && typeof src.meta === "object") ? src.meta : null)
+    }
+  };
+  const zone = safeStr(raw.defaultZone || raw.zone || "", 40);
+  if (zone) item.defaultZone = zone;
+  const intox = optNum(raw.intoxDelta !== undefined ? raw.intoxDelta : raw.intox, -100, 100);
+  if (intox !== undefined) item.intoxDelta = intox;
+  const sleep = optNum(raw.sleepDepthDelta !== undefined ? raw.sleepDepthDelta : raw.sleep, -100, 100);
+  if (sleep !== undefined) item.sleepDepthDelta = sleep;
+  const tired = optNum(raw.tirednessDelta !== undefined ? raw.tirednessDelta : raw.tiredness, -100, 100);
+  if (tired !== undefined) item.tirednessDelta = tired;
+  const hunger = optNum(raw.hungerDelta !== undefined ? raw.hungerDelta : raw.hunger, -100, 100);
+  if (hunger !== undefined) item.hungerDelta = hunger;
+  const hr = optNum(raw.hangoverReliefMin !== undefined ? raw.hangoverReliefMin : raw.hangover_relief, 0, 720);
+  if (hr !== undefined) item.hangoverReliefMin = hr;
+  const ae = String(raw.afterEffect || raw.after_effect || "").toLowerCase();
+  if (ae === "crash" || ae === "mild_hangover" || ae === "none") item.afterEffect = ae;
+  if (Array.isArray(raw.adultVisualTags) && raw.adultVisualTags.length > 0) {
+    item.adultVisualTags = raw.adultVisualTags.map((x: any) => safeStr(x, 40)).filter(Boolean).slice(0, 6);
+  }
+  if (raw.pulse && typeof raw.pulse === "object") item.pulse = raw.pulse;
+  return item;
+}
+
+async function emitLinkedItemSignal(
+  state: TonicState,
+  cid: string,
+  rec: CharTonicRecord,
+  item: TonicCatalogItem | null,
+  eff: ActiveSubstance,
+  event: "applied" | "stacked" | "peak" | "phase_changed" | "tick" | "thawed" | "expired" | "removed" | "washed_off" | "cleared",
+  nowTs: number
+): Promise<void> {
+  if (!item || !item.linkedFrom) return;
+  const ended = event === "expired" || event === "removed" || event === "washed_off" || event === "cleared";
+  const st = ended ? { phase: "expired" as const, w: 0 } : getEffectWeight(eff, nowTs);
+  const sens = SENSITIVITY_MULT[ensureProfile(state, cid).drugSensitivity] || 1.0;
+  const stackMult = STACK_MULT[clamp(eff.stacks, 1, MAX_STACKS)] || 1.0;
+  const rawWeight = ended ? 0 : st.w;
+  const strength = ended ? 0 : clamp(Number((rawWeight * stackMult * sens).toFixed(3)), 0, 1.5);
+  const payload = {
+    type: item.linkedFrom.signalTopic || "naiphone:tonic:itemSignal",
+    event,
+    source: APP_ID,
+    sourceAppId: item.linkedFrom.appId,
+    itemId: item.id,
+    itemName: item.name,
+    tier: item.tier,
+    delivery: item.delivery,
+    instanceId: eff.instanceId,
+    characterId: cid,
+    personaId: _persona.personaId,
+    appliedById: eff.appliedById,
+    aware: eff.aware,
+    zone: eff.zone,
+    stacks: eff.stacks,
+    phase: st.phase,
+    rawWeight: Number(rawWeight.toFixed(3)),
+    strength,
+    strengthPct: Math.round(strength * 100),
+    remainingMin: ended ? 0 : Math.max(0, Math.ceil(eff.fadeEndTs - nowTs)),
+    intox: Math.round(rec.intox),
+    sleepState: rec.sleepState,
+    sleepDepth: Math.round(rec.sleepDepth),
+    nowTs,
+    meta: item.linkedFrom.meta || null
+  };
+  if (item.linkedFrom.scriptId) await sendDirect(item.linkedFrom.scriptId, payload);
+  else await emitBusEvent(payload.type, payload);
+}
+
+async function emitLinkedAuraSignal(
+  state: TonicState,
+  cid: string,
+  rec: CharTonicRecord | null,
+  item: TonicCatalogItem | null,
+  aura: RoomAuraRecord,
+  exposurePct: number,
+  event: "aura_deployed" | "aura_tick" | "aura_expired" | "removed",
+  nowTs: number
+): Promise<void> {
+  if (!item || !item.linkedFrom) return;
+  const ended = event === "aura_expired" || event === "removed";
+  const payload = {
+    type: item.linkedFrom.signalTopic || "naiphone:tonic:itemSignal",
+    event,
+    source: APP_ID,
+    sourceAppId: item.linkedFrom.appId,
+    itemId: item.id,
+    itemName: item.name,
+    tier: item.tier,
+    delivery: item.delivery,
+    auraId: aura.auraId,
+    locationId: aura.locationId,
+    roomName: aura.roomName,
+    characterId: cid,
+    personaId: _persona.personaId,
+    exposurePct: ended ? 0 : Math.round(exposurePct),
+    strength: ended ? 0 : Number((clamp(exposurePct, 0, 100) / 100).toFixed(3)),
+    strengthPct: ended ? 0 : Math.round(clamp(exposurePct, 0, 100)),
+    remainingMin: ended ? 0 : Math.max(0, Math.ceil(aura.expiresAtTs - nowTs)),
+    intox: rec ? Math.round(rec.intox) : 0,
+    sleepState: rec ? rec.sleepState : "awake",
+    sleepDepth: rec ? Math.round(rec.sleepDepth) : 0,
+    nowTs,
+    meta: item.linkedFrom.meta || null
+  };
+  if (item.linkedFrom.scriptId) await sendDirect(item.linkedFrom.scriptId, payload);
+  else await emitBusEvent(payload.type, payload);
+}
 
 function tonicSlug(s: string): string {
   const clean = String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
@@ -1694,16 +1869,22 @@ async function applyTonicItem(
   const onsetMin = Math.max(1, Number(item.onsetMin) || 10);
   const peakMin = Math.max(5, Number(item.peakMin) || 45);
   const fadeMin = Math.max(5, Number(item.fadeMin) || 30);
+  let activeEffRef: ActiveSubstance;
+  let signalEv: "applied" | "stacked";
   if (existing) {
     existing.stacks = Math.min(MAX_STACKS, existing.stacks + 1);
     existing.peakEndTs = Math.max(existing.peakEndTs, nowTs + peakMin);
     existing.fadeEndTs = existing.peakEndTs + fadeMin;
     existing.aware = aware;
+    existing.lastSignalTs = nowTs;
+    existing.lastSignalPhase = getEffectWeight(existing, nowTs).phase;
+    activeEffRef = existing;
+    signalEv = "stacked";
   } else {
     if (rec.activeEffects.length >= MAX_ACTIVE_EFFECTS) {
       rec.activeEffects.shift();
     }
-    rec.activeEffects.push({
+    activeEffRef = {
       instanceId: nextId("tn_eff"),
       itemId: item.id,
       appliedById,
@@ -1717,9 +1898,14 @@ async function applyTonicItem(
       pausedOnsetMin: 0,
       pausedPeakMin: 0,
       pausedFadeMin: 0,
-      peakEventFired: false
-    });
+      peakEventFired: false,
+      lastSignalTs: nowTs,
+      lastSignalPhase: "rising"
+    };
+    rec.activeEffects.push(activeEffRef);
+    signalEv = "applied";
   }
+  await emitLinkedItemSignal(state, cid, rec, item, activeEffRef, signalEv, nowTs);
 
   // Bidirectional Needr sync (tiredness_delta & hunger_delta)
   const emittedNeedr: Array<{ eventId: string; characterId: string; need: "tiredness" | "hunger"; delta: number }> = [];
@@ -1772,7 +1958,7 @@ async function deployRoomAura(state: TonicState, item: TonicCatalogItem, locatio
   }
   const nowTs = getNowTs(state);
   const dur = Math.max(15, (item.onsetMin || 10) + (item.peakMin || 90) + (item.fadeMin || 30));
-  p.roomAuras.push({
+  const newAura: RoomAuraRecord = {
     auraId: nextId("tn_aura"),
     itemId: item.id,
     locationId: locId,
@@ -1780,8 +1966,11 @@ async function deployRoomAura(state: TonicState, item: TonicCatalogItem, locatio
     deployedById: _persona.personaId,
     deployedAtTs: nowTs,
     expiresAtTs: nowTs + dur,
-    pausedRemainingMin: 0
-  });
+    pausedRemainingMin: 0,
+    lastSignalTs: nowTs
+  };
+  p.roomAuras.push(newAura);
+  await emitLinkedAuraSignal(state, _persona.personaId, ensureChar(state, _persona.personaId, _persona.personaId), item, newAura, 0, "aura_deployed", nowTs);
   await saveState(state);
   await pushAllContexts(state);
   return { ok: true };
@@ -2280,7 +2469,19 @@ async function handleClockTick(data: any): Promise<void> {
 
   // Expire room auras (paused while ZWRD time hold is active)
   if (!_timeHold.held) {
-    p.roomAuras = p.roomAuras.filter(a => nowTs < a.expiresAtTs);
+    const keptAuras: RoomAuraRecord[] = [];
+    for (let i = 0; i < p.roomAuras.length; i++) {
+      const aura = p.roomAuras[i];
+      if (nowTs >= aura.expiresAtTs) {
+        const aItem = getCatalogItem(state, aura.itemId);
+        if (aItem && aItem.linkedFrom) {
+          await emitLinkedAuraSignal(state, _persona.personaId, p.chars[_persona.personaId] || null, aItem, aura, 0, "aura_expired", nowTs);
+        }
+      } else {
+        keptAuras.push(aura);
+      }
+    }
+    p.roomAuras = keptAuras;
   }
 
   for (const cid of Object.keys(p.chars)) {
@@ -2306,12 +2507,15 @@ async function handleClockTick(data: any): Promise<void> {
       rec.hangoverLevel = "none";
     }
 
-    // 2. Active substances expiration & after-effects
+    // 2. Active substances expiration, after-effects & linked item signals
     const kept: ActiveSubstance[] = [];
     for (let i = 0; i < rec.activeEffects.length; i++) {
       const eff = rec.activeEffects[i];
+      const item = getCatalogItem(state, eff.itemId);
       if (nowTs >= eff.fadeEndTs) {
-        const item = getCatalogItem(state, eff.itemId);
+        if (item && item.linkedFrom) {
+          await emitLinkedItemSignal(state, cid, rec, item, eff, "expired", nowTs);
+        }
         if (item && item.afterEffect === "crash" && rec.sleepState === "awake") {
           rec.sleepState = "drowsy";
         } else if (item && item.afterEffect === "mild_hangover" && rec.hangoverLevel === "none") {
@@ -2319,6 +2523,23 @@ async function handleClockTick(data: any): Promise<void> {
           rec.hangoverUntilTs = nowTs + 120;
         }
       } else {
+        if (item && item.linkedFrom) {
+          const st = getEffectWeight(eff, nowTs);
+          const interval = clamp(Number(item.linkedFrom.signalIntervalMin ?? 15), 0, 1440);
+          if (st.phase === "peak" && eff.lastSignalPhase !== "peak") {
+            eff.lastSignalTs = nowTs;
+            eff.lastSignalPhase = st.phase;
+            await emitLinkedItemSignal(state, cid, rec, item, eff, "peak", nowTs);
+          } else if (interval > 0 && (eff.lastSignalTs === undefined || (nowTs - eff.lastSignalTs) >= interval)) {
+            eff.lastSignalTs = nowTs;
+            eff.lastSignalPhase = st.phase;
+            await emitLinkedItemSignal(state, cid, rec, item, eff, "tick", nowTs);
+          } else if (interval === 0 && eff.lastSignalPhase && st.phase !== eff.lastSignalPhase) {
+            eff.lastSignalTs = nowTs;
+            eff.lastSignalPhase = st.phase;
+            await emitLinkedItemSignal(state, cid, rec, item, eff, "phase_changed", nowTs);
+          }
+        }
         kept.push(eff);
       }
     }
@@ -2355,8 +2576,17 @@ async function handleClockTick(data: any): Promise<void> {
       const next = here
         ? clamp(cur + 25 * (effDelta / 15), 0, 100)
         : clamp(cur - 20 * (effDelta / 15), 0, 100);
-      if (next > 0) p.auraExposure[cid][aura.auraId] = next;
-      else delete p.auraExposure[cid][aura.auraId];
+      if (next > 0) {
+        p.auraExposure[cid][aura.auraId] = next;
+        const aItem = getCatalogItem(state, aura.itemId);
+        if (aItem && aItem.linkedFrom) {
+          const interval = clamp(Number(aItem.linkedFrom.signalIntervalMin ?? 15), 0, 1440);
+          if (interval > 0 && (aura.lastSignalTs === undefined || (nowTs - aura.lastSignalTs) >= interval)) {
+            aura.lastSignalTs = nowTs;
+            await emitLinkedAuraSignal(state, cid, rec, aItem, aura, next, "aura_tick", nowTs);
+          }
+        }
+      } else delete p.auraExposure[cid][aura.auraId];
     }
 
     // Clear stale one-turn cue on large forward skips
@@ -2402,10 +2632,17 @@ async function handleLocationInvalidated(data: any): Promise<void> {
   // Bath/shower washes off topical items
   if (BATH_WASH_RE.test(roomName) || BATH_WASH_RE.test(String(data?.locationName || ""))) {
     const before = rec.activeEffects.length;
-    rec.activeEffects = rec.activeEffects.filter(e => {
+    const keptTop: ActiveSubstance[] = [];
+    for (let i = 0; i < rec.activeEffects.length; i++) {
+      const e = rec.activeEffects[i];
       const it = getCatalogItem(state, e.itemId);
-      return !(it && it.delivery === "topical");
-    });
+      if (it && it.delivery === "topical") {
+        if (it.linkedFrom) await emitLinkedItemSignal(state, cid, rec, it, e, "washed_off", getNowTs(state));
+      } else {
+        keptTop.push(e);
+      }
+    }
+    rec.activeEffects = keptTop;
     if (rec.activeEffects.length !== before) {
       await saveState(state);
       await syncPulseForEntity(state, cid, rec, getNowTs(state));
@@ -2507,6 +2744,7 @@ async function handleNarrativePassage(data: any): Promise<void> {
     if (state.settings.integrations.pulse) {
       await queryIntimacyService();
     }
+    await emitBusEvent("naiphone:tonic:ready", { providerId: APP_ID, version: APP_VERSION });
     if (_isOpen) await renderScreen();
   }
 }
@@ -2743,16 +2981,20 @@ async function handleTimeThawCollect(data: any): Promise<void> {
       const existing = rec.activeEffects.find(e => e.itemId === item.id);
       const peakMin = Math.max(5, Number(item.peakMin) || 45);
       const fadeMin = Math.max(5, Number(item.fadeMin) || 30);
+      let thawedRef: ActiveSubstance;
       if (existing) {
         existing.stacks = Math.min(MAX_STACKS, existing.stacks + 1);
         existing.peakEndTs = Math.max(existing.peakEndTs, nowTs + peakMin);
         existing.fadeEndTs = existing.peakEndTs + fadeMin;
         existing.aware = fb.aware;
+        existing.lastSignalTs = nowTs;
+        existing.lastSignalPhase = "peak";
+        thawedRef = existing;
       } else {
         if (rec.activeEffects.length >= MAX_ACTIVE_EFFECTS) {
           rec.activeEffects.shift();
         }
-        rec.activeEffects.push({
+        thawedRef = {
           instanceId: nextId("tn_thaw"),
           itemId: item.id,
           appliedById: fb.appliedById,
@@ -2766,9 +3008,13 @@ async function handleTimeThawCollect(data: any): Promise<void> {
           pausedOnsetMin: 0,
           pausedPeakMin: 0,
           pausedFadeMin: 0,
-          peakEventFired: false
-        });
+          peakEventFired: false,
+          lastSignalTs: nowTs,
+          lastSignalPhase: "peak"
+        };
+        rec.activeEffects.push(thawedRef);
       }
+      await emitLinkedItemSignal(state, cid, rec, item, thawedRef, "thawed", nowTs);
       if (state.settings.integrations.needr) {
         if (item.tirednessDelta) {
           await emitBusEvent("naiphone:needs:applyEvent", {
@@ -2830,6 +3076,11 @@ async function clearAllTonics(state: TonicState): Promise<void> {
     r.sleepDepth = 0;
     r.asleepSinceTs = null;
     r.groggyUntilTs = null;
+    for (let i = 0; i < r.activeEffects.length; i++) {
+      const eff = r.activeEffects[i];
+      const it = getCatalogItem(state, eff.itemId);
+      if (it && it.linkedFrom) await emitLinkedItemSignal(state, cid, r, it, eff, "cleared", getNowTs(state));
+    }
     r.activeEffects = [];
     r.frozenBank = [];
     r.pendingCue = null;
@@ -3021,8 +3272,8 @@ function buildDetailScreen(state: TonicState, cid: string): ExtUiNode {
     if (st.phase === "expired") continue;
     activeCards.push(ui.row([
       ui.col([
-        ui.text(`${it.emoji} ${it.name} (${st.phase}${ef.stacks > 1 ? ` ×${ef.stacks}` : ""})`, { fontSize: "11px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
-        ui.text(`${Math.max(0, Math.ceil(ef.fadeEndTs - nowTs))}m left${ef.zone ? " • " + ef.zone : ""}${ef.aware ? "" : " • unaware"}`, { fontSize: "9px", color: "#94a3b8", margin: "1px 0 0" })
+        ui.text(`${it.linkedFrom ? "🔗 " : ""}${it.emoji} ${it.name} (${st.phase}${ef.stacks > 1 ? ` ×${ef.stacks}` : ""})`, { fontSize: "11px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+        ui.text(`${Math.max(0, Math.ceil(ef.fadeEndTs - nowTs))}m left${ef.zone ? " • " + ef.zone : ""}${ef.aware ? "" : " • unaware"}${it.linkedFrom ? ` • 🔗 ${it.linkedFrom.appName}` : ""}`, { fontSize: "9px", color: "#94a3b8", margin: "1px 0 0" })
       ], { flex: "1", gap: "0px" }),
       ui.btn("Remove", "effect:remove", { payload: { contactId: cid, instanceId: ef.instanceId }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } })
     ], { alignItems: "center", padding: "6px 8px", background: "rgba(15,23,42,0.7)", borderRadius: "6px" }));
@@ -3146,8 +3397,8 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
         const dIcon = it.delivery === "drink" ? "🥤" : it.delivery === "topical" ? "🧴" : it.delivery === "aura" ? "🌫️" : "🧪";
         return ui.row([
           ui.col([
-            ui.text(`${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
-            ui.text(`${dIcon} ${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "9px", color: "#94a3b8", margin: "2px 0 0" })
+            ui.text(`${it.linkedFrom ? "🔗 " : ""}${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+            ui.text(`${it.linkedFrom ? `🔗 Linked (${it.linkedFrom.appName}) • ` : ""}${dIcon} ${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "9px", color: it.linkedFrom ? "#7dd3fc" : "#94a3b8", margin: "2px 0 0" })
           ], { flex: "1", gap: "0px" }),
           ...(it.isCustom ? [ui.btn("✕", "custom:delete", {
             payload: { itemId: it.id },
@@ -3396,6 +3647,11 @@ async function handleAppEvent(data: any): Promise<void> {
     const cid = String(payload.contactId || _selectedCid);
     const instId = String(payload.instanceId || "");
     const rec = ensureChar(state, _persona.personaId, cid);
+    const targetEff = rec.activeEffects.find(e => e.instanceId === instId);
+    if (targetEff) {
+      const it = getCatalogItem(state, targetEff.itemId);
+      if (it && it.linkedFrom) await emitLinkedItemSignal(state, cid, rec, it, targetEff, "removed", getNowTs(state));
+    }
     rec.activeEffects = rec.activeEffects.filter(e => e.instanceId !== instId);
     await saveState(state);
     await syncPulseForEntity(state, cid, rec, getNowTs(state));
@@ -3408,6 +3664,13 @@ async function handleAppEvent(data: any): Promise<void> {
   if (actionId === "aura:remove") {
     const p = ensurePersona(state, _persona.personaId);
     const aid = String(payload.auraId || "");
+    const targetAura = p.roomAuras.find(a => a.auraId === aid);
+    if (targetAura) {
+      const aItem = getCatalogItem(state, targetAura.itemId);
+      if (aItem && aItem.linkedFrom) {
+        await emitLinkedAuraSignal(state, _persona.personaId, p.chars[_persona.personaId] || null, aItem, targetAura, 0, "removed", getNowTs(state));
+      }
+    }
     p.roomAuras = p.roomAuras.filter(a => a.auraId !== aid);
     for (const cid of Object.keys(p.auraExposure)) delete p.auraExposure[cid][aid];
     await saveState(state);
@@ -3615,6 +3878,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     if (state.settings.integrations.pulse) {
       await queryIntimacyService();
     }
+    await emitBusEvent("naiphone:tonic:ready", { providerId: APP_ID, version: APP_VERSION });
     if (_isOpen) await renderScreen();
     return;
   }
@@ -3736,6 +4000,98 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
 
   if (type === "naiphone:time:thawCollect") {
     await handleTimeThawCollect(msg);
+    return;
+  }
+
+  if (type === "naiphone:tonic:registerItem" || type === "naiphone:tonic:registerItems") {
+    const reqId = String(msg.requestId || "");
+    const fromId = String(msg.senderScriptId || env.fromScriptId || "");
+    const srcAppId = safeStr(msg.sourceAppId || msg.appId || fromId || "external", 32).toLowerCase().replace(/[^a-z0-9_-]/g, "_") || "external";
+    const srcAppName = safeStr(msg.sourceAppName || msg.appName || srcAppId, 40);
+    const srcScriptId = safeStr(msg.sourceScriptId || fromId, 80);
+    const rawList: any[] = Array.isArray(msg.items) ? msg.items : (msg.item ? [msg.item] : []);
+    const state = await loadState();
+    if (!Array.isArray(state.linkedItems)) state.linkedItems = [];
+    const registeredIds: string[] = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const sanitized = sanitizeLinkedItem(rawList[i], {
+        appId: srcAppId,
+        appName: srcAppName,
+        scriptId: srcScriptId,
+        signalIntervalMin: msg.signalIntervalMin,
+        signalTopic: msg.signalTopic,
+        meta: msg.meta
+      });
+      if (!sanitized) continue;
+      const idx = state.linkedItems.findIndex(x => x && x.id === sanitized.id);
+      if (idx >= 0) {
+        state.linkedItems[idx] = sanitized;
+        registeredIds.push(sanitized.id);
+      } else if (state.linkedItems.length < MAX_LINKED_ITEMS) {
+        state.linkedItems.push(sanitized);
+        registeredIds.push(sanitized.id);
+      }
+    }
+    if (registeredIds.length > 0) {
+      await saveState(state);
+      if (_isOpen) await renderScreen();
+    }
+    const ack = { type: "naiphone:tonic:registerItemAck", requestId: reqId, ok: registeredIds.length > 0, registeredIds };
+    if (fromId) await sendDirect(fromId, ack);
+    else await emitBusEvent("naiphone:tonic:registerItemAck", ack);
+    return;
+  }
+
+  if (type === "naiphone:tonic:unregisterItem") {
+    const reqId = String(msg.requestId || "");
+    const fromId = String(msg.senderScriptId || env.fromScriptId || "");
+    const srcAppId = safeStr(msg.sourceAppId || msg.appId || "", 32).toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const itemId = String(msg.itemId || "");
+    const state = await loadState();
+    if (!Array.isArray(state.linkedItems)) state.linkedItems = [];
+    const before = state.linkedItems.length;
+    state.linkedItems = state.linkedItems.filter(it => {
+      if (!it || !it.linkedFrom) return true;
+      const ownerMatch = msg.force === true || (srcAppId && it.linkedFrom.appId === srcAppId) || (fromId && it.linkedFrom.scriptId === fromId);
+      if (!ownerMatch) return true;
+      if (itemId) return it.id !== itemId;
+      return false;
+    });
+    const removedCount = before - state.linkedItems.length;
+    if (removedCount > 0) {
+      await saveState(state);
+      if (_isOpen) await renderScreen();
+    }
+    const ack = { type: "naiphone:tonic:unregisterItemAck", requestId: reqId, ok: true, removedCount };
+    if (fromId) await sendDirect(fromId, ack);
+    else await emitBusEvent("naiphone:tonic:unregisterItemAck", ack);
+    return;
+  }
+
+  if (type === "naiphone:tonic:setSignalCadence") {
+    const reqId = String(msg.requestId || "");
+    const fromId = String(msg.senderScriptId || env.fromScriptId || "");
+    const srcAppId = safeStr(msg.sourceAppId || msg.appId || "", 32).toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+    const itemId = String(msg.itemId || "");
+    const interval = clamp(Math.round(Number(msg.signalIntervalMin)), 0, 1440);
+    const topic = msg.signalTopic ? safeStr(msg.signalTopic, 80) : "";
+    const state = await loadState();
+    if (!Array.isArray(state.linkedItems)) state.linkedItems = [];
+    let updatedCount = 0;
+    for (let i = 0; i < state.linkedItems.length; i++) {
+      const it = state.linkedItems[i];
+      if (!it || !it.linkedFrom) continue;
+      const ownerMatch = msg.force === true || (srcAppId && it.linkedFrom.appId === srcAppId) || (fromId && it.linkedFrom.scriptId === fromId);
+      if (!ownerMatch) continue;
+      if (itemId && it.id !== itemId) continue;
+      it.linkedFrom.signalIntervalMin = interval;
+      if (topic) it.linkedFrom.signalTopic = topic;
+      updatedCount++;
+    }
+    if (updatedCount > 0) await saveState(state);
+    const ack = { type: "naiphone:tonic:setSignalCadenceAck", requestId: reqId, ok: updatedCount > 0, updatedCount, signalIntervalMin: interval };
+    if (fromId) await sendDirect(fromId, ack);
+    else await emitBusEvent("naiphone:tonic:setSignalCadenceAck", ack);
     return;
   }
 
