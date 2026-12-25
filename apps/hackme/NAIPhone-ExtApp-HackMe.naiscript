@@ -4,20 +4,20 @@ id: naiphone-ext-hackme
 name: NAIPhone ExtApp — HackMe
 createdAt: 1797600000000
 updatedAt: 1797600000000
-version: 1.1.2
+version: 1.2.0
 author: NAIPhone
 description: Smartphone diary and private device snooping app for NAIPhone. Read private Notes, Unsent Drafts, Search History, Activity Trails, and Hidden Vault photos with Sandbox (default) and Game Mode (PIN cracking, sneak-peek windows, phishing links, suspicion, and slip-up detection).
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// HackMe 1.0.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.19 / hooks 1.9)
+// HackMe 1.2.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.19 / hooks 1.9)
 // Smartphone diary, private Notes, Unsent Drafts, Search History, Activity Trail,
 // and Hidden Vault photos. Defaults to Sandbox mode with opt-in Game Mode.
 // ============================================================================
 
 const APP_ID = "hackme";
-const APP_VERSION = "1.1.2";
+const APP_VERSION = "1.2.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "hackme_state_v1";
@@ -144,10 +144,10 @@ type DeviceRecord = {
   bustedUntilDay: number | null;
   caughtMemories: CaughtMemory[];
   lastGeneratedDay: number | null;
-  dailyBuffer: Array<{ ts: number; source: string; text: string }>;
+  dailyBuffer: Array<{ ts: number; source: string; text: string; msgIds?: string[] }>;
   entries: HackMeEntry[];
   trail: Array<{ ts: number; locationName: string; roomName: string }>;
-  pendingSlipUp: { threadId: string; keyword: string; noteTitle: string; atTs: number; expiresAtTs: number } | null;
+  pendingSlipUp: { threadId: string; keyword: string; noteTitle: string; atTs: number; expiresAtTs: number; msgIds?: string[] } | null;
   pendingPhishSentTs?: number | null;
   controlEpoch: number;
   lastManualWipeEpoch: number;
@@ -237,7 +237,7 @@ let _stateCache: HackMeState | null = null;
 let _saveQueue: Promise<void> = Promise.resolve();
 let _rpcSeq = 0;
 let _idSeq = 1;
-const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }> = new Map();
+const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any; arm: (ms: number) => void; timeoutMs: number }> = new Map();
 
 let _contacts: any[] = [];
 let _adultContent = false;
@@ -268,7 +268,6 @@ let _tonicById: Record<string, any> = {};
 let _loreTagsById: Record<string, Partial<ContactProfile>> = {};
 let _imgMetaCache: Record<string, any> = {};
 let _defaultImageModel = "nai-diffusion-4-5-full";
-let _activeModalId = "";
 
 let _screen: ScreenId = "targets";
 let _selectedCid = "";
@@ -279,10 +278,16 @@ let _statusBanner = "";
 let _lastVaultHint = "";
 let _vaultAdultDraft = false;
 let _loreDataDraft = "";
+let _manualCreatorOpen = false;
 let _manualKindDraft: "note" | "draft" | "search" = "note";
 let _manualTitleDraft = "";
+let _manualToDraft = "";
 let _manualBodyDraft = "";
 let _manualKeywordsDraft = "";
+let _profileEditorOpen = false;
+let _profilePinDraft = "";
+let _debugToolsOpen = false;
+let _armedConfirm = "";
 
 // ============================================================================
 // Utilities & Safe Helpers
@@ -366,6 +371,21 @@ function getNowTs(state?: HackMeState | null): number {
 
 function dayFromTs(ts: number): number {
   return Math.floor((Number(ts) || 0) / 1440);
+}
+
+const PLANR_MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function monthDayFromTs(ts: number): string {
+  const n = Number(ts);
+  if (!Number.isFinite(n)) return "";
+  let d = ((Math.floor(n / 1440) % 365) + 365) % 365;
+  for (let m = 0; m < 12; m++) {
+    if (d < PLANR_MONTH_DAYS[m]) {
+      return `${String(m + 1).padStart(2, "0")}-${String(d + 1).padStart(2, "0")}`;
+    }
+    d -= PLANR_MONTH_DAYS[m];
+  }
+  return "";
 }
 
 function formatTsShort(ts: number): string {
@@ -570,6 +590,7 @@ function normalizeLoadedState(raw: any): HackMeState {
     st.settings.slipUpDetector = raw.settings.slipUpDetector !== false;
     st.settings.vaultPhotos = raw.settings.vaultPhotos !== false;
     st.settings.adultVaultContent = raw.settings.adultVaultContent !== false;
+    st.settings.showChatButton = raw.settings.showChatButton !== false;
     if (raw.settings.integrations && typeof raw.settings.integrations === "object") {
       const ig = raw.settings.integrations;
       st.settings.integrations.mapr = ig.mapr !== false;
@@ -730,11 +751,26 @@ async function sendToHost(payload: any): Promise<void> {
 function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: number = 15000): Promise<T> {
   return new Promise((resolve, reject) => {
     const reqId = `hm_rpc_${++_rpcSeq}_${Date.now()}`;
-    const timer = setScriptTimer(() => {
-      _pendingRpcs.delete(reqId);
-      reject(new Error(`RPC timeout: ${method}`));
-    }, timeoutMs);
-    _pendingRpcs.set(reqId, { resolve, reject, timer });
+    let token = 0;
+    let curTimer: any = null;
+    const arm = (waitMs: number) => {
+      const mine = ++token;
+      if (curTimer) {
+        clearScriptTimer(curTimer);
+        curTimer = null;
+      }
+      curTimer = setScriptTimer(() => {
+        if (mine !== token) return;
+        if (_pendingRpcs.has(reqId)) {
+          _pendingRpcs.delete(reqId);
+          reject(new Error(`RPC timeout: ${method}`));
+        }
+      }, waitMs);
+      const entry = _pendingRpcs.get(reqId);
+      if (entry) entry.timer = curTimer;
+    };
+    _pendingRpcs.set(reqId, { resolve, reject, timer: null, arm, timeoutMs });
+    arm(timeoutMs);
     void sendToHost({
       type: "rpc:request",
       requestId: reqId,
@@ -865,6 +901,7 @@ async function sendDirect(scriptId: string, payload: any): Promise<void> {
 
 async function queryPlansService(): Promise<void> {
   const reqId = `hm_pl_${Date.now()}_${++_rpcSeq}`;
+  const nowTs = getNowTs();
   await sendToHost({
     type: "naiphone:bus:packet",
     mode: "service",
@@ -872,7 +909,10 @@ async function queryPlansService(): Promise<void> {
     requestId: reqId,
     payload: {
       type: "naiphone:plans:query",
-      requestId: reqId
+      requestId: reqId,
+      includeAllDay: true,
+      fromTs: nowTs,
+      toTs: nowTs + 60 * 1440
     }
   });
 }
@@ -1125,9 +1165,17 @@ function evaluatePhysicalWindow(state: HackMeState, cid: string): { allowed: boo
   if (state.settings.integrations.zwrd && _timeHold.held && _timeHold.movableIds.indexOf(cid) === -1) {
     return { allowed: true, risk: 0, label: "ZWRD Time Hold • Zero Risk" };
   }
-  const pLoc = _locById[_persona.personaId];
+  if (!state.settings.integrations.mapr) {
+    return { allowed: false, risk: 0, label: "Mapr location integration is off. Use PIN or Sync Link." };
+  }
+  const pLoc = _locById[_persona.personaId] || _locById["*"] || _locById[PROTAGONIST_ID];
   const tLoc = _locById[cid];
-  const samePlace = Boolean(pLoc && tLoc && pLoc.locationId && pLoc.locationId === tLoc.locationId);
+  const samePlace = Boolean(
+    pLoc && tLoc && (
+      (pLoc.locationId && tLoc.locationId && pLoc.locationId === tLoc.locationId) ||
+      (!pLoc.locationId && !tLoc.locationId && pLoc.locationName && tLoc.locationName && pLoc.locationName.toLowerCase() === tLoc.locationName.toLowerCase())
+    )
+  );
   const pRoom = safeStr(pLoc?.roomName || pLoc?.areaName || "", 60).toLowerCase();
   const tRoom = safeStr(tLoc?.roomName || tLoc?.areaName || "", 60).toLowerCase();
   const sameRoom = samePlace && (!pRoom || !tRoom || pRoom === tRoom);
@@ -1144,8 +1192,8 @@ function evaluatePhysicalWindow(state: HackMeState, cid: string): { allowed: boo
 
   // Player at target's home while target is away or in another room (e.g., bath/shower).
   const isAtTargetHome = Boolean(
-    pLoc && pLoc.locationId && (
-      (tLoc && tLoc.isHome && tLoc.locationId === pLoc.locationId) ||
+    pLoc && (pLoc.locationId || pLoc.locationName) && (
+      (tLoc && tLoc.isHome && samePlace) ||
       (pLoc.isHome && pLoc.ownerId === cid)
     )
   );
@@ -1158,6 +1206,29 @@ function evaluatePhysicalWindow(state: HackMeState, cid: string): { allowed: boo
   }
 
   return { allowed: false, risk: 0, label: "Not near target or their home. Use PIN or Sync Link." };
+}
+
+function syncDevicePinWithProfile(state: HackMeState, cid: string, dev: DeviceRecord): boolean {
+  const prof = ensureProfile(state, cid);
+  const tier = getEffectiveSecurityTier(state, cid, dev);
+  const cleanCustom = String(prof.customPin || "").replace(/[^0-9]/g, "");
+  if (cleanCustom.length === 4 || cleanCustom.length === 6) {
+    if (dev.pinCode !== cleanCustom || dev.pinSource !== "custom") {
+      dev.pinCode = cleanCustom;
+      dev.pinSource = "custom";
+      dev.pinGuesses = [];
+      return true;
+    }
+    return false;
+  }
+  if (tier !== "paranoid" && dev.pinCode.length !== pinLengthForTier(tier)) {
+    const gen = generatePinCode(cid, tier, "", 0);
+    dev.pinCode = gen.pin;
+    dev.pinSource = gen.source;
+    dev.pinGuesses = [];
+    return true;
+  }
+  return false;
 }
 
 function rotateDevicePin(state: HackMeState, cid: string, dev: DeviceRecord): void {
@@ -1443,7 +1514,7 @@ async function generateDailyBundle(cid: string): Promise<boolean> {
 
     const genRes = await callHostRpc<any>("budgetGenerate", {
       messages: [{ role: "user", content: prompt }],
-      params: { max_tokens: 480, temperature: 0.8 },
+      params: { max_tokens: 700, temperature: 0.8 },
       waitForIdle: true,
       logSource: APP_ID
     }, 90000);
@@ -1455,7 +1526,7 @@ async function generateDailyBundle(cid: string): Promise<boolean> {
       return false;
     }
 
-    const rawText = typeof genRes === "string" ? genRes : String(genRes?.text || genRes?.content || "");
+    const rawText = typeof genRes === "string" ? genRes : String(genRes?.cleanedText || genRes?.text || genRes?.content || "");
     const parsed = parseJsonObjectLoose(rawText);
     const createdIds: string[] = [];
 
@@ -1633,7 +1704,7 @@ async function generateVaultPhotoEntry(cid: string, hint: string, requestAdult: 
 
     const genRes = await callHostRpc<any>("budgetGenerate", {
       messages: [{ role: "user", content: prompt }],
-      params: { max_tokens: 280, temperature: 0.85 },
+      params: { max_tokens: 360, temperature: 0.85 },
       waitForIdle: true,
       logSource: APP_ID
     }, 90000);
@@ -1642,7 +1713,7 @@ async function generateVaultPhotoEntry(cid: string, hint: string, requestAdult: 
     const freshDev = ensureDevice(freshState, _persona.personaId, cid);
     if (freshDev.controlEpoch !== startEpoch) return false;
 
-    const rawText = typeof genRes === "string" ? genRes : String(genRes?.text || genRes?.content || "");
+    const rawText = typeof genRes === "string" ? genRes : String(genRes?.cleanedText || genRes?.text || genRes?.content || "");
     const parsed = parseJsonObjectLoose(rawText) || {};
     const vAdult = allowAdult && (parsed.adultOnly === true || requestAdult);
     const aspect: "V" | "S" | "H" = parsed.aspect === "H" || parsed.aspect === "S" ? parsed.aspect : "V";
@@ -1709,10 +1780,11 @@ async function triggerVaultPhotoGen(cid: string, entryId: string, forceNewSeed: 
       fallbackCharName: charName,
       preciseReferenceContactIds: [cid]
     }, 25000);
-    if (up && up.request) {
-      _imgMetaCache[photo.msgId] = up.request;
+    const mergedMeta = Object.assign({}, (up && up.request) || {}, (up && up.metaExtras) || {});
+    if (up && (up.request || up.metaExtras)) {
+      _imgMetaCache[photo.msgId] = mergedMeta;
     }
-    const req = (up && up.request) || {};
+    const req = mergedMeta;
     const dims = photo.aspect === "H" ? { w: 1216, h: 832 } : (photo.aspect === "S" ? { w: 1024, h: 1024 } : { w: 832, h: 1216 });
     await callHostRpc<any>("registerGalleryEntry", {
       sourceApp: APP_ID,
@@ -1888,6 +1960,10 @@ async function handleNarrativePassage(data: any): Promise<void> {
   const source = safeStr(data?.source || "story", 20);
   const charIds: string[] = Array.isArray(data?.characterIds) ? data.characterIds.map(String) : [];
   const messages: Array<{ msgId?: string; senderId?: string; text?: string }> = Array.isArray(data?.messages) ? data.messages : [];
+  const passageMsgIds = Array.from(new Set([
+    ...(Array.isArray(data?.msgIds) ? data.msgIds : []),
+    ...messages.map(m => m?.msgId)
+  ].filter(Boolean).map(String)));
   let changed = false;
 
   // 1. Buffer concise daily snippets per involved contact.
@@ -1900,7 +1976,12 @@ async function handleNarrativePassage(data: any): Promise<void> {
     const dev = ensureDevice(state, _persona.personaId, cid);
     const snippet = text.replace(/\s+/g, " ").slice(0, 180);
     if (snippet) {
-      dev.dailyBuffer.push({ ts: nowTs, source, text: snippet });
+      dev.dailyBuffer.push({
+        ts: nowTs,
+        source,
+        text: snippet,
+        ...(passageMsgIds.length > 0 ? { msgIds: passageMsgIds } : {})
+      });
       if (dev.dailyBuffer.length > MAX_BUFFER_ITEMS) {
         dev.dailyBuffer = dev.dailyBuffer.slice(-MAX_BUFFER_ITEMS);
       }
@@ -1978,7 +2059,8 @@ async function handleNarrativePassage(data: any): Promise<void> {
             keyword: hitKw,
             noteTitle: hitTitle,
             atTs: nowTs,
-            expiresAtTs: nowTs + SLIPUP_TTL_MIN
+            expiresAtTs: nowTs + SLIPUP_TTL_MIN,
+            ...(passageMsgIds.length > 0 ? { msgIds: passageMsgIds } : {})
           };
           changed = true;
           if (state.settings.mode === "game") {
@@ -1989,6 +2071,41 @@ async function handleNarrativePassage(data: any): Promise<void> {
     }
   }
 
+  if (changed) {
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushChatButton(state);
+  }
+}
+
+async function handleMessagesRemoved(data: any): Promise<void> {
+  const removedList: string[] = Array.isArray(data?.msgIds) ? data.msgIds.map(String).filter(Boolean) : [];
+  if (removedList.length === 0) return;
+  const removedSet = new Set(removedList);
+  const threadId = String(data?.threadId || "");
+  const state = await loadState();
+  let changed = false;
+  const p = ensurePersona(state, _persona.personaId);
+  for (const cid of Object.keys(p.devices)) {
+    const dev = p.devices[cid];
+    if (!dev) continue;
+    const prevBuf = dev.dailyBuffer.length;
+    dev.dailyBuffer = dev.dailyBuffer.filter(b => {
+      if (!Array.isArray(b.msgIds) || b.msgIds.length === 0) return true;
+      return !b.msgIds.some(id => removedSet.has(id));
+    });
+    if (dev.dailyBuffer.length !== prevBuf) changed = true;
+
+    if (dev.pendingSlipUp) {
+      const suIds = Array.isArray(dev.pendingSlipUp.msgIds) ? dev.pendingSlipUp.msgIds : [];
+      const hitById = suIds.length > 0 && suIds.some(id => removedSet.has(id));
+      const hitByThread = suIds.length === 0 && threadId && dev.pendingSlipUp.threadId === threadId;
+      if (hitById || hitByThread) {
+        dev.pendingSlipUp = null;
+        changed = true;
+      }
+    }
+  }
   if (changed) {
     await saveState(state);
     await pushAllContexts(state);
@@ -2041,6 +2158,8 @@ async function handlePersonaChanged(data: any): Promise<void> {
 async function handleLocationInvalidated(data: any): Promise<void> {
   const cid = String(data?.characterId || "");
   if (!cid) return;
+  const state = await loadState();
+  if (!state.settings.integrations.mapr) return;
   const locId = String(data?.locationId || "");
   const locName = safeStr(data?.locationName || "", 80);
   const roomName = safeStr(data?.roomName || data?.areaName || "", 60);
@@ -2051,18 +2170,20 @@ async function handleLocationInvalidated(data: any): Promise<void> {
     locationName: locName,
     roomName,
     areaName: safeStr(data?.areaName || "", 60),
-    isHome: data?.isHome === true
+    isHome: data?.isHome === true,
+    ownerId: safeStr(data?.ownerId || "", 80)
   };
+
+  if (cid === "*" || cid === PROTAGONIST_ID || cid === _persona.personaId) return;
 
   // Baseline guard: ignore the first null -> location snapshot so startup never pollutes trails.
   if (!_seenFirstLoc[cid]) {
     _seenFirstLoc[cid] = true;
     return;
   }
-  if (!locName || cid === PROTAGONIST_ID || cid === _persona.personaId) return;
+  if (!locName) return;
   if (prev && prev.locationId === locId && prev.roomName === roomName) return;
 
-  const state = await loadState();
   const dev = ensureDevice(state, _persona.personaId, cid);
   dev.trail.unshift({ ts: getNowTs(state), locationName: locName, roomName });
   if (dev.trail.length > MAX_TRAIL_ITEMS) dev.trail = dev.trail.slice(0, MAX_TRAIL_ITEMS);
@@ -2261,7 +2382,7 @@ function buildVaultBridgeCard(cid: string, entry: HackMeEntry): ExtUiNode {
     height: Number(req.height) || defaultH,
     status: req.status || "idle",
     preciseReference: req.preciseReference || undefined,
-    noReferences: !req.preciseReference,
+    noReferences: typeof req.noReferences === "boolean" ? req.noReferences : !req.preciseReference,
     model: req.model || _defaultImageModel
   });
 
@@ -2352,6 +2473,39 @@ function buildVaultBridgeCard(cid: string, entry: HackMeEntry): ExtUiNode {
   return ui.col([...hiddenParts, card], { gap: "0px", width: "100%" }, `msg-${msgId}`);
 }
 
+function buildProfileEditorBox(state: HackMeState, cid: string): ExtUiNode {
+  const prof = ensureProfile(state, cid);
+  return ui.box([
+    ui.text(`Profile: ${getContactName(cid)}`, { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 6px" }),
+    ui.row([
+      ui.btn(`Security: ${prof.securityTier}`, "profile:cycle", {
+        payload: { contactId: cid, field: "securityTier" },
+        style: { flex: "1", background: "#334155", color: "#f1f5f9", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "10px", fontWeight: "600", whiteSpace: "nowrap" }
+      }),
+      ui.btn(`Tech: ${prof.techSavvy}`, "profile:cycle", {
+        payload: { contactId: cid, field: "techSavvy" },
+        style: { flex: "1", background: "#334155", color: "#f1f5f9", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "10px", fontWeight: "600", whiteSpace: "nowrap" }
+      }),
+      ui.btn(`Style: ${prof.privacyStyle}`, "profile:cycle", {
+        payload: { contactId: cid, field: "privacyStyle" },
+        style: { flex: "1", background: "#334155", color: "#f1f5f9", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "10px", fontWeight: "600", whiteSpace: "nowrap" }
+      })
+    ], { gap: "4px", marginBottom: "6px" }),
+    ui.text("Custom PIN (4 or 6 digits, blank = auto)", { fontSize: "10px", color: "#94a3b8", margin: "0 0 3px" }),
+    ui.row([
+      ui.input("profile_pin", _profilePinDraft || prof.customPin, "e.g. 0417 or 123456", {
+        submitActionId: "profile:save-pin",
+        payload: { contactId: cid },
+        style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 8px", fontSize: "16px" }
+      }),
+      ui.btn("Save PIN", "profile:save-pin", {
+        payload: { contactId: cid },
+        style: { background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "10px", fontWeight: "700", whiteSpace: "nowrap" }
+      })
+    ], { gap: "6px" })
+  ], { background: "rgba(15,23,42,0.92)", border: "1px solid rgba(94,234,212,0.3)", borderRadius: "8px", padding: "8px" });
+}
+
 function buildTargetsScreen(state: HackMeState): ExtUiNode {
   const modeLabel = state.settings.mode === "sandbox" ? "Mode: Sandbox" : "Mode: Game";
   const modeBg = state.settings.mode === "sandbox" ? "#0f766e" : "#b45309";
@@ -2360,12 +2514,12 @@ function buildTargetsScreen(state: HackMeState): ExtUiNode {
   const header = ui.row([
     ui.text("🔓 HackMe", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
     ui.btn(modeLabel, "mode:toggle", {
-      style: { background: modeBg, color: "#ffffff", border: "none", borderRadius: "999px", padding: "4px 10px", fontSize: "11px", fontWeight: "600" }
+      style: { background: modeBg, color: "#ffffff", border: "none", borderRadius: "999px", padding: "4px 10px", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }
     }),
     ui.btn("⚙", "nav:settings", {
       style: { background: "rgba(148,163,184,0.2)", color: "#f8fafc", border: "none", borderRadius: "8px", padding: "4px 8px", fontSize: "12px" }
     })
-  ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" });
+  ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px", flexShrink: "0" });
 
   const subBar = ui.row([
     ui.text(
@@ -2374,10 +2528,19 @@ function buildTargetsScreen(state: HackMeState): ExtUiNode {
         : "Game Mode: crack PINs, find sneak-peek windows, watch suspicion.",
       { fontSize: "11px", color: "#94a3b8", flex: "1", margin: "0" }
     ),
-    ui.btn("Wipe All", "wipe:all", {
-      style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "10px", fontWeight: "600" }
+    ui.btn(_armedConfirm === "wipe:all" ? "Confirm Wipe?" : "Wipe All", "wipe:all", {
+      style: {
+        background: _armedConfirm === "wipe:all" ? "#b91c1c" : "#7f1d1d",
+        color: "#fecaca",
+        border: _armedConfirm === "wipe:all" ? "1px solid #f87171" : "none",
+        borderRadius: "6px",
+        padding: "3px 8px",
+        fontSize: "10px",
+        fontWeight: "600",
+        whiteSpace: "nowrap"
+      }
     })
-  ], { alignItems: "center", gap: "8px", padding: "0 10px 8px" });
+  ], { alignItems: "center", gap: "8px", padding: "0 10px 8px", flexShrink: "0" });
 
   const rows: ExtUiNode[] = [];
   if (_statusBanner) {
@@ -2399,42 +2562,58 @@ function buildTargetsScreen(state: HackMeState): ExtUiNode {
       const cid = String(c.lorebookId);
       const dev = ensureDevice(state, _persona.personaId, cid);
       const unread = dev.entries.filter(e => !e.read && isEntryVisible(state, cid, e)).length;
+      const visibleCount = dev.entries.filter(e => isEntryVisible(state, cid, e)).length;
       const activeCaught = dev.caughtMemories.filter(m => !m.resolved).length;
       const accessible = isDeviceAccessible(state, dev);
-      const badges: ExtUiNode[] = [];
+      const tier = getEffectiveSecurityTier(state, cid, dev);
 
-      if (activeCaught > 0) badges.push(badgePill("🚨 Caught", "#991b1b"));
+      const badgeNodes: ExtUiNode[] = [];
+      if (activeCaught > 0) badgeNodes.push(badgePill("🚨 Caught", "#991b1b"));
       if (state.settings.mode === "sandbox") {
-        badges.push(badgePill("Open", "#0f766e"));
+        badgeNodes.push(badgePill("Open", "#0f766e"));
       } else if (accessible) {
-        badges.push(badgePill(dev.accessLevel === "remote_mirror" ? "📡 Mirror" : "👁 Peek", "#0369a1"));
+        badgeNodes.push(badgePill(dev.accessLevel === "remote_mirror" ? "📡 Mirror" : "👁 Peek", "#0369a1"));
       } else {
-        badges.push(badgePill("🔒 Locked", "#334155"));
+        badgeNodes.push(badgePill("🔒 Locked", "#334155"));
       }
-      if (unread > 0) badges.push(badgePill(`${unread} new`, "#d97706"));
+      if (unread > 0) badgeNodes.push(badgePill(`${unread} new`, "#d97706"));
 
-      const statusParts: string[] = [];
-      if (activeCaught > 0) statusParts.push("🚨 Caught");
-      if (state.settings.mode === "sandbox") statusParts.push("Open");
-      else if (accessible) statusParts.push(dev.accessLevel === "remote_mirror" ? "📡 Mirror" : "👁 Peek");
-      else statusParts.push("🔒 Locked");
-      if (unread > 0) statusParts.push(`${unread} new`);
-      const suspText = state.settings.mode === "game" ? `Suspicion ${Math.round(dev.suspicion)}%` : `${dev.entries.filter(e => isEntryVisible(state, cid, e)).length} items`;
-      const btnLabel = `${getContactName(cid)}  •  ${statusParts.join(" · ")}  •  ${suspText}`;
+      const metaLine = state.settings.mode === "game"
+        ? `Suspicion ${Math.round(dev.suspicion)}% • ${tier.toUpperCase()}`
+        : `${visibleCount} item${visibleCount === 1 ? "" : "s"}`;
 
-      rows.push(ui.btn(btnLabel, "target:open", {
-        payload: { contactId: cid },
-        style: {
-          background: "rgba(30,41,59,0.92)",
-          border: activeCaught > 0 ? "1px solid #991b1b" : "1px solid rgba(148,163,184,0.22)",
-          borderRadius: "10px",
-          padding: "9px 12px",
-          textAlign: "left",
-          color: dev.suspicion >= 70 ? "#fca5a5" : "#f1f5f9",
-          fontSize: "12px",
-          fontWeight: "600",
-          width: "100%"
-        }
+      rows.push(ui.box([
+        ui.row([
+          ui.text(getContactName(cid), {
+            fontSize: "13px",
+            fontWeight: "700",
+            color: dev.suspicion >= 70 ? "#fca5a5" : "#f1f5f9",
+            flex: "1",
+            margin: "0"
+          }),
+          ui.row(badgeNodes, { gap: "4px", flexWrap: "wrap", alignItems: "center" })
+        ], { alignItems: "center", gap: "6px" }),
+        ui.row([
+          ui.text(metaLine, { fontSize: "11px", color: "#94a3b8", flex: "1", margin: "0" }),
+          ui.btn(accessible ? "Open ›" : "Unlock ›", "target:open", {
+            payload: { contactId: cid },
+            style: {
+              background: accessible ? "#0f766e" : "#334155",
+              color: "#f8fafc",
+              border: "none",
+              borderRadius: "6px",
+              padding: "4px 10px",
+              fontSize: "11px",
+              fontWeight: "600",
+              whiteSpace: "nowrap"
+            }
+          })
+        ], { alignItems: "center", gap: "6px", marginTop: "6px" })
+      ], {
+        background: "rgba(30,41,59,0.92)",
+        border: activeCaught > 0 ? "1px solid #991b1b" : "1px solid rgba(148,163,184,0.22)",
+        borderRadius: "10px",
+        padding: "9px 11px"
       }));
     }
   }
@@ -2442,13 +2621,13 @@ function buildTargetsScreen(state: HackMeState): ExtUiNode {
   return ui.col([
     header,
     subBar,
-    ui.col(rows, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })
-  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+    ui.col(rows, { gap: "6px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" })
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
 function buildAccessScreen(state: HackMeState, cid: string): ExtUiNode {
   const dev = ensureDevice(state, _persona.personaId, cid);
-  const prof = ensureProfile(state, cid);
+  syncDevicePinWithProfile(state, cid, dev);
   const tier = getEffectiveSecurityTier(state, cid, dev);
   const win = evaluatePhysicalWindow(state, cid);
   const nowTs = getNowTs(state);
@@ -2467,60 +2646,72 @@ function buildAccessScreen(state: HackMeState, cid: string): ExtUiNode {
     ? "Hint: try dates they care about (MMDD)."
     : (tier === "paranoid" ? "Biometric lock active. Use Sneak Peek or Sync Link." : `Enter ${pinLen}-digit PIN (${MAX_PIN_GUESSES - dev.pinGuesses.length} tries left).`);
 
-  return ui.col([
+  const accessBody: ExtUiNode[] = [];
+  if (_statusBanner) {
+    accessBody.push(ui.box([
+      ui.text(_statusBanner, { fontSize: "11px", color: "#fecaca", margin: "0" })
+    ], { background: "rgba(127,29,29,0.5)", border: "1px solid #ef4444", borderRadius: "8px", padding: "6px 8px" }));
+  }
+  if (_profileEditorOpen) {
+    accessBody.push(buildProfileEditorBox(state, cid));
+  }
+
+  accessBody.push(
+    ui.box([
+      ui.text(`Suspicion: ${Math.round(dev.suspicion)}%`, { fontSize: "12px", fontWeight: "700", color: dev.suspicion >= 70 ? "#fca5a5" : "#fde68a", margin: "0" }),
+      ui.text(`Physical window: ${win.label}`, { fontSize: "11px", color: "#cbd5e1", margin: "4px 0 0" })
+    ], { background: "rgba(30,41,59,0.9)", borderRadius: "8px", padding: "8px 10px" }),
+
     ui.row([
-      ui.btn("‹ Back", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
-      ui.text(`🔒 ${getContactName(cid)}`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
-      badgePill(tier.toUpperCase(), "#475569")
-    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+      ui.btn("👁 Sneak Peek", "access:sneak", {
+        disabled: !win.allowed,
+        payload: { contactId: cid },
+        style: { flex: "1", background: win.allowed ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }
+      }),
+      ui.btn("📡 Send Sync Link", "access:phish", {
+        payload: { contactId: cid },
+        style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }
+      })
+    ], { gap: "6px" }),
 
-    ui.col([
-      ui.box([
-        ui.text(`Suspicion: ${Math.round(dev.suspicion)}%`, { fontSize: "12px", fontWeight: "700", color: dev.suspicion >= 70 ? "#fca5a5" : "#fde68a", margin: "0" }),
-        ui.text(`Physical window: ${win.label}`, { fontSize: "11px", color: "#cbd5e1", margin: "4px 0 0" })
-      ], { background: "rgba(30,41,59,0.9)", borderRadius: "8px", padding: "8px 10px" }),
-
+    ui.box([
+      ui.text("PIN Deduction", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 2px" }),
+      ui.text(lockedOut ? `Locked out until ${formatTsShort(dev.lockoutUntilTs!)}` : clueText, { fontSize: "10px", color: "#94a3b8", margin: "0 0 6px" }),
+      ui.text(`PIN Guess (${pinLen} digits)`, { fontSize: "10px", color: "#94a3b8", margin: "0 0 3px" }),
       ui.row([
-        ui.btn("👁 Sneak Peek", "access:sneak", {
-          disabled: !win.allowed,
+        ui.input("pin_guess", "", `${pinLen} digits`, {
+          disabled: lockedOut || tier === "paranoid",
+          submitActionId: "access:pin",
           payload: { contactId: cid },
-          style: { flex: "1", background: win.allowed ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "600" }
+          style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px" }
         }),
-        ui.btn("📡 Send Sync Link", "access:phish", {
+        ui.btn("Try", "access:pin", {
+          disabled: lockedOut || tier === "paranoid",
           payload: { contactId: cid },
-          style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "600" }
+          style: { background: "#2563eb", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 12px", fontSize: "12px", fontWeight: "600", whiteSpace: "nowrap" }
         })
       ], { gap: "6px" }),
+      ...(guessRows.length > 0 ? [ui.col(guessRows, { gap: "4px", marginTop: "6px" })] : [])
+    ], { background: "rgba(30,41,59,0.9)", borderRadius: "8px", padding: "8px 10px" }),
 
-      ui.box([
-        ui.text("PIN Deduction", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 2px" }),
-        ui.text(lockedOut ? `Locked out until ${formatTsShort(dev.lockoutUntilTs!)}` : clueText, { fontSize: "10px", color: "#94a3b8", margin: "0 0 6px" }),
-        ui.row([
-          ui.input("pin_guess", "", `${pinLen} digits`, {
-            disabled: lockedOut || tier === "paranoid",
-            style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px" }
-          }),
-          ui.btn("Try", "access:pin", {
-            disabled: lockedOut || tier === "paranoid",
-            payload: { contactId: cid },
-            style: { background: "#2563eb", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 12px", fontSize: "12px", fontWeight: "600" }
-          })
-        ], { gap: "6px" }),
-        ...(guessRows.length > 0 ? [ui.col(guessRows, { gap: "4px", marginTop: "6px" })] : [])
-      ], { background: "rgba(30,41,59,0.9)", borderRadius: "8px", padding: "8px 10px" }),
+    ui.btn("Clear Logs (-15% Suspicion)", "access:clear-logs", {
+      payload: { contactId: cid },
+      style: { width: "100%", background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px" }
+    })
+  );
 
-      ui.row([
-        ui.btn("Clear Logs (-15%)", "access:clear-logs", {
-          payload: { contactId: cid },
-          style: { flex: "1", background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px" }
-        }),
-        ui.btn("Simulate Caught", "caught:simulate", {
-          payload: { contactId: cid },
-          style: { flex: "1", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px" }
-        })
-      ], { gap: "6px" })
-    ], { gap: "8px", padding: "0 10px 14px" })
-  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+  return ui.col([
+    ui.row([
+      ui.btn("‹ Back", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px", whiteSpace: "nowrap" } }),
+      ui.text(`🔒 ${getContactName(cid)}`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+      badgePill(tier.toUpperCase(), "#475569"),
+      ui.btn("⚙", "profile:toggle", {
+        style: { background: _profileEditorOpen ? "#0f766e" : "rgba(148,163,184,0.2)", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "3px 7px", fontSize: "11px" }
+      })
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px", flexShrink: "0" }),
+
+    ui.col(accessBody, { gap: "8px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" })
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
 function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
@@ -2528,6 +2719,7 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
   const charName = getContactName(cid);
   const adultOk = isAdultAllowedForContact(state, cid);
   const visibleEntries = dev.entries.filter(e => isEntryVisible(state, cid, e));
+  const nowTs = getNowTs(state);
 
   const tabs: Array<{ id: DeviceTab; label: string }> = [
     { id: "notes", label: "Notes" },
@@ -2540,12 +2732,15 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
   const header = ui.row([
     ui.btn("‹", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
     ui.text(`${charName}'s Phone`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.btn("⚙", "profile:toggle", {
+      style: { background: _profileEditorOpen ? "#0f766e" : "rgba(148,163,184,0.2)", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "4px 7px", fontSize: "11px" }
+    }),
     ui.btn(_isBusy ? "Syncing..." : "↻ Sync Today", "device:sync", {
       disabled: _isBusy,
       payload: { contactId: cid },
-      style: { background: "#0f766e", color: "#ffffff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px", fontWeight: "600" }
+      style: { background: "#0f766e", color: "#ffffff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }
     })
-  ], { alignItems: "center", gap: "6px", padding: "8px 10px 4px" });
+  ], { alignItems: "center", gap: "5px", padding: "8px 10px 4px", flexShrink: "0" });
 
   const tabStrip = ui.row(
     tabs.map(t => ui.btn(t.label, "device:tab", {
@@ -2558,13 +2753,41 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
         borderRadius: "6px",
         padding: "5px 2px",
         fontSize: "10px",
-        fontWeight: "700"
+        fontWeight: "700",
+        whiteSpace: "nowrap"
       }
     })),
-    { gap: "4px", padding: "0 10px 6px" }
+    { gap: "4px", padding: "0 10px 6px", flexShrink: "0" }
   );
 
+  const pinnedTop: ExtUiNode[] = [header, tabStrip];
+  if (state.settings.mode === "game") {
+    const remMin = (dev.accessLevel === "physical_session" && dev.accessExpiresAtTs !== null)
+      ? Math.max(0, Math.round(dev.accessExpiresAtTs - nowTs))
+      : null;
+    const accessText = dev.accessLevel === "remote_mirror"
+      ? "📡 Mirror"
+      : (remMin !== null ? `👁 Peek • ${remMin}m left` : "👁 Peek");
+    pinnedTop.push(ui.row([
+      badgePill(accessText, "#0369a1"),
+      ui.text(`Suspicion: ${Math.round(dev.suspicion)}%`, {
+        fontSize: "10px",
+        fontWeight: "600",
+        color: dev.suspicion >= 70 ? "#fca5a5" : "#fde68a",
+        flex: "1",
+        margin: "0"
+      }),
+      ui.btn("Lock", "device:lock", {
+        payload: { contactId: cid },
+        style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "2px 8px", fontSize: "10px", fontWeight: "600", whiteSpace: "nowrap" }
+      })
+    ], { alignItems: "center", gap: "6px", padding: "0 10px 6px", flexShrink: "0" }));
+  }
+
   const bodyNodes: ExtUiNode[] = [];
+  if (_profileEditorOpen) {
+    bodyNodes.push(buildProfileEditorBox(state, cid));
+  }
   if (_isBusy) {
     bodyNodes.push(ui.box([ui.text(`⏳ ${_busyLabel}`, { fontSize: "11px", color: "#bae6fd", margin: "0" })], {
       background: "rgba(14,116,144,0.3)", borderRadius: "6px", padding: "6px 8px"
@@ -2583,6 +2806,22 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
       })
     ], { background: "rgba(127,29,29,0.45)", border: "1px solid #ef4444", borderRadius: "8px", padding: "8px" }));
   }
+
+  const deleteBtnFor = (entryId: string, pad: string = "3px 7px"): ExtUiNode => {
+    const armed = _armedConfirm === `entry:delete:${entryId}`;
+    return ui.btn(armed ? "Confirm?" : "Delete", "entry:delete", {
+      payload: { contactId: cid, entryId },
+      style: {
+        background: armed ? "#b91c1c" : "#7f1d1d",
+        color: "#fecaca",
+        border: armed ? "1px solid #f87171" : "none",
+        borderRadius: "5px",
+        padding: pad,
+        fontSize: "9px",
+        whiteSpace: "nowrap"
+      }
+    });
+  };
 
   if (_activeTab === "notes") {
     const notes = visibleEntries.filter(e => e.kind === "note");
@@ -2614,10 +2853,7 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
             payload: { contactId: cid, entryId: e.id },
             style: { background: e.pinned ? "#0f766e" : "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
           }),
-          ui.btn("Delete", "entry:delete", {
-            payload: { contactId: cid, entryId: e.id },
-            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
-          })
+          deleteBtnFor(e.id)
         ], { gap: "5px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px", border: "1px solid rgba(148,163,184,0.2)" }));
     }
@@ -2628,21 +2864,29 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
     }
     for (let i = 0; i < drafts.length; i++) {
       const e = drafts[i];
+      const kwNodes: ExtUiNode[] = (e.secretKeywords || []).map(kw =>
+        ui.btn(`🤫 ${kw}${e.resolved ? " ✓" : ""}`, "entry:resolve", {
+          payload: { contactId: cid, entryId: e.id },
+          style: { background: e.resolved ? "#14532d" : "#422006", color: "#fef3c7", border: "none", borderRadius: "999px", padding: "2px 7px", fontSize: "9px" }
+        })
+      );
       bodyNodes.push(ui.box([
         ui.row([
           ui.text(`To: ${e.toName || "Unknown"}`, { fontSize: "11px", fontWeight: "700", color: "#fbbf24", flex: "1", margin: "0" }),
           badgePill("Draft • Not sent", "#78350f", "#fde68a")
         ], { alignItems: "center" }),
         ui.text(e.body, { fontSize: "11px", color: "#f1f5f9", margin: "5px 0 6px" }),
+        ...(kwNodes.length > 0 ? [ui.row(kwNodes, { gap: "4px", flexWrap: "wrap", marginBottom: "6px" })] : []),
         ui.row([
           ui.btn(e.read ? "Read ✓" : "Mark Read", "entry:read", {
             payload: { contactId: cid, entryId: e.id },
             style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
           }),
-          ui.btn("Delete", "entry:delete", {
+          ui.btn(e.pinned ? "📌 Pinned" : "Pin", "entry:pin", {
             payload: { contactId: cid, entryId: e.id },
-            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
-          })
+            style: { background: e.pinned ? "#0f766e" : "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          }),
+          deleteBtnFor(e.id)
         ], { gap: "5px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px", border: "1px dashed rgba(251,191,36,0.4)" }));
     }
@@ -2656,7 +2900,18 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
       const list = (e.searches && e.searches.length > 0) ? e.searches : e.body.split("\n").filter(Boolean);
       bodyNodes.push(ui.box([
         ui.text(`Day ${e.dayNum} • Browser History`, { fontSize: "10px", fontWeight: "700", color: "#93c5fd", margin: "0 0 4px" }),
-        ...list.map(q => ui.text(`🔎 ${q}`, { fontSize: "11px", color: "#e2e8f0", margin: "2px 0" }))
+        ...list.map(q => ui.text(`🔎 ${q}`, { fontSize: "11px", color: "#e2e8f0", margin: "2px 0" })),
+        ui.row([
+          ui.btn(e.read ? "Read ✓" : "Mark Read", "entry:read", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          }),
+          ui.btn(e.pinned ? "📌 Pinned" : "Pin", "entry:pin", {
+            payload: { contactId: cid, entryId: e.id },
+            style: { background: e.pinned ? "#0f766e" : "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" }
+          }),
+          deleteBtnFor(e.id)
+        ], { gap: "5px", marginTop: "6px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
     }
   } else if (_activeTab === "trail") {
@@ -2684,7 +2939,10 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
       if (state.settings.vaultPhotos) {
         bodyNodes.push(ui.box([
           ui.text("+ New Vault Photo", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
-          ui.input("vault_hint", _lastVaultHint, "Optional scene hint (e.g. mirror selfie, late night)", {
+          ui.text("Scene Hint (optional)", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+          ui.input("vault_hint", _lastVaultHint, "e.g. mirror selfie, late night", {
+            submitActionId: "vault:new-photo",
+            payload: { contactId: cid },
             style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px" }
           }),
           ...(adultOk ? [
@@ -2724,71 +2982,77 @@ function buildDeviceScreen(state: HackMeState, cid: string): ExtUiNode {
               payload: { contactId: cid, entryId: e.id },
               style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "5px", padding: "4px 8px", fontSize: "9px" }
             }),
-            ui.btn("Delete", "entry:delete", {
-              payload: { contactId: cid, entryId: e.id },
-              style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "4px 8px", fontSize: "9px" }
-            })
+            deleteBtnFor(e.id, "4px 8px")
           ], { gap: "4px", marginTop: "4px" }));
         } else {
           cardParts.push(ui.text(e.body, { fontSize: "11px", color: "#e2e8f0", margin: "2px 0 6px" }));
-          cardParts.push(ui.btn("Delete", "entry:delete", {
-            payload: { contactId: cid, entryId: e.id },
-            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 8px", fontSize: "9px" }
-          }));
+          cardParts.push(deleteBtnFor(e.id, "3px 8px"));
         }
         bodyNodes.push(ui.box(cardParts, { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
       }
     }
   }
 
-  // Manual pinned secret entry creator
-  bodyNodes.push(ui.box([
-    ui.text("+ Add Manual Pinned Secret", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
-    ui.row([
-      ui.btn(`Kind: ${_manualKindDraft}`, "manual:cycle-kind", {
-        style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" }
-      })
-    ], { marginBottom: "4px" }),
-    ui.input("man_title", _manualTitleDraft, "Title (optional)", {
-      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
-    }),
-    ui.textarea("man_body", _manualBodyDraft, "Private note, unsent draft, or search query...", {
-      style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
-    }),
-    ui.input("man_keywords", _manualKeywordsDraft, "Secret keywords (comma-separated)", {
-      style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "6px" }
-    }),
-    ui.btn("+ Save Pinned Secret", "manual:add", {
-      payload: { contactId: cid },
-      style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" }
-    })
-  ], { background: "rgba(15,23,42,0.85)", border: "1px solid rgba(94,234,212,0.28)", borderRadius: "8px", padding: "8px", marginTop: "4px" }));
-
-  // Sandbox helper to test Caught Snooping memory block directly.
-  if (state.settings.mode === "sandbox") {
-    bodyNodes.push(ui.row([
-      ui.btn("Simulate Caught (Memory Block)", "caught:simulate", {
-        payload: { contactId: cid },
-        style: { flex: "1", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" }
-      })
-    ], { marginTop: "6px" }));
+  // Manual pinned secret entry creator (only on Notes, Drafts, and Search tabs; collapsed by default).
+  if (_activeTab === "notes" || _activeTab === "drafts" || _activeTab === "search") {
+    if (!_manualCreatorOpen) {
+      bodyNodes.push(ui.btn("+ Add Manual Pinned Secret", "manual:toggle-open", {
+        style: { width: "100%", background: "rgba(15,23,42,0.85)", color: "#5eead4", border: "1px dashed rgba(94,234,212,0.35)", borderRadius: "8px", padding: "7px", fontSize: "11px", fontWeight: "600" }
+      }));
+    } else {
+      bodyNodes.push(ui.box([
+        ui.row([
+          ui.text("+ Add Manual Pinned Secret", { fontSize: "11px", fontWeight: "700", color: "#5eead4", flex: "1", margin: "0" }),
+          ui.btn("Hide", "manual:toggle-open", {
+            style: { background: "transparent", color: "#94a3b8", border: "none", padding: "2px 6px", fontSize: "10px" }
+          })
+        ], { alignItems: "center", marginBottom: "4px" }),
+        ui.row([
+          ui.btn(`Kind: ${_manualKindDraft}`, "manual:cycle-kind", {
+            style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" }
+          })
+        ], { marginBottom: "4px" }),
+        ui.text("Title (optional)", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+        ui.input("man_title", _manualTitleDraft, "Short title", {
+          style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
+        }),
+        ...(_manualKindDraft === "draft" ? [
+          ui.text("Recipient (To)", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+          ui.input("man_to", _manualToDraft, _persona.displayName || "Player", {
+            style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
+          })
+        ] : []),
+        ui.text(_manualKindDraft === "search" ? "Search Queries (one per line)" : "Content", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+        ui.textarea("man_body", _manualBodyDraft, _manualKindDraft === "search" ? "One query per line..." : "Private note or unsent draft...", {
+          style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
+        }),
+        ui.text("Secret Keywords (comma-separated)", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+        ui.input("man_keywords", _manualKeywordsDraft, "e.g. spare key, blue pot", {
+          style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "6px" }
+        }),
+        ui.btn("+ Save Pinned Secret", "manual:add", {
+          payload: { contactId: cid },
+          style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" }
+        })
+      ], { background: "rgba(15,23,42,0.85)", border: "1px solid rgba(94,234,212,0.28)", borderRadius: "8px", padding: "8px", marginTop: "4px" }));
+    }
   }
 
   return ui.col([
-    header,
-    tabStrip,
-    ui.col(bodyNodes, { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
-  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+    ...pinnedTop,
+    ui.col(bodyNodes, { gap: "8px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" })
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
 function buildSettingsScreen(state: HackMeState): ExtUiNode {
   const s = state.settings;
   const ig = s.integrations;
+  const debugTargetCid = _selectedCid || (getNonGroupContacts()[0]?.lorebookId ? String(getNonGroupContacts()[0].lorebookId) : "");
   return ui.col([
     ui.row([
-      ui.btn("‹ Back", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.btn("‹ Back", "nav:targets", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px", whiteSpace: "nowrap" } }),
       ui.text("HackMe Settings", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
-    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px", flexShrink: "0" }),
 
     ui.col([
       ui.box([
@@ -2824,8 +3088,10 @@ function buildSettingsScreen(state: HackMeState): ExtUiNode {
         ui.check("opt_slipup", "Slip-Up Detector (\"How did you know?\")", s.slipUpDetector, "settings:toggle", { payload: { key: "slipUpDetector" } }),
         ui.check("opt_vault", "Hidden Vault Photos", s.vaultPhotos, "settings:toggle", { payload: { key: "vaultPhotos" } }),
         ui.check("opt_adult", "Adult Vault Content (18+ gated)", s.adultVaultContent, "settings:toggle", { payload: { key: "adultVaultContent" } }),
-        ui.check("opt_chatbtn", "Messenger status-bar button", s.showChatButton !== false, "settings:toggle", { payload: { key: "showChatButton" } }),
-        ui.check("opt_auto_mid", "Auto-generate at midnight (experimental)", s.autoGenerateMidnight, "settings:toggle", { payload: { key: "autoGenerateMidnight" } })
+        ...(!_adultContent ? [
+          ui.text("NAIPhone Adult Content is currently OFF in phone Settings, so 18+ vault items stay hidden.", { fontSize: "10px", color: "#fbbf24", margin: "2px 0 4px 18px" })
+        ] : []),
+        ui.check("opt_chatbtn", "Messenger status-bar button", s.showChatButton !== false, "settings:toggle", { payload: { key: "showChatButton" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
@@ -2840,6 +3106,7 @@ function buildSettingsScreen(state: HackMeState): ExtUiNode {
 
       ui.box([
         ui.text("Lorebook Data (<<<HACKME_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.text("Exported or pasted data block", { fontSize: "10px", color: "#94a3b8", margin: "0 0 3px" }),
         ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<HACKME_DATA>>> here...", {
           style: { width: "100%", height: "80px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "16px" }
         }),
@@ -2849,11 +3116,33 @@ function buildSettingsScreen(state: HackMeState): ExtUiNode {
         ], { gap: "6px", marginTop: "6px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
-      ui.btn("Wipe All Traces & Purge Vault Images", "wipe:purge", {
-        style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "8px", padding: "8px", fontSize: "11px", fontWeight: "700" }
-      })
-    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
-  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+      ui.btn(_armedConfirm === "wipe:purge" ? "Confirm Purge All?" : "Wipe All Traces & Purge Vault Images", "wipe:purge", {
+        style: {
+          background: _armedConfirm === "wipe:purge" ? "#b91c1c" : "#7f1d1d",
+          color: "#fecaca",
+          border: _armedConfirm === "wipe:purge" ? "1px solid #f87171" : "none",
+          borderRadius: "8px",
+          padding: "8px",
+          fontSize: "11px",
+          fontWeight: "700"
+        }
+      }),
+
+      ui.box([
+        ui.btn(_debugToolsOpen ? "▾ Testing & Debug" : "▸ Testing & Debug", "settings:toggle-debug", {
+          style: { width: "100%", background: "transparent", color: "#94a3b8", border: "none", padding: "2px 0", textAlign: "left", fontSize: "11px", fontWeight: "600" }
+        }),
+        ...(_debugToolsOpen ? [
+          ui.text("Trigger a test Caught Snooping memory block.", { fontSize: "10px", color: "#94a3b8", margin: "4px 0 6px" }),
+          ui.btn(debugTargetCid ? `Simulate Caught (${getContactName(debugTargetCid)})` : "Simulate Caught (No Contacts)", "caught:simulate", {
+            disabled: !debugTargetCid,
+            payload: { contactId: debugTargetCid },
+            style: { width: "100%", background: "#475569", color: "#fecaca", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px", fontWeight: "600" }
+          })
+        ] : [])
+      ], { background: "rgba(15,23,42,0.8)", border: "1px solid rgba(148,163,184,0.2)", borderRadius: "8px", padding: "8px" })
+    ], { gap: "8px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" })
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
 async function pushChatButton(state: HackMeState): Promise<void> {
@@ -2884,23 +3173,38 @@ async function openQuickModal(params: any): Promise<void> {
   const memberIds: string[] = Array.isArray(params?.memberIds) ? params.memberIds.map(String) : [];
   const firstMember = memberIds.find(id => id && id !== _persona.personaId && id !== PROTAGONIST_ID) || "";
   const cid = String(params?.contactId || firstMember || _selectedCid || "");
-  const content: ExtUiNode[] = [];
+  const inner: ExtUiNode[] = [];
   if (!cid) {
-    content.push(ui.text("Open a character chat to inspect HackMe status.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
+    inner.push(ui.text("Open a character chat to inspect HackMe status.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
   } else {
     const dev = ensureDevice(state, _persona.personaId, cid);
-    content.push(ui.text(`${getContactName(cid)} — ${dev.accessLevel.replace("_", " ")}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0 0 4px" }));
-    content.push(ui.text(`Suspicion: ${Math.round(dev.suspicion)}%`, { fontSize: "11px", color: dev.suspicion >= 70 ? "#fca5a5" : "#cbd5e1", margin: "0 0 4px" }));
+    const charName = getContactName(cid);
+    const accessLabel = state.settings.mode === "sandbox"
+      ? "Open (Sandbox)"
+      : (dev.accessLevel === "remote_mirror"
+          ? "Remote Mirror"
+          : (dev.accessLevel === "physical_session" ? "Sneak Peek" : "Locked"));
+    inner.push(ui.text(`${charName} — ${accessLabel}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }));
+    inner.push(ui.text(`Suspicion: ${Math.round(dev.suspicion)}%`, { fontSize: "11px", color: dev.suspicion >= 70 ? "#fca5a5" : "#cbd5e1", margin: "0" }));
     if (dev.pendingSlipUp) {
-      content.push(ui.text(`🤫 Active slip-up cue: "${dev.pendingSlipUp.keyword}"`, { fontSize: "11px", color: "#fde68a", margin: "0 0 4px" }));
+      inner.push(ui.text(`🤫 Active slip-up cue: "${dev.pendingSlipUp.keyword}"`, { fontSize: "11px", color: "#fde68a", margin: "0" }));
     }
     const caught = dev.caughtMemories.filter(m => !m.resolved);
     if (caught.length > 0) {
-      content.push(ui.text(`🚨 Caught memory: ${caught[0].detail}`, { fontSize: "11px", color: "#fecaca", margin: "0 0 4px" }));
+      inner.push(ui.text(`🚨 Caught memory: ${caught[0].detail}`, { fontSize: "11px", color: "#fecaca", margin: "0" }));
+      inner.push(ui.btn("Forgive / Clear Memory", "modal:resolve-caught", {
+        payload: { contactId: cid, memId: caught[0].id },
+        style: { width: "100%", background: "#991b1b", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 8px", fontSize: "11px", fontWeight: "600" }
+      }));
     }
     if (dev.pendingPhishSentTs) {
-      content.push(ui.text("📨 Sync link pending reply...", { fontSize: "10px", color: "#93c5fd", margin: "0 0 4px" }));
+      inner.push(ui.text("📨 Sync link pending reply...", { fontSize: "10px", color: "#93c5fd", margin: "0" }));
     }
+    inner.push(ui.btn(`Open ${charName}'s Phone`, "modal:open-device", {
+      closeModalId: "hackme_quick",
+      payload: { contactId: cid },
+      style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 8px", fontSize: "11px", fontWeight: "700" }
+    }));
   }
   await sendToHost({
     type: "app:open-modal",
@@ -2909,12 +3213,20 @@ async function openQuickModal(params: any): Promise<void> {
     title: "🔓 HackMe Quick Status",
     size: "small",
     replaceExisting: true,
-    content
+    content: [
+      ui.col(inner, {
+        background: "#0f172a",
+        color: "#f8fafc",
+        borderRadius: "8px",
+        padding: "10px",
+        gap: "6px"
+      })
+    ]
   });
 }
 
-async function renderScreen(): Promise<void> {
-  if (!_isOpen) return;
+async function renderScreen(opts?: { resetDrafts?: boolean; forceOpen?: boolean }): Promise<void> {
+  if (!_isOpen && !opts?.forceOpen) return;
   const state = await loadState();
   let root: ExtUiNode;
   if (_screen === "settings") {
@@ -2932,6 +3244,10 @@ async function renderScreen(): Promise<void> {
     windowTitle: "HackMe",
     statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true },
     containerStyle: { background: "#0f172a" },
+    bodyStyle: { flexGrow: "1", overflow: "hidden", display: "flex", flexDirection: "column", minHeight: "0" },
+    ...(_screen === "device" && _selectedCid ? { imageReferenceContactIds: [_selectedCid] } : {}),
+    ...(opts?.resetDrafts ? { resetDrafts: true } : {}),
+    ...(opts?.forceOpen ? { forceOpen: true } : {}),
     root
   });
 }
@@ -2939,6 +3255,16 @@ async function renderScreen(): Promise<void> {
 // ============================================================================
 // Action Dispatcher
 // ============================================================================
+
+function requireConfirm(key: string, label: string): boolean {
+  if (_armedConfirm === key) {
+    _armedConfirm = "";
+    return true;
+  }
+  _armedConfirm = key;
+  toast(`Tap "${label}" again to confirm.`, "warning");
+  return false;
+}
 
 async function handleAppEvent(data: any): Promise<void> {
   const actionId = String(data?.actionId || "");
@@ -2948,6 +3274,18 @@ async function handleAppEvent(data: any): Promise<void> {
 
   if (typeof drafts.vault_hint === "string") _lastVaultHint = drafts.vault_hint;
   if (typeof drafts.lore_block === "string") _loreDataDraft = drafts.lore_block;
+  if (typeof drafts.man_title === "string") _manualTitleDraft = drafts.man_title;
+  if (typeof drafts.man_to === "string") _manualToDraft = drafts.man_to;
+  if (typeof drafts.man_body === "string") _manualBodyDraft = drafts.man_body;
+  if (typeof drafts.man_keywords === "string") _manualKeywordsDraft = drafts.man_keywords;
+  if (typeof drafts.profile_pin === "string") _profilePinDraft = drafts.profile_pin;
+
+  const confirmKey = actionId === "entry:delete"
+    ? `entry:delete:${String(payload.entryId || "")}`
+    : (actionId === "wipe:all" || actionId === "wipe:purge" ? actionId : "");
+  if (_armedConfirm && _armedConfirm !== confirmKey) {
+    _armedConfirm = "";
+  }
 
   if (actionId === "noop") return;
 
@@ -2955,11 +3293,23 @@ async function handleAppEvent(data: any): Promise<void> {
     _screen = "targets";
     _selectedCid = "";
     _statusBanner = "";
-    await renderScreen();
+    _profileEditorOpen = false;
+    _profilePinDraft = "";
+    _lastVaultHint = "";
+    _manualTitleDraft = "";
+    _manualToDraft = "";
+    _manualBodyDraft = "";
+    _manualKeywordsDraft = "";
+    await renderScreen({ resetDrafts: true });
     return;
   }
   if (actionId === "nav:settings") {
     _screen = "settings";
+    await renderScreen();
+    return;
+  }
+  if (actionId === "settings:toggle-debug") {
+    _debugToolsOpen = !_debugToolsOpen;
     await renderScreen();
     return;
   }
@@ -2994,6 +3344,11 @@ async function handleAppEvent(data: any): Promise<void> {
     }
     return;
   }
+  if (actionId === "manual:toggle-open") {
+    _manualCreatorOpen = !_manualCreatorOpen;
+    await renderScreen();
+    return;
+  }
   if (actionId === "manual:cycle-kind") {
     const ord: Array<"note" | "draft" | "search"> = ["note", "draft", "search"];
     _manualKindDraft = ord[(ord.indexOf(_manualKindDraft) + 1) % ord.length];
@@ -3012,7 +3367,7 @@ async function handleAppEvent(data: any): Promise<void> {
       .slice(0, 6);
     const dev = ensureDevice(state, _persona.personaId, cid);
     const nowTs = getNowTs(state);
-    dev.entries.unshift({
+    const newEntry: HackMeEntry = {
       id: nextId("hm_man"),
       kind: _manualKindDraft,
       title,
@@ -3022,16 +3377,81 @@ async function handleAppEvent(data: any): Promise<void> {
       createdAtTs: nowTs,
       secretKeywords: kws,
       adultOnly: false,
-      read: false,
+      read: true,
       pinned: true,
       resolved: false
-    });
+    };
+    if (_manualKindDraft === "draft") {
+      newEntry.toName = safeStr(drafts.man_to || _manualToDraft || _persona.displayName || "Player", 40);
+    } else if (_manualKindDraft === "search") {
+      newEntry.searches = body.split("\n").map(x => safeStr(x, 80)).filter(Boolean).slice(0, 12);
+    }
+    dev.entries.unshift(newEntry);
     _manualTitleDraft = "";
+    _manualToDraft = "";
     _manualBodyDraft = "";
     _manualKeywordsDraft = "";
+    _manualCreatorOpen = false;
     await saveState(state);
     toast("Saved pinned secret.", "success");
+    await renderScreen({ resetDrafts: true });
+    return;
+  }
+  if (actionId === "profile:toggle") {
+    _profileEditorOpen = !_profileEditorOpen;
+    if (_profileEditorOpen && _selectedCid) {
+      _profilePinDraft = ensureProfile(state, _selectedCid).customPin || "";
+    }
     await renderScreen();
+    return;
+  }
+  if (actionId === "profile:cycle") {
+    const cid = String(payload.contactId || _selectedCid);
+    const field = String(payload.field || "");
+    if (!cid) return;
+    const prof = ensureProfile(state, cid);
+    if (field === "securityTier") {
+      const ord: SecurityTier[] = ["low", "mid", "high", "paranoid"];
+      prof.securityTier = ord[(ord.indexOf(prof.securityTier) + 1) % ord.length];
+    } else if (field === "techSavvy") {
+      const ord: TechSavvy[] = ["low", "mid", "high"];
+      prof.techSavvy = ord[(ord.indexOf(prof.techSavvy) + 1) % ord.length];
+    } else if (field === "privacyStyle") {
+      const ord: PrivacyStyle[] = ["open", "guarded", "secretive"];
+      prof.privacyStyle = ord[(ord.indexOf(prof.privacyStyle) + 1) % ord.length];
+    } else {
+      return;
+    }
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    syncDevicePinWithProfile(state, cid, dev);
+    await saveState(state);
+    await renderScreen();
+    return;
+  }
+  if (actionId === "profile:save-pin") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!cid) return;
+    const rawPin = String(drafts.profile_pin !== undefined ? drafts.profile_pin : _profilePinDraft).trim();
+    const digits = rawPin.replace(/[^0-9]/g, "");
+    if (digits.length > 0 && digits.length !== 4 && digits.length !== 6) {
+      toast("Custom PIN must be 4 or 6 digits (or blank for auto).", "warning");
+      return;
+    }
+    const prof = ensureProfile(state, cid);
+    prof.customPin = digits;
+    _profilePinDraft = digits;
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    if (!digits) {
+      const gen = generatePinCode(cid, getEffectiveSecurityTier(state, cid, dev), "", 0);
+      dev.pinCode = gen.pin;
+      dev.pinSource = gen.source;
+      dev.pinGuesses = [];
+    } else {
+      syncDevicePinWithProfile(state, cid, dev);
+    }
+    await saveState(state);
+    toast(digits ? "Saved custom PIN." : "Reset PIN to automatic.", "success");
+    await renderScreen({ resetDrafts: true });
     return;
   }
   if (actionId === "settings:ig") {
@@ -3046,22 +3466,72 @@ async function handleAppEvent(data: any): Promise<void> {
   if (actionId === "lore:export") {
     _loreDataDraft = exportLorebookBlock(state);
     toast("Exported <<<HACKME_DATA>>> block.", "success");
-    await renderScreen();
+    await renderScreen({ resetDrafts: true });
     return;
   }
   if (actionId === "lore:import") {
     const n = importLorebookBlock(state, _loreDataDraft);
+    for (const pid of Object.keys(state.personas)) {
+      const devs = state.personas[pid]?.devices || {};
+      for (const cid of Object.keys(devs)) {
+        syncDevicePinWithProfile(state, cid, devs[cid]);
+      }
+    }
     await saveState(state);
     toast(n > 0 ? `Imported ${n} record(s).` : "No valid <<<HACKME_DATA>>> block found.", n > 0 ? "success" : "warning");
-    await renderScreen();
+    await renderScreen({ resetDrafts: true });
     return;
   }
   if (actionId === "wipe:all") {
+    if (!requireConfirm("wipe:all", "Wipe All")) {
+      await renderScreen();
+      return;
+    }
     await wipeAllTraces(false);
     return;
   }
   if (actionId === "wipe:purge") {
+    if (!requireConfirm("wipe:purge", "Wipe All Traces & Purge Vault Images")) {
+      await renderScreen();
+      return;
+    }
     await wipeAllTraces(true);
+    return;
+  }
+
+  if (actionId === "modal:open-device") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!cid) return;
+    _isOpen = true;
+    _selectedCid = cid;
+    _statusBanner = "";
+    _profileEditorOpen = false;
+    _profilePinDraft = "";
+    _lastVaultHint = "";
+    _manualTitleDraft = "";
+    _manualToDraft = "";
+    _manualBodyDraft = "";
+    _manualKeywordsDraft = "";
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    _screen = isDeviceAccessible(state, dev) ? "device" : "access";
+    await renderScreen({ resetDrafts: true, forceOpen: true });
+    return;
+  }
+
+  if (actionId === "modal:resolve-caught") {
+    const cid = String(payload.contactId || _selectedCid);
+    const memId = String(payload.memId || "");
+    if (!cid) return;
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    for (let i = 0; i < dev.caughtMemories.length; i++) {
+      if (dev.caughtMemories[i].id === memId) dev.caughtMemories[i].resolved = true;
+    }
+    await saveState(state);
+    await pushAllContexts(state);
+    await pushChatButton(state);
+    toast("Memory marked resolved.", "info");
+    await openQuickModal({ contactId: cid });
+    if (_isOpen) await renderScreen();
     return;
   }
 
@@ -3070,12 +3540,34 @@ async function handleAppEvent(data: any): Promise<void> {
     if (!cid) return;
     _selectedCid = cid;
     _statusBanner = "";
+    _profileEditorOpen = false;
+    _profilePinDraft = "";
+    _lastVaultHint = "";
+    _manualTitleDraft = "";
+    _manualToDraft = "";
+    _manualBodyDraft = "";
+    _manualKeywordsDraft = "";
     const dev = ensureDevice(state, _persona.personaId, cid);
     if (isDeviceAccessible(state, dev)) {
       _screen = "device";
     } else {
       _screen = "access";
     }
+    await renderScreen({ resetDrafts: true });
+    return;
+  }
+
+  if (actionId === "device:lock") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!cid) return;
+    const dev = ensureDevice(state, _persona.personaId, cid);
+    dev.accessLevel = "locked";
+    dev.vaultUnlocked = false;
+    dev.accessExpiresAtTs = null;
+    await saveState(state);
+    await pushChatButton(state);
+    _screen = "access";
+    toast("Device locked.", "info");
     await renderScreen();
     return;
   }
@@ -3118,6 +3610,7 @@ async function handleAppEvent(data: any): Promise<void> {
   if (actionId === "access:pin") {
     const cid = String(payload.contactId || _selectedCid);
     const dev = ensureDevice(state, _persona.personaId, cid);
+    syncDevicePinWithProfile(state, cid, dev);
     const nowTs = getNowTs(state);
     if (dev.lockoutUntilTs !== null && nowTs < dev.lockoutUntilTs) {
       toast("Device is locked out.", "warning");
@@ -3143,7 +3636,7 @@ async function handleAppEvent(data: any): Promise<void> {
       }
       await addSuspicion(state, cid, dev, 20, "guessing the passcode on their phone");
     }
-    await renderScreen();
+    await renderScreen({ resetDrafts: true });
     return;
   }
 
@@ -3181,7 +3674,9 @@ async function handleAppEvent(data: any): Promise<void> {
       _screen = "device";
       toast("Sync link accepted! Remote Mirror active.", "success");
     } else {
-      dev.pendingPhishSentTs = getNowTs(state);
+      // Suspicion is applied immediately on refusal, so clear pendingPhishSentTs
+      // to avoid a second +25% penalty when the NPC replies skeptically.
+      dev.pendingPhishSentTs = null;
       await addSuspicion(state, cid, dev, 25, "sending a suspicious device sync link");
       toast("Link refused (+25% suspicion).", "warning");
     }
@@ -3265,6 +3760,10 @@ async function handleAppEvent(data: any): Promise<void> {
   if (actionId === "entry:delete") {
     const cid = String(payload.contactId || _selectedCid);
     const eid = String(payload.entryId || "");
+    if (!requireConfirm(`entry:delete:${eid}`, "Delete")) {
+      await renderScreen();
+      return;
+    }
     const dev = ensureDevice(state, _persona.personaId, cid);
     const idx = dev.entries.findIndex(x => x.id === eid);
     if (idx !== -1) {
@@ -3300,7 +3799,8 @@ async function handleAppEvent(data: any): Promise<void> {
     const cid = String(payload.contactId || _selectedCid);
     const hint = safeStr(drafts.vault_hint || _lastVaultHint, 200);
     _lastVaultHint = "";
-    await generateVaultPhotoEntry(cid, hint, _vaultAdultDraft);
+    const ok = await generateVaultPhotoEntry(cid, hint, _vaultAdultDraft);
+    if (ok) await renderScreen({ resetDrafts: true });
     return;
   }
 
@@ -3389,6 +3889,15 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     return;
   }
 
+  if (type === "rpc:progress") {
+    const pending = _pendingRpcs.get(String(msg.requestId || ""));
+    if (pending && pending.arm) {
+      if (msg.stage === "queued") pending.arm(15 * 60 * 1000);
+      else if (msg.stage === "started") pending.arm(pending.timeoutMs || 15000);
+    }
+    return;
+  }
+
   if (type === "rpc:response") {
     const reqId = String(msg.requestId || "");
     const pending = _pendingRpcs.get(reqId);
@@ -3403,6 +3912,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
   if (type === "app:open") {
     if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = true;
+    _armedConfirm = "";
     if (msg.context && typeof msg.context.adultContentEnabled === "boolean") {
       _adultContent = msg.context.adultContentEnabled;
     }
@@ -3416,6 +3926,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
   if (type === "app:open-settings") {
     if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = true;
+    _armedConfirm = "";
     _screen = "settings";
     await renderScreen();
     return;
@@ -3424,6 +3935,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
   if (type === "app:leave") {
     if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = false;
+    _armedConfirm = "";
     return;
   }
 
@@ -3451,6 +3963,11 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
 
   if (type === "naiphone:narrative:passage") {
     await handleNarrativePassage(msg);
+    return;
+  }
+
+  if (type === "naiphone:thread:messagesRemoved") {
+    await handleMessagesRemoved(msg);
     return;
   }
 
@@ -3498,8 +4015,11 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
       const attendees: string[] = Array.isArray(pl.attendeeIds) ? pl.attendeeIds.map(String) : (pl.contactId ? [String(pl.contactId)] : []);
       for (let j = 0; j < attendees.length; j++) {
         const cid = attendees[j];
-        if (pl.kind === "birthday" && /^[0-9]{2}-[0-9]{2}$/.test(String(pl.monthDay || ""))) {
-          bdays[cid] = String(pl.monthDay);
+        if (pl.kind === "birthday") {
+          const md = /^[0-9]{2}-[0-9]{2}$/.test(String(pl.monthDay || ""))
+            ? String(pl.monthDay)
+            : monthDayFromTs(pl.atTs);
+          if (md) bdays[cid] = md;
         }
         if (pl.title) {
           if (!up[cid]) up[cid] = [];
@@ -3550,7 +4070,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
       } : null
     };
     if (fromId) await sendDirect(fromId, reply);
-    else await sendBusEvent("naiphone:hackme:result", reply);
+    else await emitBusEvent("naiphone:hackme:result", reply);
     return;
   }
 }

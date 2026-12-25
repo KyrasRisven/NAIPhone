@@ -254,6 +254,12 @@ function createHarness(opts = {}) {
             height: 1216,
             seed: 12345,
             status: "idle"
+          },
+          metaExtras: {
+            model: "nai-diffusion-4-5-curated",
+            preciseReference: { images: ["ref1"] },
+            noReferences: false,
+            flexyStyle: "cinematic"
           }
         });
       }
@@ -265,10 +271,10 @@ function createHarness(opts = {}) {
     }
   }
 
-  async function sendToApp(msg) {
+  async function sendToApp(msg, fromId = "chat-simulator-v3") {
     if (!appListener) return;
     const envelope = Object.assign({ protocol: "naiphone-ext/1.0" }, msg);
-    await appListener("chat-simulator-v3", envelope);
+    await appListener(fromId, envelope);
     await flush();
   }
 
@@ -363,7 +369,7 @@ async function runTests() {
     await h.act("target:open", { contactId: "char_mira" });
     await h.act("device:sync", { contactId: "char_mira" });
     assert.equal(h.host.budgetCalls.length, 1, "Sync runs exactly 1 combined call even after 3-day skip");
-    assert.equal(h.host.budgetCalls[0].params.max_tokens, 480, "Sync Today must pass max_tokens");
+    assert.equal(h.host.budgetCalls[0].params.max_tokens, 700, "Sync Today must pass max_tokens");
     assert.equal("maxTokens" in h.host.budgetCalls[0].params, false, "Sync Today must not pass maxTokens");
     assert.ok(h.host.hexConsumeCalls.length >= 1);
     assert.equal(h.host.hexConsumeCalls[0].consume, false, "getHexState MUST use consume: false");
@@ -378,6 +384,12 @@ async function runTests() {
     await h.act("vault:start-gen", { contactId: "char_mira", entryId: vaultEntry.id });
     const reg1 = h.host.rpcCalls.find(c => c.method === "registerGalleryEntry");
     assert.ok(reg1 && reg1.params.visibility === "hidden_thumbnail", "Initial Vault photo must be hidden_thumbnail");
+    const metaNode = findNodeById(h.host.lastRender.root, `nai-meta-${vaultEntry.photo.msgId}`);
+    const metaParsed = JSON.parse(metaNode.text);
+    assert.equal(metaParsed.model, "nai-diffusion-4-5-curated", "Vault bridge card must include metaExtras.model");
+    assert.equal(metaParsed.noReferences, false, "Vault bridge card must preserve metaExtras.noReferences");
+    const flexyNode = findNodeById(h.host.lastRender.root, `nai-flexy-${vaultEntry.photo.msgId}`);
+    assert.ok(collectText(flexyNode).some(t => t.includes("cinematic")), "Vault bridge card must include metaExtras.flexyStyle");
 
     await h.act("vault:save-gallery", { contactId: "char_mira", entryId: vaultEntry.id });
     const regs = h.host.rpcCalls.filter(c => c.method === "registerGalleryEntry");
@@ -392,7 +404,7 @@ async function runTests() {
     // Manual vault photo creation also passes max_tokens (not maxTokens)
     await h.act("vault:new-photo", { contactId: "char_mira" }, { vault_hint: "candid" });
     assert.equal(h.host.budgetCalls.length, 2, "Vault photo creation runs a second budgetGenerate call");
-    assert.equal(h.host.budgetCalls[1].params.max_tokens, 280, "Vault photo creation must pass max_tokens");
+    assert.equal(h.host.budgetCalls[1].params.max_tokens, 360, "Vault photo creation must pass max_tokens");
     assert.equal("maxTokens" in h.host.budgetCalls[1].params, false, "Vault photo creation must not pass maxTokens");
     console.log("PASS 2: Lazy generator, Hex consume:false, Vault bridge card & Gallery bus");
   }
@@ -486,7 +498,11 @@ async function runTests() {
     const syncP = h.act("device:sync", { contactId: "char_mira" });
     await h.flush(6);
     assert.equal(h.host.heldBudget.length, 1);
+    const epochBeforeWipe = h.getState()?.personas?.__PROTAGONIST__?.devices?.char_mira?.controlEpoch || 0;
     await h.act("wipe:all");
+    assert.equal(h.getState()?.personas?.__PROTAGONIST__?.devices?.char_mira?.controlEpoch || 0, epochBeforeWipe, "First wipe:all tap must only arm confirmation");
+    await h.act("wipe:all");
+    assert.ok((h.getState()?.personas?.__PROTAGONIST__?.devices?.char_mira?.controlEpoch || 0) > epochBeforeWipe, "Second wipe:all tap must execute wipe");
     const respond = h.host.heldBudget.shift();
     await respond(true, { text: h.host.budgetReply });
     await syncP;
@@ -560,16 +576,17 @@ async function runTests() {
     await h.act("target:open", { contactId: "char_mira" });
     await h.act("manual:add", { contactId: "char_mira" }, { man_title: "Secret Note", man_body: "She hid the spare key under the blue pot.", man_keywords: "spare key, blue pot" });
     const entry = h.getState().personas.__PROTAGONIST__.devices.char_mira.entries[0];
-    assert.ok(entry && entry.pinned === true && entry.title === "Secret Note" && entry.secretKeywords.includes("blue pot"));
+    assert.ok(entry && entry.pinned === true && entry.read === true && entry.title === "Secret Note" && entry.secretKeywords.includes("blue pot"));
 
     // Simulate caught snooping & verify full Recallr payload shape
     await h.act("caught:simulate", { contactId: "char_mira" });
     const memEv = h.host.busPackets.find(p => p.topic === "naiphone:memory:add");
     assert.ok(memEv && memEv.payload.pairKey === "char_mira|__PROTAGONIST__" && memEv.payload.eventId && memEv.payload.weight === 4);
 
-    // Quick modal opens cleanly
+    // Quick modal opens cleanly with dark surface
     await h.sendToApp({ type: "app:command", appId: "hackme", command: "chat_status_bar", params: { contactId: "char_mira" } });
     assert.ok(h.host.lastModal && h.host.lastModal.modalId === "hackme_quick");
+    assert.equal(h.host.lastModal.content[0].style.background, "#0f172a", "Quick modal must set explicit dark background");
 
     // Game Mode phishing reply follow-up (accept)
     const seeded = h.getState();
@@ -636,7 +653,177 @@ async function runTests() {
     console.log("PASS 11: Audit fixes (visible buttons, 16px inputs, direct query, Planr query, ZWRD guards, memberIds modal, empty-ledger undo)");
   }
 
-  console.log("ALL HACKME HEADLESS TESTS PASSED (11/11)");
+  // 12. Tier 0/1: query fallback emitBusEvent, showChatButton persistence, messagesRemoved cleanup
+  {
+    const h = createHarness();
+    await h.boot();
+    // Query without senderScriptId must emit via emitBusEvent (not throw sendBusEvent ReferenceError)
+    await h.sendToApp({ type: "naiphone:hackme:query", requestId: "rq_fb", characterId: "char_mira" }, "");
+    assert.ok(h.host.busPackets.some(p => p.topic === "naiphone:hackme:result" && p.payload.requestId === "rq_fb"), "Fallback query reply must use emitBusEvent");
+
+    // showChatButton: false persists across fresh harness load
+    await h.open();
+    await h.act("nav:settings");
+    await h.act("settings:toggle", { key: "showChatButton" }, {}, false);
+    assert.equal(h.getState().settings.showChatButton, false);
+    const hReload = createHarness({ initialState: h.getState() });
+    await hReload.boot();
+    assert.equal(hReload.getState().settings.showChatButton, false, "showChatButton must persist across reload");
+    assert.equal(hReload.host.chatButton.enabled, false, "Disabled chat button must stay disabled on reload");
+
+    // naiphone:thread:messagesRemoved prunes dailyBuffer and pendingSlipUp
+    await h.act("nav:targets");
+    await h.act("target:open", { contactId: "char_mira" });
+    await h.act("manual:add", { contactId: "char_mira" }, { man_title: "Diary", man_body: "Hidden sapphire ring", man_keywords: "sapphire ring" });
+    await h.sendToApp({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      characterIds: ["char_mira"],
+      threadId: "__PROTAGONIST___char_mira",
+      msgIds: ["m_del_1"],
+      text: "Alex: Did you see the sapphire ring?",
+      messages: [{ msgId: "m_del_1", senderId: "__PROTAGONIST__", text: "Did you see the sapphire ring?" }]
+    });
+    assert.ok(h.getState().personas.__PROTAGONIST__.devices.char_mira.pendingSlipUp, "Slip-up should arm");
+    assert.equal(h.getState().personas.__PROTAGONIST__.devices.char_mira.dailyBuffer.length, 1);
+    await h.sendToApp({ type: "naiphone:thread:messagesRemoved", threadId: "__PROTAGONIST___char_mira", msgIds: ["m_del_1"] });
+    assert.equal(h.getState().personas.__PROTAGONIST__.devices.char_mira.dailyBuffer.length, 0, "Removed message must be pruned from dailyBuffer");
+    assert.equal(h.getState().personas.__PROTAGONIST__.devices.char_mira.pendingSlipUp, null, "Removed message must clear pendingSlipUp");
+    console.log("PASS 12: emitBusEvent fallback, showChatButton persistence, messagesRemoved cleanup");
+  }
+
+  // 13. Tier 1/2: Hook D "*" player location matching, Mapr toggle, Planr includeAllDay & birthday atTs
+  {
+    const h = createHarness();
+    await h.boot();
+    // Verify Planr query includes includeAllDay: true
+    const planQuery = h.host.busPackets.find(p => p.topic === "naiphone:plans:query");
+    assert.ok(planQuery && planQuery.payload.includeAllDay === true, "Planr query must set includeAllDay: true");
+    // Send Planr birthday using atTs only (Jan 15 => day index 14 => 14 * 1440) before opening Targets
+    await h.sendToApp({
+      type: "naiphone:plans:result",
+      plans: [{ kind: "birthday", title: "Mira's Birthday", attendeeIds: ["char_mira"], atTs: 14 * 1440 }]
+    });
+    await h.open();
+    // Send Hook D "*" player location and matching target location
+    await h.sendToApp({ type: "naiphone:location:invalidated", characterId: "*", locationId: "loc_cafe", locationName: "Cafe" });
+    await h.sendToApp({ type: "naiphone:location:invalidated", characterId: "char_mira", locationId: "loc_cafe", locationName: "Cafe" });
+    await h.act("mode:toggle");
+    await h.act("target:open", { contactId: "char_mira" });
+    assert.ok(collectText(h.host.lastRender.root).some(t => t.includes("Target Awake Nearby")), "Sneak Peek must match player location under '*'");
+    assert.equal(h.getState().personas.__PROTAGONIST__.devices.char_mira.pinCode, "0115", "Birthday PIN must derive 0115 from atTs");
+
+    // Disabling Mapr integration blocks physical window
+    await h.act("nav:settings");
+    await h.act("settings:ig", { key: "mapr" }, {}, false);
+    await h.act("nav:targets");
+    await h.act("target:open", { contactId: "char_mira" });
+    assert.ok(collectText(h.host.lastRender.root).some(t => t.includes("Mapr location integration is off")), "Disabling Mapr toggle must disable Sneak Peek");
+    console.log("PASS 13: Hook D '*' Sneak Peek, Mapr toggle, Planr includeAllDay & birthday atTs");
+  }
+
+  // 14. Tier 1: rpc:progress, cleanedText preference, refused phishing single penalty, resetDrafts
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("target:open", { contactId: "char_mira" });
+    assert.equal(h.host.lastRender.resetDrafts, true, "target:open must send resetDrafts: true");
+
+    // Verify cleanedText is preferred over raw think-tagged text
+    const hClean = createHarness();
+    hClean.host.budgetReply = "<think>planning...</think>{\"note\":{\"title\":\"Clean Note\",\"mood\":\"calm\",\"body\":\"Real body\",\"secretKeywords\":[]}}";
+    const origRpc = hClean.sendToApp;
+    await hClean.boot();
+    await hClean.open();
+    await hClean.act("target:open", { contactId: "char_mira" });
+    hClean.host.holdBudget = true;
+    const sp = hClean.act("device:sync", { contactId: "char_mira" });
+    await hClean.flush(6);
+    const req = hClean.host.rpcCalls.filter(c => c.method === "budgetGenerate");
+    assert.equal(req.length, 1);
+    const respFn = hClean.host.heldBudget.shift();
+    await respFn(true, {
+      text: "<think>broken { json</think>",
+      cleanedText: JSON.stringify({ note: { title: "Cleaned Title", mood: "ok", body: "From cleanedText", secretKeywords: [] } })
+    });
+    await sp;
+    await hClean.flush(6);
+    assert.ok(hClean.getState().personas.__PROTAGONIST__.devices.char_mira.entries.some(e => e.title === "Cleaned Title"), "Must prefer cleanedText");
+
+    // Refused phishing link must NOT double-charge suspicion on skeptical reply
+    await h.act("mode:toggle");
+    const stPh = h.getState();
+    stPh.profiles.char_mira = { securityTier: "low", techSavvy: "high", customPin: "", privacyStyle: "guarded" };
+    const hPh = createHarness({ initialState: stPh });
+    await hPh.boot();
+    await hPh.open();
+    await hPh.act("target:open", { contactId: "char_mira" });
+    for (let i = 0; i < 6; i++) {
+      await hPh.act("access:phish", { contactId: "char_mira" });
+      const d = hPh.getState().personas.__PROTAGONIST__.devices.char_mira;
+      if (d.accessLevel === "locked" && d.suspicion > 0) {
+        assert.equal(d.pendingPhishSentTs, null, "Refused phish must not leave pendingPhishSentTs set");
+        const suspBefore = d.suspicion;
+        await hPh.sendToApp({
+          type: "naiphone:narrative:passage",
+          source: "chat",
+          characterIds: ["char_mira"],
+          text: "Mira: That looks like a scam!",
+          messages: [{ senderId: "char_mira", text: "That looks like a scam!" }]
+        });
+        assert.equal(hPh.getState().personas.__PROTAGONIST__.devices.char_mira.suspicion, suspBefore, "Must not double-charge suspicion");
+        break;
+      }
+      // reset if rolled accepted
+      const s2 = hPh.getState();
+      s2.personas.__PROTAGONIST__.devices.char_mira.accessLevel = "locked";
+      s2.personas.__PROTAGONIST__.devices.char_mira.suspicion = 0;
+      hPh.storyStorage.set("hackme_state_v1", JSON.stringify(s2));
+    }
+    console.log("PASS 14: cleanedText preference, resetDrafts & single phish penalty");
+  }
+
+  // 15. Tier 2/3: Profile editor PIN sync, Search mark-read & two-tap delete, Drafts keywords & pin, Quick Modal open-device
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    await h.act("target:open", { contactId: "char_mira" });
+    await h.act("device:sync", { contactId: "char_mira" });
+
+    // Profile editor cycles securityTier -> mid -> high (6-digit PIN) and syncs dev.pinCode
+    await h.act("profile:toggle");
+    await h.act("profile:cycle", { contactId: "char_mira", field: "securityTier" });
+    await h.act("profile:cycle", { contactId: "char_mira", field: "securityTier" });
+    assert.equal(h.getState().profiles.char_mira.securityTier, "high");
+    assert.equal(h.getState().personas.__PROTAGONIST__.devices.char_mira.pinCode.length, 6, "PIN length must sync immediately with securityTier");
+    await h.act("profile:save-pin", { contactId: "char_mira" }, { profile_pin: "654321" });
+    assert.equal(h.getState().personas.__PROTAGONIST__.devices.char_mira.pinCode, "654321", "Custom PIN must save and sync");
+
+    // Search tab has Mark Read and two-tap Delete
+    await h.act("device:tab", { tab: "search" });
+    const searchEntry = h.getState().personas.__PROTAGONIST__.devices.char_mira.entries.find(e => e.kind === "search");
+    assert.ok(searchEntry);
+    await h.act("entry:read", { contactId: "char_mira", entryId: searchEntry.id });
+    assert.equal(h.getState().personas.__PROTAGONIST__.devices.char_mira.entries.find(e => e.id === searchEntry.id).read, true);
+    await h.act("entry:delete", { contactId: "char_mira", entryId: searchEntry.id });
+    assert.ok(h.getState().personas.__PROTAGONIST__.devices.char_mira.entries.some(e => e.id === searchEntry.id), "First delete tap must only arm confirmation");
+    await h.act("entry:delete", { contactId: "char_mira", entryId: searchEntry.id });
+    assert.ok(!h.getState().personas.__PROTAGONIST__.devices.char_mira.entries.some(e => e.id === searchEntry.id), "Second delete tap must remove entry");
+
+    // Drafts tab shows Pin button and renders cleanly
+    await h.act("device:tab", { tab: "drafts" });
+    assert.ok(collectText(h.host.lastRender.root).some(t => t.includes("Pin")), "Drafts tab must show Pin button");
+
+    // Quick modal Open Phone action renders with forceOpen: true
+    await h.sendToApp({ type: "app:leave" });
+    await h.act("modal:open-device", { contactId: "char_mira" });
+    assert.equal(h.host.lastRender.forceOpen, true, "modal:open-device must pass forceOpen: true");
+    console.log("PASS 15: Profile editor PIN sync, Search actions, two-tap delete, Drafts pin & Quick Modal open");
+  }
+
+  console.log("ALL HACKME HEADLESS TESTS PASSED (15/15)");
 }
 
 runTests().catch(err => {
