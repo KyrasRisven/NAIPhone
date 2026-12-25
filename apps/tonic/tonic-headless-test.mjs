@@ -846,7 +846,7 @@ async function runTests() {
     await h.act("cabinet:apply", { itemId: "custom_gel", contactId: "char_mira", zone: "hips" });
     const eff = h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects[0];
     assert.equal(eff.zone, "hips");
-    assert.ok(h.host.contextSlots.tonic_intimate.body.includes("on hips"));
+    assert.ok(h.host.contextSlots.tonic_intimate.body.includes("on their hips"));
     await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1005, deltaMinutes: 5, clock: { enabled: true, hour: 16, minute: 45, formatted: "16:45" } });
     const mod = h.host.busPackets.filter(p => p.topic === "naiphone:intimacy:setModifier").pop();
     assert.ok(mod && mod.payload.erogenousAdd.includes("hips"), "Chosen intimate topical zone must be added to Pulse erogenousAdd");
@@ -943,7 +943,97 @@ async function runTests() {
     console.log("PASS 15: Existing item links, multi-app cadences, 🔗 description sentences & unlink");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (15/15)");
+  // 16. Per-phase prose sentences (rising/peak/fading + crash), {zone} substitution & <<<TONIC_DATA>>> round-trip
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+
+    // Every built-in item has rising/peak/fading phaseCues, and afterEffect items have crash
+    const risingMatches = scriptBody.match(/rising:\s*"[^"]+"/g) || [];
+    const peakMatches = scriptBody.match(/peak:\s*"[^"]+"/g) || [];
+    const fadingMatches = scriptBody.match(/fading:\s*"[^"]+"/g) || [];
+    const crashMatches = scriptBody.match(/crash:\s*"[^"]+"/g) || [];
+    assert.equal(risingMatches.length, 27, `Expected 27 rising phaseCues, got ${risingMatches.length}`);
+    assert.equal(peakMatches.length, 27, `Expected 27 peak phaseCues, got ${peakMatches.length}`);
+    assert.equal(fadingMatches.length, 27, `Expected 27 fading phaseCues, got ${fadingMatches.length}`);
+    assert.equal(crashMatches.length, 5, `Expected 5 crash phaseCues for afterEffect items, got ${crashMatches.length}`);
+
+    // Coffee prose changes across rising -> peak -> fading -> crash with no [Item • phase] tags
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    const riseBody = h.host.contextSlots.tonic_state.body;
+    assert.ok(!riseBody.includes("•") && !riseBody.includes("[Espresso / Coffee"), "Context must use natural prose, not [Item • phase]");
+    assert.ok(riseBody.includes("first sharp lift of caffeine"), `Expected rising prose, got: ${riseBody}`);
+
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1015, deltaMinutes: 15, clock: { enabled: true, hour: 16, minute: 55, formatted: "16:55" } });
+    const peakBody = h.host.contextSlots.tonic_state.body;
+    assert.ok(peakBody.includes("fully alert and energized from coffee"), `Expected peak prose, got: ${peakBody}`);
+
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1110, deltaMinutes: 95, clock: { enabled: true, hour: 18, minute: 30, formatted: "18:30" } });
+    const fadeBody = h.host.contextSlots.tonic_state.body;
+    assert.ok(fadeBody.includes("starting to wear thin"), `Expected fading prose, got: ${fadeBody}`);
+
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1165, deltaMinutes: 55, clock: { enabled: true, hour: 19, minute: 25, formatted: "19:25" } });
+    const crashBody = h.host.contextSlots.tonic_state.body;
+    assert.ok(crashBody.includes("caffeine crash"), `Expected crash prose after expiry, got: ${crashBody}`);
+
+    // Topical item substitutes {zone} naturally
+    await h.act("cabinet:apply", { itemId: "massage_oil", contactId: "char_mira", zone: "shoulders" });
+    assert.ok(h.host.contextSlots.tonic_state.body.includes("on their shoulders"), "Topical {zone} must substitute chosen spot");
+
+    // Linked external item with phaseCues uses custom prose & {zone}
+    await h.sendToApp({
+      type: "naiphone:tonic:registerItem",
+      requestId: "reg_prose",
+      senderScriptId: "naiphone-ext-pulse",
+      sourceAppId: "pulse",
+      sourceAppName: "Pulse",
+      item: {
+        id: "warming_gel",
+        name: "Warming Gel",
+        emoji: "🔥",
+        tier: "intimate",
+        delivery: "topical",
+        onsetMin: 5,
+        peakMin: 45,
+        fadeMin: 40,
+        defaultZone: "thighs",
+        phaseCues: {
+          rising: "feels a light, tingling warmth beginning to bloom across their {zone}",
+          peak: "feels intense, silky heat pulsing across their {zone}",
+          fading: "still notices a soft flush warming their {zone}"
+        }
+      }
+    });
+    await h.act("cabinet:apply", { itemId: "warming_gel", contactId: "char_mira", zone: "hips" });
+    assert.ok(h.host.contextSlots.tonic_intimate.body.includes("bloom across their hips"), "Linked item phaseCues must substitute {zone}");
+
+    // <<<TONIC_DATA>>> round-trips cue_rising / cue_peak / cue_fading / cue_crash
+    await h.act("lore:import", {}, {
+      lore_block: [
+        "<<<TONIC_DATA>>>",
+        "[ITEM: Prose Elixir]",
+        "id: prose_elixir",
+        "name: Prose Elixir",
+        "tier: grounded",
+        "delivery: consume",
+        "onset: 5",
+        "peak: 20",
+        "fade: 15",
+        "cue: glowing softly",
+        "cue_rising: feels a faint hum starting",
+        "cue_peak: glows warmly with calm focus",
+        "cue_fading: feels the calm hum fading out",
+        "cue_crash: sighs softly as a dull tired dip hits",
+        "<<<END_TONIC_DATA>>>"
+      ].join("\n")
+    });
+    const custom = h.getState().customItems.find(x => x.id === "prose_elixir");
+    assert.ok(custom && custom.phaseCues && custom.phaseCues.rising === "feels a faint hum starting" && custom.phaseCues.crash === "sighs softly as a dull tired dip hits");
+    console.log("PASS 16: Per-phase prose sentences (rising/peak/fading/crash), {zone} substitution & lorebook round-trip");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (16/16)");
 }
 
 runTests().catch(err => {

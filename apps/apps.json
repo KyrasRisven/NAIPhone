@@ -23,7 +23,7 @@
       "id": "needr",
       "name": "Needr",
       "emoji": "🌡️",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "file": "apps/needr/NAIPhone-ExtApp-Needr.naiscript",
       "lorebookDoc": "apps/needr/Needr-Lorebook-Data-Format.md",
       "about": "Needs: hunger, social need, tiredness and more for each character, rising and falling with the phone's clock and the story."
@@ -66,7 +66,7 @@
       "id": "zwrd",
       "name": "ZWRD",
       "emoji": "⏱️",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "file": "apps/zwrd/NAIPhone-ExtApp-ZWRD.naiscript",
       "needsNaiphone": "9.1.12",
       "about": "Stop time: the clock stands still, and only you and the characters you choose can move. Everyone else finds out when time moves again."
@@ -84,7 +84,7 @@
       "id": "tonic",
       "name": "Tonic",
       "emoji": "🧪",
-      "version": "1.8.0",
+      "version": "1.9.0",
       "file": "apps/tonic/NAIPhone-ExtApp-Tonic.naiscript",
       "lorebookDoc": "apps/tonic/Tonic-Lorebook-Data-Format.md",
       "about": "Consumables, drinks, room auras, intoxication, and sleep depth: onset-peak-fade effects, hangovers, and wake checks, with optional adult tonics when adult content is on."
@@ -102,7 +102,7 @@
       "id": "pulse",
       "name": "Pulse",
       "emoji": "💓",
-      "version": "1.5.0",
+      "version": "1.6.0",
       "file": "apps/pulse/NAIPhone-ExtApp-Pulse.naiscript",
       "lorebookDoc": "apps/pulse/Pulse-Lorebook-Data-Format.md",
       "about": "Intimate scenes: arousal, stamina and chemistry for each adult character, so texting and in-person scenes keep their pace.",

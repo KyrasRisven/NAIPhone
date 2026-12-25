@@ -617,7 +617,7 @@ test("1. Registration and manifest", async () => {
     await h.boot();
     assert.ok(h.host.manifest, "manifest should be registered");
     assert.equal(h.host.manifest.appId, "pulse");
-    assert.equal(h.host.manifest.version, "1.5.0");
+    assert.equal(h.host.manifest.version, "1.6.0");
     assert.equal(h.host.manifest.adultOnly, true);
     assert.equal(h.host.manifest.hasSettings, true);
     assert.equal(h.host.manifest.hasBackgroundActivity, true);
@@ -5175,6 +5175,9 @@ test("Pulse 1.5.0: registers 10 pure-Pulse tonics, links 2 hybrids, handles item
     const lnkPkt = packets.find(p => p.topic === "naiphone:tonic:linkItems");
     assert.ok(regPkt, "Pulse must send naiphone:tonic:registerItems on connect");
     assert.equal(regPkt.payload.items.length, 10, `Expected 10 Pulse-owned tonics, got ${regPkt.payload.items.length}`);
+    for (const it of regPkt.payload.items) {
+      assert.ok(it.phaseCues && it.phaseCues.rising && it.phaseCues.peak && it.phaseCues.fading, `Pulse tonic ${it.id} must include rising/peak/fading phaseCues`);
+    }
     assert.ok(lnkPkt, "Pulse must send naiphone:tonic:linkItems on connect");
     const linkedIds = lnkPkt.payload.links.map(l => l.itemId).sort();
     assert.equal(JSON.stringify(linkedIds), JSON.stringify(["haze_incense", "velvet_nectar"]));

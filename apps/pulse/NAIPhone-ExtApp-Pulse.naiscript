@@ -4,19 +4,19 @@ id: naiphone-ext-pulse
 name: NAIPhone ExtApp — Pulse
 createdAt: 1797600000000
 updatedAt: 1798010000000
-version: 1.5.0
+version: 1.6.0
 author: Kyras
 description: Intimate simulation engine external app for NAIPhone. Tracks dual-control arousal, composure, sensitivity, stamina, intimate profiles, pair chemistry, lingering marks, shared sensation links, cross-app integrations, and mode-aware sexting/in-person scene continuity.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Pulse 1.5.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
+// Pulse 1.6.0 — NAIPhone External App (naiphone-ext/1.0, host API 1.13+)
 // Falls back to story-only context on stock NAIPhone 9.1.11 (API 1.12).
 // ============================================================================
 
 const APP_ID = "pulse";
-const APP_VERSION = "1.5.0";
+const APP_VERSION = "1.6.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const SYSTEM_ID = "__SYSTEM__";
@@ -8542,6 +8542,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "warming_gel", name: "Warming Gel", emoji: "🔥", tier: "intimate", delivery: "topical",
       price: 45, onsetMin: 5, peakMin: 45, fadeMin: 40, defaultZone: "thighs",
       cueText: "tingling warmth spreading across applied skin",
+      phaseCues: {
+        rising: "feels a light, tingling warmth beginning to bloom across their {zone}",
+        peak: "feels intense, silky heat pulsing across their {zone}, making every brush of touch vivid",
+        fading: "still notices a soft, lingering flush warming their {zone} as the gel eases"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["sweat sheen", "glossy skin"]
     },
@@ -8557,6 +8562,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "aphrodisiac_tea", name: "Heat-Inducing Tea", emoji: "🫖", tier: "intimate", delivery: "consume",
       price: 80, onsetMin: 20, peakMin: 75, fadeMin: 45,
       cueText: "deep flushing heat pulsing gently through the body",
+      phaseCues: {
+        rising: "feels a slow, unmistakable flush from the tea beginning to warm their chest and skin",
+        peak: "is steeped in deep, restless heat, breath warmer and pulse noticeably quicker",
+        fading: "feels the tea's flushing heat gently subsiding into warm, sensitive calm"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["sweat sheen", "heavy breathing"]
     },
@@ -8573,6 +8583,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "pheromone_mist", name: "Pheromone Mist", emoji: "💜", tier: "intimate", delivery: "aura",
       price: 90, onsetMin: 15, peakMin: 90, fadeMin: 45,
       cueText: "sweet intoxicating scent lowering poise in the room",
+      phaseCues: {
+        rising: "catches a sweet, heady scent hanging in the air that starts to soften their poise",
+        peak: "is enveloped by the intoxicating pheromone mist, finding focus slipping and warmth rising",
+        fading: "notices the sweet mist thinning out, leaving only faint, flushed restlessness behind"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["sweat sheen"]
     },
@@ -8587,6 +8602,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "empathy_draught", name: "Empathy Draught", emoji: "💞", tier: "intimate", delivery: "consume",
       price: 120, onsetMin: 15, peakMin: 60, fadeMin: 45,
       cueText: "faint sympathetic link echoing shared physical warmth",
+      phaseCues: {
+        rising: "feels a strange, fluttering warmth beginning to attune their senses outward",
+        peak: "is linked by a vivid sympathetic warmth that echoes shared physical sensations",
+        fading: "feels the faint shared echo slowly quieting back into their own body"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["glowing markings"]
     },
@@ -8601,6 +8621,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "conductive_serum", name: "Conductive Tingle Serum", emoji: "⚡", tier: "intimate", delivery: "topical",
       price: 65, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "inner_thighs",
       cueText: "electrifying tingle amplifying every vibration and touch",
+      phaseCues: {
+        rising: "feels a sharp, electric shimmer starting to prickle over their {zone}",
+        peak: "feels hyper-aware, electrifying tingles across their {zone} that amplify every vibration and touch",
+        fading: "feels the electric edge softening into a faint, humming warmth along their {zone}"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["glossy skin", "trembling"]
     },
@@ -8616,6 +8641,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "composure_mist", name: "Cooling Composure Mist", emoji: "❄️", tier: "intimate", delivery: "topical",
       price: 50, onsetMin: 3, peakMin: 45, fadeMin: 30, defaultZone: "neck",
       cueText: "cool, crisp relief steadying racing nerves and breath",
+      phaseCues: {
+        rising: "feels a brisk, soothing chill settling over their {zone} as tension eases",
+        peak: "feels cool, crisp, and composed after the mist on their {zone}, breath steady and mind clear",
+        fading: "feels the cooling relief on their {zone} fading back toward ordinary warmth"
+      },
       visualTags: [],
       adultVisualTags: []
     },
@@ -8630,6 +8660,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "edging_elixir", name: "Edge / Frustration Elixir", emoji: "🔒", tier: "intimate", delivery: "consume",
       price: 100, onsetMin: 15, peakMin: 75, fadeMin: 45,
       cueText: "simmering right below the edge with aching, denied sensitivity",
+      phaseCues: {
+        rising: "feels a coiled, restless ache starting to build just beneath the surface",
+        peak: "is simmering right below the edge with aching, denied sensitivity that refuses to tip over",
+        fading: "feels the frustrating edge finally loosening its tight grip, though sensitivity lingers"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["sweat sheen", "heavy breathing"]
     },
@@ -8644,6 +8679,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "sensation_oil", name: "Wax / Sensation Oil", emoji: "🕯️", tier: "intimate", delivery: "topical",
       price: 70, onsetMin: 5, peakMin: 50, fadeMin: 40, defaultZone: "chest",
       cueText: "heightened heat-and-sting contrast across oiled skin",
+      phaseCues: {
+        rising: "feels heightened heat beginning to sharpen every sensation over their {zone}",
+        peak: "feels intense heat-and-sting contrast radiating across their oiled {zone}",
+        fading: "feels the sharp contrast across their {zone} mellowing into a warm, tender glow"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["glossy skin", "sweat sheen"]
     },
@@ -8659,6 +8699,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "resonance_draught", name: "Resonance Draught", emoji: "⛓️", tier: "intimate", delivery: "consume",
       price: 130, onsetMin: 15, peakMin: 60, fadeMin: 45,
       cueText: "one-way sympathetic resonance echoing intense sensations",
+      phaseCues: {
+        rising: "feels an eerie, tingling resonance beginning to tune their nerves to another person",
+        peak: "is caught in vivid sympathetic resonance, echoing intense sensations as if they were their own",
+        fading: "feels the resonant echo thinning out, leaving faint phantom warmth behind"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["glowing markings"]
     },
@@ -8681,6 +8726,11 @@ const PULSE_TONIC_ITEMS: PulseTonicDef[] = [
       id: "siren_perfume", name: "Siren Whisper Perfume", emoji: "🌹", tier: "intimate", delivery: "topical",
       price: 75, onsetMin: 5, peakMin: 75, fadeMin: 45, defaultZone: "neck",
       cueText: "heady floral perfume heightening response to close whispers",
+      phaseCues: {
+        rising: "feels the heady floral scent from their {zone} starting to sharpen their awareness of quiet voices",
+        peak: "is drawn closely into the lush floral perfume on their {zone}, responding vividly to soft whispers",
+        fading: "carries only the delicate last trace of floral perfume on their {zone}"
+      },
       visualTags: ["flushed cheeks"],
       adultVisualTags: ["blush"]
     },

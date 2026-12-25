@@ -4,7 +4,7 @@ id: naiphone-ext-zwrd
 name: NAIPhone ExtApp — ZWRD
 createdAt: 1797984000000
 updatedAt: 1797984000000
-version: 1.1.0
+version: 1.2.0
 author: Kyras
 description: Stops time on the phone. The clock stands still, nobody texts, posts or calls, and only the characters that you choose can move. The story and the chats know it. Needs NAIPhone 9.1.12 or newer.
 memoryLimit: 8
@@ -24,7 +24,7 @@ memoryLimit: 8
 // somebody frozen. Real seconds would run out before the player finished typing.
 
 const APP_ID = "zwrd";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 const APP_PROTOCOL = "naiphone-ext/1.0";
 const APP_API_VERSION = "1.19";
 const HOOKS_API_VERSION = "1.9";
@@ -268,6 +268,11 @@ const ZWRD_TONIC_ITEMS = [
         peakMin: 120,
         fadeMin: 60,
         cueText: "anchored against frozen time with an eerie sense of temporal flow",
+        phaseCues: {
+            rising: "feels a crisp, humming weight settling over their senses as time begins to feel thin around them",
+            peak: "is firmly anchored against frozen time, acutely aware of every stillness and motion around them",
+            fading: "feels the temporal anchor slipping loose as the ordinary rush of time closes back in"
+        },
         visualTags: []
     }
 ];

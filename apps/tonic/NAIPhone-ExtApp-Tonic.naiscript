@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.8.0
+version: 1.9.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.8.0";
+const APP_VERSION = "1.9.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -41,6 +41,7 @@ const MAX_APPLIED_PASSAGES = 60;
 const LARGE_SKIP_MIN = 120;
 const GROGGY_MIN = 25;
 const CUE_TTL_MIN = 15;
+const CRASH_CUE_MIN = 60;
 const BATH_WASH_RE = /\b(?:bath|bathroom|shower|spa|pool|swim|swimming|hot tub|tub)\b/i;
 
 // ============================================================================
@@ -73,6 +74,20 @@ type ItemLinkSubscriber = {
 };
 type ScreenId = "dashboard" | "detail" | "cabinet" | "settings";
 
+type PhaseCues = {
+  rising: string;
+  peak: string;
+  fading: string;
+  crash?: string;
+};
+
+type CrashCueRecord = {
+  itemId: string;
+  text: string;
+  adultOnly: boolean;
+  expiresAtTs: number;
+};
+
 type TonicCatalogItem = {
   id: string;
   name: string;
@@ -90,6 +105,7 @@ type TonicCatalogItem = {
   hungerDelta?: number;
   hangoverReliefMin?: number;
   cueText: string;
+  phaseCues?: PhaseCues;
   visualTags: string[];
   adultVisualTags?: string[];
   pulse?: {
@@ -161,6 +177,7 @@ type CharTonicRecord = {
   activeEffects: ActiveSubstance[];
   frozenBank: FrozenBankItem[];
   pendingCue: { text: string; adultOnly: boolean; expiresAtTs: number } | null;
+  crashCues?: CrashCueRecord[];
   controlEpoch: number;
   lastManualClearEpoch: number;
 };
@@ -285,129 +302,259 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
   {
     id: "drink_light", name: "Light Drink (Beer/Cider)", emoji: "🍺", tier: "drink", delivery: "drink",
     price: 15, onsetMin: 15, peakMin: 40, fadeMin: 35, intoxDelta: 14,
-    cueText: "lightly buzzed from a drink", visualTags: ["light blush"]
+    cueText: "lightly buzzed from a drink", visualTags: ["light blush"],
+    phaseCues: {
+      rising: "feels a light warmth from a drink starting to loosen their shoulders",
+      peak: "has a pleasant, easy buzz that makes them a little warmer and more talkative",
+      fading: "feels the light buzz from their drink mellowing out into a mild lull"
+    }
   },
   {
     id: "drink_standard", name: "Wine / Cocktail", emoji: "🍷", tier: "drink", delivery: "drink",
     price: 25, onsetMin: 15, peakMin: 50, fadeMin: 45, intoxDelta: 22,
-    cueText: "warmed and loosened by a cocktail", visualTags: ["blush"]
+    cueText: "warmed and loosened by a cocktail", visualTags: ["blush"],
+    phaseCues: {
+      rising: "feels the warmth of wine or a cocktail beginning to ease their composure",
+      peak: "is thoroughly warmed and loosened by a cocktail, smiling more easily with a softer filter",
+      fading: "feels the cocktail buzz gradually receding, leaving a lingering warmth behind"
+    }
   },
   {
     id: "drink_strong", name: "Neat Spirit / Shot", emoji: "🥃", tier: "drink", delivery: "drink",
     price: 40, onsetMin: 10, peakMin: 55, fadeMin: 55, intoxDelta: 34,
-    cueText: "hit by a strong wave of alcohol", visualTags: ["drunk", "blush"]
+    cueText: "hit by a strong wave of alcohol", visualTags: ["drunk", "blush"],
+    phaseCues: {
+      rising: "feels the sharp burn of a strong spirit hitting fast and flushing their face",
+      peak: "is hit hard by the strong alcohol, moving looser with heavier warmth in their head",
+      fading: "feels the heavy edge of the strong drink slowly easing, though their head stays fuzzy"
+    }
   },
   {
     id: "drink_bubbly", name: "Champagne / Bubbly", emoji: "🍾", tier: "drink", delivery: "drink",
     price: 30, onsetMin: 5, peakMin: 30, fadeMin: 30, intoxDelta: 16,
-    cueText: "light-headed and bubbly from sparkling wine", visualTags: ["light blush"]
+    cueText: "light-headed and bubbly from sparkling wine", visualTags: ["light blush"],
+    phaseCues: {
+      rising: "feels the crisp fizz of champagne lifting swiftly to their head",
+      peak: "is light-headed, giggly, and effervescent from sparkling wine",
+      fading: "feels the sparkling buzz tapering off softly into a mellow calm"
+    }
   },
   {
     id: "drink_spiked_warm", name: "Hot Toddy / Spiked Cocoa", emoji: "🍵", tier: "drink", delivery: "drink",
     price: 28, onsetMin: 15, peakMin: 45, fadeMin: 40, intoxDelta: 15, sleepDepthDelta: 18,
-    cueText: "cozily warmed and drowsy from a spiked hot drink", visualTags: ["blush", "relaxed"]
+    cueText: "cozily warmed and drowsy from a spiked hot drink", visualTags: ["blush", "relaxed"],
+    phaseCues: {
+      rising: "feels cozy heat from a spiked hot drink spreading slowly through their chest",
+      peak: "is deeply cozy, flushed, and comfortably drowsy from the spiked hot drink",
+      fading: "feels the comforting warmth of the hot toddy easing into gentle sleepiness"
+    }
   },
   // Grounded (all-ages)
   {
     id: "coffee", name: "Espresso / Coffee", emoji: "☕", tier: "grounded", delivery: "consume",
     price: 15, onsetMin: 10, peakMin: 90, fadeMin: 60, sleepDepthDelta: -30, afterEffect: "crash",
-    cueText: "alert and caffeinated", visualTags: []
+    cueText: "alert and caffeinated", visualTags: [],
+    phaseCues: {
+      rising: "feels the first sharp lift of caffeine beginning to clear the fog from their head",
+      peak: "is fully alert and energized from coffee, thinking quickly with brisk focus",
+      fading: "feels the coffee's crisp edge starting to wear thin, with slight fatigue creeping back in",
+      crash: "is hit by a caffeine crash, feeling noticeably sluggish, unfocused, and heavier-lidded"
+    }
   },
   {
     id: "energy_drink", name: "Energy Drink", emoji: "⚡", tier: "grounded", delivery: "consume",
     price: 25, onsetMin: 10, peakMin: 120, fadeMin: 60, sleepDepthDelta: -45, afterEffect: "crash",
-    cueText: "wired and jittery with caffeine", visualTags: []
+    cueText: "wired and jittery with caffeine", visualTags: [],
+    phaseCues: {
+      rising: "feels a sudden surge of stimulants kicking in, heart beating a touch faster",
+      peak: "is wired, restless, and slightly jittery on a strong energy drink buzz",
+      fading: "feels the wired rush sputtering out, leaving tense restlessness behind",
+      crash: "crashes hard from the energy drink, drained, irritable, and fighting heavy exhaustion"
+    }
   },
   {
     id: "chamomile_tea", name: "Chamomile Tea", emoji: "🍵", tier: "grounded", delivery: "consume",
     price: 12, onsetMin: 15, peakMin: 60, fadeMin: 45, sleepDepthDelta: 22,
-    cueText: "warm, relaxed, and softly sleepy", visualTags: ["relaxed"]
+    cueText: "warm, relaxed, and softly sleepy", visualTags: ["relaxed"],
+    phaseCues: {
+      rising: "feels gentle floral warmth from chamomile tea beginning to untangle their tension",
+      peak: "is warm, relaxed, and softly sleepy after the chamomile tea",
+      fading: "feels the tea's drowsy calm softening into quiet, rested comfort"
+    }
   },
   {
     id: "electrolytes", name: "Water & Electrolytes", emoji: "💧", tier: "grounded", delivery: "consume",
     price: 10, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 120,
-    cueText: "rehydrated and clearing up", visualTags: []
+    cueText: "rehydrated and clearing up", visualTags: [],
+    phaseCues: {
+      rising: "feels cool hydration beginning to soothe dryness and dullness",
+      peak: "is refreshed, rehydrated, and noticeably clearer-headed",
+      fading: "has settled comfortably back to baseline after rehydrating"
+    }
   },
   {
     id: "tonic_broth", name: "Warm Broth & Snacks", emoji: "🍲", tier: "grounded", delivery: "consume",
     price: 18, onsetMin: 5, peakMin: 30, fadeMin: 30, hangoverReliefMin: 45,
-    cueText: "comforted and steadied by a warm snack", visualTags: []
+    cueText: "comforted and steadied by a warm snack", visualTags: [],
+    phaseCues: {
+      rising: "feels a comforting warmth settling into their stomach from the broth and snacks",
+      peak: "is steadied, grounded, and quietly comforted by the warm food",
+      fading: "feels the cozy fullness from the warm snack gradually fading into normal comfort"
+    }
   },
   {
     id: "massage_oil", name: "Warm Massage Oil", emoji: "🧴", tier: "grounded", delivery: "topical",
     price: 30, onsetMin: 5, peakMin: 45, fadeMin: 45, defaultZone: "back",
-    cueText: "skin slick and warm with soothing massage oil", visualTags: ["glossy skin"]
+    cueText: "skin slick and warm with soothing massage oil", visualTags: ["glossy skin"],
+    phaseCues: {
+      rising: "feels warm oil beginning to slick and soften the skin on their {zone}",
+      peak: "has warm, slick skin on their {zone} with knotted tension melting away",
+      fading: "still feels faint soothing warmth lingering over their {zone} as the oil absorbs"
+    }
   },
   {
     id: "scented_candle", name: "Calming Scented Candle", emoji: "🕯️", tier: "grounded", delivery: "aura",
     price: 25, onsetMin: 10, peakMin: 120, fadeMin: 30,
-    cueText: "soothed by warm scented candlelight in the room", visualTags: []
+    cueText: "soothed by warm scented candlelight in the room", visualTags: [],
+    phaseCues: {
+      rising: "notices the soft, soothing scent of the candle beginning to fill the air",
+      peak: "is calmed and grounded by the warm, fragrant candlelight hanging in the room",
+      fading: "catches only the faint last wisp of the candle's soothing scent as it clears"
+    }
   },
   {
     id: "sleep_aid", name: "Sleep Aid / Melatonin", emoji: "💊", tier: "grounded", delivery: "consume",
     price: 20, onsetMin: 20, peakMin: 120, fadeMin: 60, sleepDepthDelta: 38, afterEffect: "mild_hangover",
-    cueText: "heavy-lidded and drifting steadily toward sleep", visualTags: ["sleepy"]
+    cueText: "heavy-lidded and drifting steadily toward sleep", visualTags: ["sleepy"],
+    phaseCues: {
+      rising: "feels a slow, unmistakable heaviness beginning to settle behind their eyes",
+      peak: "is heavily drowsy and blinking slowly, pulled steadily toward deep sleep",
+      fading: "feels the sleep aid loosening its hold, leaving muffled, slow-moving grogginess",
+      crash: "is left with a foggy sleep-aid hangover, slow to focus with a dull, heavy head"
+    }
   },
   {
     id: "ginger_tea", name: "Ginger Mint Tea", emoji: "🫚", tier: "grounded", delivery: "consume",
     price: 12, onsetMin: 10, peakMin: 40, fadeMin: 30, hangoverReliefMin: 90,
-    cueText: "settled stomach and fresh, clear breath", visualTags: []
+    cueText: "settled stomach and fresh, clear breath", visualTags: [],
+    phaseCues: {
+      rising: "feels a crisp, spicy warmth from ginger mint tea easing into their throat",
+      peak: "has a settled stomach, fresh cool breath, and a steadier head",
+      fading: "retains only a faint cooling trace of mint as the tea settles"
+    }
   },
   {
     id: "cool_compress", name: "Cool Compress / Ice Pack", emoji: "🧊", tier: "grounded", delivery: "topical",
     price: 10, onsetMin: 3, peakMin: 25, fadeMin: 20, defaultZone: "forehead", sleepDepthDelta: -25, hangoverReliefMin: 60,
-    cueText: "cooled and sharpened by a cold compress on the skin", visualTags: []
+    cueText: "cooled and sharpened by a cold compress on the skin", visualTags: [],
+    phaseCues: {
+      rising: "winces softly at the brisk chill touching their {zone}",
+      peak: "feels sharply cooled, clearer, and more awake from the cold compress on their {zone}",
+      fading: "feels the chill on their {zone} warming back toward room temperature"
+    }
   },
   {
     id: "hearty_meal", name: "Hearty Meal", emoji: "🍳", tier: "grounded", delivery: "consume",
     price: 35, onsetMin: 15, peakMin: 60, fadeMin: 45, hangoverReliefMin: 90, sleepDepthDelta: 12,
-    cueText: "full, content, and comfortably slowed by a hearty meal", visualTags: ["relaxed"]
+    cueText: "full, content, and comfortably slowed by a hearty meal", visualTags: ["relaxed"],
+    phaseCues: {
+      rising: "starts to feel pleasantly full and steadied as the hearty meal settles",
+      peak: "is thoroughly full, content, and comfortably slowed by the hearty meal",
+      fading: "feels the heavy fullness easing off into steady, satisfied energy"
+    }
   },
   {
     id: "citrus_diffuser", name: "Crisp Citrus Diffuser", emoji: "🍊", tier: "grounded", delivery: "aura",
     price: 25, onsetMin: 10, peakMin: 120, fadeMin: 30, sleepDepthDelta: -15,
-    cueText: "refreshed and perked up by bright citrus scent in the room", visualTags: []
+    cueText: "refreshed and perked up by bright citrus scent in the room", visualTags: [],
+    phaseCues: {
+      rising: "catches a bright, zesty hint of citrus beginning to freshen the room",
+      peak: "feels perked up and crisp from the lively citrus aroma in the air",
+      fading: "notices the bright citrus scent softening back into ordinary air"
+    }
   },
   // Fantasy (opt-in toggle)
   {
     id: "stamina_tonic", name: "Stamina Tonic", emoji: "✨", tier: "fantasy", delivery: "consume",
     price: 60, onsetMin: 5, peakMin: 120, fadeMin: 60, sleepDepthDelta: -50, hangoverReliefMin: 240,
-    cueText: "brimming with clear magical stamina", visualTags: []
+    cueText: "brimming with clear magical stamina", visualTags: [],
+    phaseCues: {
+      rising: "feels a cool sparkle of arcane vitality spreading outward through their limbs",
+      peak: "is brimming with effortless, clear-headed magical stamina and sharp endurance",
+      fading: "feels the tonic's bright arcane reserve slowly ebbing back toward normal energy"
+    }
   },
   {
     id: "slumber_mist", name: "Slumber Mist", emoji: "🌫️", tier: "fantasy", delivery: "aura",
     price: 75, onsetMin: 10, peakMin: 90, fadeMin: 45, sleepDepthDelta: 45,
-    cueText: "heavy dreamy mist tugging eyelids shut", visualTags: ["sleepy", "half-closed eyes"]
+    cueText: "heavy dreamy mist tugging eyelids shut", visualTags: ["sleepy", "half-closed eyes"],
+    phaseCues: {
+      rising: "breathes in the first velvety wisps of slumber mist, eyelids growing noticeably heavier",
+      peak: "is weighed down by thick dreamy mist that keeps tugging their eyes shut",
+      fading: "feels the drowsy mist thinning out, leaving soft, half-awake languor behind"
+    }
   },
   {
     id: "fae_wine", name: "Fae / Ambrosia Wine", emoji: "🍷", tier: "fantasy", delivery: "drink",
     price: 85, onsetMin: 10, peakMin: 75, fadeMin: 50, intoxDelta: 30, afterEffect: "mild_hangover",
-    cueText: "floating in honeyed magical euphoria from fae wine", visualTags: ["flushed cheeks", "dreamy eyes"]
+    cueText: "floating in honeyed magical euphoria from fae wine", visualTags: ["flushed cheeks", "dreamy eyes"],
+    phaseCues: {
+      rising: "feels sweet, shimmering warmth from the fae wine blooming rapidly behind their eyes",
+      peak: "is floating in honeyed, dreamy euphoria from the fae wine, everything feeling slightly unreal",
+      fading: "feels the shimmering glamour of the fae wine dimming, pulling them back toward the ground",
+      crash: "aches with a strange, crystalline after-headache as the fae wine's spell finishes fading"
+    }
   },
   {
     id: "clarity_draught", name: "Clarity / Sobriety Draught", emoji: "💧", tier: "fantasy", delivery: "consume",
     price: 65, onsetMin: 3, peakMin: 45, fadeMin: 30, intoxDelta: -60, sleepDepthDelta: -40, hangoverReliefMin: 360,
-    cueText: "snapped into razor-sharp, sober clarity", visualTags: []
+    cueText: "snapped into razor-sharp, sober clarity", visualTags: [],
+    phaseCues: {
+      rising: "feels an icy rush snapping up their spine as haze rapidly burns away",
+      peak: "is crystal-clear, sober, and sharply focused with every thought cutting cleanly",
+      fading: "settles down from razor-sharp magic into calm, steady lucidity"
+    }
   },
   {
     id: "candor_elixir", name: "Truth / Candor Elixir", emoji: "🔮", tier: "fantasy", delivery: "consume",
     price: 95, onsetMin: 15, peakMin: 60, fadeMin: 30,
-    cueText: "unguarded and compelled to answer honestly without deflecting", visualTags: []
+    cueText: "unguarded and compelled to answer honestly without deflecting", visualTags: [],
+    phaseCues: {
+      rising: "feels their usual hesitation loosening, blunt truths rising more easily to the tip of their tongue",
+      peak: "feels completely unguarded and compelled to answer honestly instead of deflecting",
+      fading: "feels their mental guard slowly knitting back together, though candor still slips out easily"
+    }
   },
   {
     id: "dreamweaver_incense", name: "Dreamweaver Incense", emoji: "🌙", tier: "fantasy", delivery: "aura",
     price: 70, onsetMin: 10, peakMin: 90, fadeMin: 45, sleepDepthDelta: 25,
-    cueText: "drifting into vivid, suggestible half-sleep from dreamy incense", visualTags: ["sleepy", "dreamy eyes"]
+    cueText: "drifting into vivid, suggestible half-sleep from dreamy incense", visualTags: ["sleepy", "dreamy eyes"],
+    phaseCues: {
+      rising: "feels the hazy, moonlit incense softening the edges of the room into a daydream",
+      peak: "is drifting in vivid, dreamy half-sleep under the thick incense, thoughts flowing fluidly",
+      fading: "feels the dreamlike haze slowly lifting, leaving distant, sleepy afterimages"
+    }
   },
   {
     id: "alchemical_balm", name: "Alchemical Soothing Balm", emoji: "🍃", tier: "fantasy", delivery: "topical",
     price: 55, onsetMin: 5, peakMin: 60, fadeMin: 40, defaultZone: "shoulders", sleepDepthDelta: -15,
-    cueText: "muscle tension melting away under cool alchemical balm", visualTags: ["relaxed"]
+    cueText: "muscle tension melting away under cool alchemical balm", visualTags: ["relaxed"],
+    phaseCues: {
+      rising: "feels a cool herbal tingle beginning to sink into their {zone}",
+      peak: "feels deep ache and stiffness melting completely out of their {zone} under the balm",
+      fading: "feels a lingering lightness around their {zone} as the balm's magic fades"
+    }
   },
   {
     id: "bravado_vial", name: "Liquid Courage / Bravado Vial", emoji: "🫧", tier: "fantasy", delivery: "consume",
     price: 60, onsetMin: 5, peakMin: 45, fadeMin: 30, afterEffect: "crash",
-    cueText: "bold, outspoken, and unbothered by hesitation", visualTags: []
+    cueText: "bold, outspoken, and unbothered by hesitation", visualTags: [],
+    phaseCues: {
+      rising: "feels a bright spark of nerves-erasing confidence warming their chest",
+      peak: "is bold, outspoken, and fearless, brushing past hesitation without a second thought",
+      fading: "feels that borrowed swagger thinning out as quiet second-guessing returns",
+      crash: "feels a sudden rebound dip after the bravado vial fades, suddenly drained and self-conscious"
+    }
   },
   // Intimate hybrids (3-check adult gate + adultItemsEnabled; pure-Pulse intimate tonics are registered by Pulse)
   {
@@ -415,14 +562,24 @@ const BUILTIN_CATALOG: TonicCatalogItem[] = [
     price: 85, onsetMin: 15, peakMin: 65, fadeMin: 45, intoxDelta: 12,
     cueText: "warm, syrupy flush melting caution and heightening touch",
     visualTags: ["flushed cheeks", "blush"],
-    adultVisualTags: ["sweat sheen"]
+    adultVisualTags: ["sweat sheen"],
+    phaseCues: {
+      rising: "feels a slow, syrupy heat from the nectar beginning to flush their skin and soften caution",
+      peak: "is steeped in warm, velvet heat that melts away restraint and makes every touch feel vivid",
+      fading: "feels the nectar's syrupy rush mellowing into a lingering, sensitive warmth"
+    }
   },
   {
     id: "haze_incense", name: "Haze / Trance Incense", emoji: "🌀", tier: "intimate", delivery: "aura",
     price: 95, onsetMin: 15, peakMin: 90, fadeMin: 45, sleepDepthDelta: 15,
     cueText: "heavy, velvety haze softening focus into dreamy suggestibility",
     visualTags: ["flushed cheeks", "half-closed eyes"],
-    adultVisualTags: ["glazed eyes"]
+    adultVisualTags: ["glazed eyes"],
+    phaseCues: {
+      rising: "feels a sweet, velvety haze beginning to cloud sharp focus and slow their breath",
+      peak: "is wrapped in heavy, dreamy trance incense that softens judgment and leaves their gaze hazy",
+      fading: "feels the thick incense haze slowly parting, leaving behind flushed, unfocused languor"
+    }
   }
 ];
 
@@ -664,6 +821,7 @@ function defaultCharRecord(): CharTonicRecord {
     activeEffects: [],
     frozenBank: [],
     pendingCue: null,
+    crashCues: [],
     controlEpoch: 0,
     lastManualClearEpoch: 0
   };
@@ -1089,6 +1247,19 @@ function sanitizeLinkedItem(raw: any, src: { appId: string; appName: string; scr
     item.adultVisualTags = raw.adultVisualTags.map((x: any) => safeStr(x, 40)).filter(Boolean).slice(0, 6);
   }
   if (raw.pulse && typeof raw.pulse === "object") item.pulse = raw.pulse;
+  const pcRaw = (raw.phaseCues && typeof raw.phaseCues === "object") ? raw.phaseCues : null;
+  const cRising = safeStr(pcRaw?.rising || raw.cueRising || "", 200);
+  const cPeak = safeStr(pcRaw?.peak || raw.cuePeak || "", 200);
+  const cFading = safeStr(pcRaw?.fading || raw.cueFading || "", 200);
+  const cCrash = safeStr(pcRaw?.crash || raw.cueCrash || "", 200);
+  if (cRising || cPeak || cFading || cCrash) {
+    item.phaseCues = {
+      rising: cRising || `is starting to feel ${item.cueText}`,
+      peak: cPeak || `is ${item.cueText}`,
+      fading: cFading || `feels the ${name} wearing off, with only faint traces lingering`
+    };
+    if (cCrash) item.phaseCues.crash = cCrash;
+  }
   return item;
 }
 
@@ -1354,6 +1525,12 @@ function serializeCustomItemLines(item: TonicCatalogItem): string[] {
   if (item.hangoverReliefMin) lines.push(`hangover_relief: ${item.hangoverReliefMin}`);
   if (item.afterEffect && item.afterEffect !== "none") lines.push(`after_effect: ${item.afterEffect}`);
   if (item.cueText) lines.push(`cue: ${item.cueText}`);
+  if (item.phaseCues) {
+    if (item.phaseCues.rising) lines.push(`cue_rising: ${item.phaseCues.rising}`);
+    if (item.phaseCues.peak) lines.push(`cue_peak: ${item.phaseCues.peak}`);
+    if (item.phaseCues.fading) lines.push(`cue_fading: ${item.phaseCues.fading}`);
+    if (item.phaseCues.crash) lines.push(`cue_crash: ${item.phaseCues.crash}`);
+  }
   if (Array.isArray(item.visualTags) && item.visualTags.length > 0) lines.push(`visual_tags: ${item.visualTags.join(", ")}`);
   if (Array.isArray(item.adultVisualTags) && item.adultVisualTags.length > 0) lines.push(`adult_visual_tags: ${item.adultVisualTags.join(", ")}`);
   const pu = item.pulse;
@@ -1475,6 +1652,18 @@ function parseCustomItemSection(cur: Record<string, string>, headerName: string)
   if (ae === "crash" || ae === "mild_hangover" || ae === "none") item.afterEffect = ae;
   const adultTags = parseCsvList(cur.adult_visual_tags || cur.adultvisualtags || "", 6);
   if (adultTags.length > 0) item.adultVisualTags = adultTags;
+  const cRising = safeStr(cur.cue_rising || cur.cuerising || "", 200);
+  const cPeak = safeStr(cur.cue_peak || cur.cuepeak || "", 200);
+  const cFading = safeStr(cur.cue_fading || cur.cuefading || "", 200);
+  const cCrash = safeStr(cur.cue_crash || cur.cuecrash || "", 200);
+  if (cRising || cPeak || cFading || cCrash) {
+    item.phaseCues = {
+      rising: cRising || `is starting to feel ${item.cueText}`,
+      peak: cPeak || `is ${item.cueText}`,
+      fading: cFading || `feels the ${name} wearing off, with only faint traces lingering`
+    };
+    if (cCrash) item.phaseCues.crash = cCrash;
+  }
 
   const pulse: NonNullable<TonicCatalogItem["pulse"]> = {};
   let hasPulse = false;
@@ -2167,6 +2356,32 @@ async function emitTonicSnapshot(cid: string, rec: CharTonicRecord): Promise<voi
 // Context Injection, Visual Tags, and Chat Button
 // ============================================================================
 
+function formatEffectProse(
+  name: string,
+  item: TonicCatalogItem,
+  phase: "rising" | "peak" | "fading",
+  opts: { zone?: string; aware?: boolean } = {}
+): string {
+  const zoneLabel = opts.zone ? formatZoneLabel(opts.zone) : "";
+  const pc = item.phaseCues;
+  let clause = pc && pc[phase] ? String(pc[phase]).trim() : "";
+  if (clause) {
+    if (clause.indexOf("{zone}") !== -1) {
+      clause = clause.split("{zone}").join(zoneLabel || "applied skin");
+    } else if (zoneLabel) {
+      clause = `${clause} on ${zoneLabel}`;
+    }
+  } else {
+    const zSuffix = zoneLabel ? ` on their ${zoneLabel}` : "";
+    if (phase === "rising") clause = `is starting to feel ${item.cueText}${zSuffix}`;
+    else if (phase === "peak") clause = `is ${item.cueText}${zSuffix}`;
+    else clause = `feels the ${item.name} wearing off, with only faint traces of ${item.cueText}${zSuffix}`;
+  }
+  clause = clause.replace(/[.!?]+$/, "");
+  const unawareTag = opts.aware === false ? " (unaware of what caused it)" : "";
+  return `${name} ${clause}${unawareTag}.`;
+}
+
 async function pushAllContexts(state: TonicState): Promise<void> {
   const pid = _persona.personaId;
   const p = ensurePersona(state, pid);
@@ -2209,14 +2424,31 @@ async function pushAllContexts(state: TonicState): Promise<void> {
       if (!item) continue;
       const st = getEffectWeight(eff, nowTs);
       if (st.phase === "expired") continue;
-      const unawareTag = eff.aware ? "" : " (unaware of what caused it)";
-      const zoneTag = eff.zone ? ` on ${formatZoneLabel(eff.zone)}` : "";
-      const line = `${name} [${item.name} • ${st.phase}]${zoneTag}: ${item.cueText}${unawareTag}.`;
+      const line = formatEffectProse(name, item, st.phase, { zone: eff.zone, aware: eff.aware });
       if (item.tier === "intimate") {
         if (isAdultAllowedForEntity(state, cid)) intLines.push(line);
-      } else if (item.tier !== "drink") {
+      } else {
         safeLines.push(line);
       }
+    }
+
+    // Active crash / after-effect prose lines
+    if (Array.isArray(rec.crashCues)) {
+      const keptCrash: CrashCueRecord[] = [];
+      for (let i = 0; i < rec.crashCues.length; i++) {
+        const cc = rec.crashCues[i];
+        if (!cc || nowTs >= cc.expiresAtTs) continue;
+        keptCrash.push(cc);
+        const cText = String(cc.text || "").replace(/[.!?]+$/, "");
+        if (!cText) continue;
+        const cLine = `${name} ${cText}.`;
+        if (cc.adultOnly) {
+          if (isAdultAllowedForEntity(state, cid)) intLines.push(cLine);
+        } else {
+          safeLines.push(cLine);
+        }
+      }
+      rec.crashCues = keptCrash;
     }
 
     // Room aura exposure
@@ -2227,7 +2459,9 @@ async function pushAllContexts(state: TonicState): Promise<void> {
       if (!aura) continue;
       const item = getCatalogItem(state, aura.itemId);
       if (!item) continue;
-      const aLine = `${name} is breathing ${item.name} in the room: ${item.cueText}.`;
+      const auraFadeWin = Math.min(30, Number(item.fadeMin) || 30);
+      const auraPhase: "rising" | "peak" | "fading" = expMap[auraId] < 50 ? "rising" : (nowTs >= aura.expiresAtTs - auraFadeWin ? "fading" : "peak");
+      const aLine = formatEffectProse(name, item, auraPhase, { aware: true });
       if (item.tier === "intimate") {
         if (isAdultAllowedForEntity(state, cid)) intLines.push(aLine);
       } else {
@@ -2401,6 +2635,7 @@ async function handleClockTick(data: any): Promise<void> {
       if (r.hangoverUntilTs !== null && r.hangoverUntilTs > nowTs + 480) r.hangoverUntilTs = nowTs + 480;
       if (r.groggyUntilTs !== null && r.groggyUntilTs > nowTs + GROGGY_MIN) r.groggyUntilTs = nowTs + GROGGY_MIN;
       r.activeEffects = r.activeEffects.filter(e => e.appliedAtTs <= nowTs + 5);
+      if (Array.isArray(r.crashCues)) r.crashCues = r.crashCues.filter(c => c.expiresAtTs <= nowTs + CRASH_CUE_MIN);
     }
     p.roomAuras = p.roomAuras.filter(a => a.deployedAtTs <= nowTs + 5);
     await saveState(state);
@@ -2467,6 +2702,17 @@ async function handleClockTick(data: any): Promise<void> {
         } else if (item && item.afterEffect === "mild_hangover" && rec.hangoverLevel === "none") {
           rec.hangoverLevel = "mild";
           rec.hangoverUntilTs = nowTs + 120;
+        }
+        if (item && item.phaseCues && item.phaseCues.crash && (item.tier !== "intimate" || isAdultAllowedForEntity(state, cid))) {
+          if (!Array.isArray(rec.crashCues)) rec.crashCues = [];
+          rec.crashCues = rec.crashCues.filter(c => c.itemId !== item.id);
+          rec.crashCues.push({
+            itemId: item.id,
+            text: item.phaseCues.crash,
+            adultOnly: item.tier === "intimate",
+            expiresAtTs: nowTs + CRASH_CUE_MIN
+          });
+          if (rec.crashCues.length > 3) rec.crashCues.shift();
         }
       } else {
         const subs = item ? getItemSignalSubscribers(state, item) : [];
@@ -2768,6 +3014,7 @@ async function handlePersonaChanged(data: any): Promise<void> {
     r.pausedGroggyMin = r.groggyUntilTs !== null ? Math.max(0, r.groggyUntilTs - nowTs) : 0;
     r.groggyUntilTs = null;
     r.pendingCue = null;
+    r.crashCues = [];
     for (let i = 0; i < r.activeEffects.length; i++) {
       const e = r.activeEffects[i];
       e.pausedOnsetMin = Math.max(0, e.onsetEndTs - nowTs);
@@ -3042,6 +3289,7 @@ async function clearAllTonics(state: TonicState): Promise<void> {
     r.activeEffects = [];
     r.frozenBank = [];
     r.pendingCue = null;
+    r.crashCues = [];
     await emitTonicSnapshot(cid, r);
   }
   p.roomAuras = [];
@@ -3084,6 +3332,11 @@ async function convertClockMode(state: TonicState, nextMode: "phone" | "real"): 
       r.asleepSinceTs = shift(r.asleepSinceTs);
       r.groggyUntilTs = shift(r.groggyUntilTs);
       if (r.pendingCue) r.pendingCue.expiresAtTs = shift(r.pendingCue.expiresAtTs) || newNow + CUE_TTL_MIN;
+      if (Array.isArray(r.crashCues)) {
+        for (let i = 0; i < r.crashCues.length; i++) {
+          r.crashCues[i].expiresAtTs = shift(r.crashCues[i].expiresAtTs) || newNow + CRASH_CUE_MIN;
+        }
+      }
       for (let i = 0; i < r.activeEffects.length; i++) {
         const e = r.activeEffects[i];
         e.appliedAtTs = shift(e.appliedAtTs) || newNow;
