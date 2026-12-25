@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.9.0
+version: 1.9.1
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.9.0";
+const APP_VERSION = "1.9.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -3377,7 +3377,7 @@ const ui = {
 };
 
 function pill(label: string, bg: string, color: string = "#ffffff"): ExtUiNode {
-  return ui.box([ui.text(label, { fontSize: "9px", fontWeight: "700", color, margin: "0" })], {
+  return ui.box([ui.text(label, { fontSize: "11px", fontWeight: "700", color, margin: "0" })], {
     background: bg, borderRadius: "999px", padding: "2px 6px", display: "inline-flex", alignItems: "center"
   });
 }
@@ -3388,26 +3388,26 @@ function buildDashboard(state: TonicState): ExtUiNode {
   const econBadge = state.settings.useClickrShop ? pill("Clickr Shop", "#b45309") : pill("Free Sandbox", "#0f766e");
 
   const header = ui.row([
-    ui.text("🧪 Tonic", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.text("🧪 Tonic", { fontSize: "18px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
     econBadge,
-    ui.btn("Cabinet", "nav:cabinet", { style: { background: "#0d9488", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px", fontWeight: "600" } }),
-    ui.btn("⚙", "nav:settings", { style: { background: "rgba(148,163,184,0.2)", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px" } })
+    ui.btn("Cabinet", "nav:cabinet", { style: { background: "#0d9488", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "13px", fontWeight: "600" } }),
+    ui.btn("⚙", "nav:settings", { style: { background: "rgba(148,163,184,0.2)", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "13px" } })
   ], { alignItems: "center", gap: "5px", padding: "10px 10px 6px" });
 
   const subBar = ui.row([
-    ui.text("Consumables, drinks, sleep depth & room auras", { fontSize: "10px", color: "#94a3b8", flex: "1", margin: "0" }),
-    ui.btn("Clear All / Sober", "clear:all", { style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "10px", fontWeight: "700" } })
+    ui.text("Consumables, drinks, sleep depth & room auras", { fontSize: "13px", color: "#94a3b8", flex: "1", margin: "0" }),
+    ui.btn("Clear All / Sober", "clear:all", { style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "3px 8px", fontSize: "13px", fontWeight: "700" } })
   ], { alignItems: "center", gap: "6px", padding: "0 10px 8px" });
 
   const body: ExtUiNode[] = [];
   if (p.roomAuras.length > 0) {
     body.push(ui.box([
-      ui.text("Active Room Auras", { fontSize: "10px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+      ui.text("Active Room Auras", { fontSize: "13px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
       ...p.roomAuras.map(a => {
         const it = getCatalogItem(state, a.itemId);
         return ui.row([
-          ui.text(`${it?.emoji || "🕯️"} ${it?.name || a.itemId} (${a.roomName || a.locationId})`, { fontSize: "10px", color: "#e2e8f0", flex: "1", margin: "0" }),
-          ui.btn("×", "aura:remove", { payload: { auraId: a.auraId }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "4px", padding: "1px 6px", fontSize: "10px" } })
+          ui.text(`${it?.emoji || "🕯️"} ${it?.name || a.itemId} (${a.roomName || a.locationId})`, { fontSize: "13px", color: "#e2e8f0", flex: "1", margin: "0" }),
+          ui.btn("×", "aura:remove", { payload: { auraId: a.auraId }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "4px", padding: "1px 6px", fontSize: "13px" } })
         ], { alignItems: "center", marginTop: "2px" });
       })
     ], { background: "rgba(15,118,110,0.25)", border: "1px solid #0d9488", borderRadius: "8px", padding: "7px" }));
@@ -3451,7 +3451,7 @@ function buildDashboard(state: TonicState): ExtUiNode {
       style: {
         background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)",
         borderRadius: "10px", padding: "9px 12px", textAlign: "left",
-        color: "#f8fafc", fontSize: "12px", fontWeight: "600", width: "100%"
+        color: "#f8fafc", fontSize: "14px", fontWeight: "600", width: "100%"
       }
     }));
   }
@@ -3468,9 +3468,9 @@ function buildDetailScreen(state: TonicState, cid: string): ExtUiNode {
   const band = intoxicBand(rec.intox);
 
   const header = ui.row([
-    ui.btn("‹", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
-    ui.text(getDisplayName(cid), { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
-    ui.btn("+ Apply Tonic", "nav:cabinet", { payload: { targetCid: cid }, style: { background: "#0d9488", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px", fontWeight: "600" } })
+    ui.btn("‹", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "18px" } }),
+    ui.text(getDisplayName(cid), { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+    ui.btn("+ Apply Tonic", "nav:cabinet", { payload: { targetCid: cid }, style: { background: "#0d9488", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "13px", fontWeight: "600" } })
   ], { alignItems: "center", gap: "6px", padding: "8px 10px 6px" });
 
   const activeCards: ExtUiNode[] = [];
@@ -3485,10 +3485,10 @@ function buildDetailScreen(state: TonicState, cid: string): ExtUiNode {
     const extraLinkLabel = !it.linkedFrom && cardLinks.length > 0 ? ` • 🔗 ${cardLinks.map(l => l.appName).join(", ")}` : "";
     activeCards.push(ui.row([
       ui.col([
-        ui.text(`${it.linkedFrom || cardLinks.length > 0 ? "🔗 " : ""}${it.emoji} ${it.name} (${st.phase}${ef.stacks > 1 ? ` ×${ef.stacks}` : ""})`, { fontSize: "11px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
-        ui.text(`${Math.max(0, Math.ceil(ef.fadeEndTs - nowTs))}m left${ef.zone ? " • " + formatZoneLabel(ef.zone) : ""}${ef.aware ? "" : " • unaware"}${it.linkedFrom ? ` • 🔗 ${it.linkedFrom.appName}` : extraLinkLabel}`, { fontSize: "9px", color: "#94a3b8", margin: "1px 0 0" })
+        ui.text(`${it.linkedFrom || cardLinks.length > 0 ? "🔗 " : ""}${it.emoji} ${it.name} (${st.phase}${ef.stacks > 1 ? ` ×${ef.stacks}` : ""})`, { fontSize: "13px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+        ui.text(`${Math.max(0, Math.ceil(ef.fadeEndTs - nowTs))}m left${ef.zone ? " • " + formatZoneLabel(ef.zone) : ""}${ef.aware ? "" : " • unaware"}${it.linkedFrom ? ` • 🔗 ${it.linkedFrom.appName}` : extraLinkLabel}`, { fontSize: "11px", color: "#94a3b8", margin: "1px 0 0" })
       ], { flex: "1", gap: "0px" }),
-      ui.btn("Remove", "effect:remove", { payload: { contactId: cid, instanceId: ef.instanceId }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } })
+      ui.btn("Remove", "effect:remove", { payload: { contactId: cid, instanceId: ef.instanceId }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "11px" } })
     ], { alignItems: "center", padding: "6px 8px", background: "rgba(15,23,42,0.7)", borderRadius: "6px" }));
   }
 
@@ -3496,37 +3496,37 @@ function buildDetailScreen(state: TonicState, cid: string): ExtUiNode {
     header,
     ui.col([
       ui.box([
-        ui.text(`Intoxication: ${Math.round(rec.intox)}% (${band})`, { fontSize: "12px", fontWeight: "700", color: "#fde68a", margin: "0 0 6px" }),
+        ui.text(`Intoxication: ${Math.round(rec.intox)}% (${band})`, { fontSize: "14px", fontWeight: "700", color: "#fde68a", margin: "0 0 6px" }),
         ui.row([
-          ui.btn("🍺 Light", "quick:drink", { payload: { contactId: cid, itemId: "drink_light" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
-          ui.btn("🍷 Std", "quick:drink", { payload: { contactId: cid, itemId: "drink_standard" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
-          ui.btn("🥃 Strong", "quick:drink", { payload: { contactId: cid, itemId: "drink_strong" }, style: { flex: "1", background: "#7c2d12", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
-          ui.btn("💧 Water", "quick:drink", { payload: { contactId: cid, itemId: "electrolytes" }, style: { flex: "1", background: "#0369a1", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } })
+          ui.btn("🍺 Light", "quick:drink", { payload: { contactId: cid, itemId: "drink_light" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } }),
+          ui.btn("🍷 Std", "quick:drink", { payload: { contactId: cid, itemId: "drink_standard" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } }),
+          ui.btn("🥃 Strong", "quick:drink", { payload: { contactId: cid, itemId: "drink_strong" }, style: { flex: "1", background: "#7c2d12", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } }),
+          ui.btn("💧 Water", "quick:drink", { payload: { contactId: cid, itemId: "electrolytes" }, style: { flex: "1", background: "#0369a1", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } })
         ], { gap: "4px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
-        ui.text(`Sleep: ${rec.sleepState.replace("_", " ")} (Depth ${Math.round(rec.sleepDepth)}/100)`, { fontSize: "12px", fontWeight: "700", color: "#c4b5fd", margin: "0 0 6px" }),
+        ui.text(`Sleep: ${rec.sleepState.replace("_", " ")} (Depth ${Math.round(rec.sleepDepth)}/100)`, { fontSize: "14px", fontWeight: "700", color: "#c4b5fd", margin: "0 0 6px" }),
         ui.row([
-          ui.btn("Drowsy", "sleep:set", { payload: { contactId: cid, mode: "drowsy" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
-          ui.btn("Light", "sleep:set", { payload: { contactId: cid, mode: "light_sleep" }, style: { flex: "1", background: "#3730a3", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
-          ui.btn("Deep", "sleep:set", { payload: { contactId: cid, mode: "deep_sleep" }, style: { flex: "1", background: "#312e81", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
-          ui.btn("Wake", "sleep:set", { payload: { contactId: cid, mode: "awake" }, style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } }),
-          ui.btn("Disturb", "sleep:disturb", { payload: { contactId: cid, intensity: "normal" }, style: { flex: "1", background: "#b45309", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px" } })
+          ui.btn("Drowsy", "sleep:set", { payload: { contactId: cid, mode: "drowsy" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } }),
+          ui.btn("Light", "sleep:set", { payload: { contactId: cid, mode: "light_sleep" }, style: { flex: "1", background: "#3730a3", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } }),
+          ui.btn("Deep", "sleep:set", { payload: { contactId: cid, mode: "deep_sleep" }, style: { flex: "1", background: "#312e81", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } }),
+          ui.btn("Wake", "sleep:set", { payload: { contactId: cid, mode: "awake" }, style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } }),
+          ui.btn("Disturb", "sleep:disturb", { payload: { contactId: cid, intensity: "normal" }, style: { flex: "1", background: "#b45309", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px" } })
         ], { gap: "4px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
-        ui.text("Active Tonics", { fontSize: "12px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
-        ...(activeCards.length > 0 ? [ui.col(activeCards, { gap: "4px" })] : [ui.text("None active.", { fontSize: "10px", color: "#94a3b8", margin: "0" })])
+        ui.text("Active Tonics", { fontSize: "14px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+        ...(activeCards.length > 0 ? [ui.col(activeCards, { gap: "4px" })] : [ui.text("None active.", { fontSize: "13px", color: "#94a3b8", margin: "0" })])
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
-        ui.text("Profile", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.text("Profile", { fontSize: "14px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.row([
-          ui.btn(`Alcohol: ${prof.alcoholTolerance}`, "profile:cycle", { payload: { contactId: cid, field: "alcoholTolerance" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
-          ui.btn(`Sleep: ${prof.sleepProfile}`, "profile:cycle", { payload: { contactId: cid, field: "sleepProfile" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
-          ui.btn(`Sens: ${prof.drugSensitivity}`, "profile:cycle", { payload: { contactId: cid, field: "drugSensitivity" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+          ui.btn(`Alcohol: ${prof.alcoholTolerance}`, "profile:cycle", { payload: { contactId: cid, field: "alcoholTolerance" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "13px" } }),
+          ui.btn(`Sleep: ${prof.sleepProfile}`, "profile:cycle", { payload: { contactId: cid, field: "sleepProfile" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "13px" } }),
+          ui.btn(`Sens: ${prof.drugSensitivity}`, "profile:cycle", { payload: { contactId: cid, field: "drugSensitivity" }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "13px" } })
         ], { gap: "4px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
     ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
@@ -3551,7 +3551,7 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
 
   const customBuilder: ExtUiNode[] = _cabinetFilter === "custom" ? [
     ui.box([
-      ui.text("Create Custom Tonic", { fontSize: "12px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
+      ui.text("Create Custom Tonic", { fontSize: "14px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
       ui.input("custom_name", _customNameDraft, "Name (e.g. Moonberry Tea)", {
         style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px", marginBottom: "4px" }
       }),
@@ -3560,10 +3560,10 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
       }),
       ui.row([
         ui.btn(`Tier: ${_customTierDraft}`, "custom:cycle-tier", {
-          style: { flex: "1", background: "#334155", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "10px", fontWeight: "600" }
+          style: { flex: "1", background: "#334155", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "13px", fontWeight: "600" }
         }),
         ui.btn(`Delivery: ${_customDeliveryDraft}`, "custom:cycle-delivery", {
-          style: { flex: "1", background: "#334155", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "10px", fontWeight: "600" }
+          style: { flex: "1", background: "#334155", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "5px 4px", fontSize: "13px", fontWeight: "600" }
         })
       ], { gap: "4px", marginBottom: "4px" }),
       ui.row([
@@ -3575,15 +3575,15 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
         })
       ], { gap: "4px", marginBottom: "6px" }),
       ui.btn("+ Add Custom Tonic", "custom:add", {
-        style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px", fontWeight: "700" }
+        style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "13px", fontWeight: "700" }
       })
     ], { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(94,234,212,0.28)", borderRadius: "8px", padding: "8px" })
   ] : [];
 
   return ui.col([
     ui.row([
-      ui.btn("‹", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
-      ui.text("Tonic Cabinet", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+      ui.btn("‹", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "18px" } }),
+      ui.text("Tonic Cabinet", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
       pill(`→ ${getDisplayName(targetCid)}`, "#334155")
     ], { alignItems: "center", gap: "6px", padding: "8px 10px 4px" }),
 
@@ -3594,7 +3594,7 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
           flex: "1",
           background: _cabinetFilter === f.id ? "#14b8a6" : "#1e293b",
           color: _cabinetFilter === f.id ? "#042f2e" : "#cbd5e1",
-          border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "10px", fontWeight: "700"
+          border: "none", borderRadius: "6px", padding: "5px 2px", fontSize: "12px", fontWeight: "700"
         }
       })),
       { gap: "4px", padding: "0 10px 6px" }
@@ -3611,21 +3611,21 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
         const itemLinks = (state.itemLinks && Array.isArray(state.itemLinks[it.id])) ? state.itemLinks[it.id] : [];
         return ui.row([
           ui.col([
-            ui.text(`${it.linkedFrom || itemLinks.length > 0 ? "🔗 " : ""}${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
-            ui.text(`${it.linkedFrom ? `🔗 Linked (${it.linkedFrom.appName}) • ` : ""}${dIcon} ${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "9px", color: it.linkedFrom ? "#7dd3fc" : "#94a3b8", margin: "2px 0 0" }),
-            ...itemLinks.map(sub => ui.text(sub.description ? `🔗 ${sub.description} (${sub.appName})` : `🔗 Linked by ${sub.appName}`, { fontSize: "9px", color: "#7dd3fc", margin: "2px 0 0" }))
+            ui.text(`${it.linkedFrom || itemLinks.length > 0 ? "🔗 " : ""}${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
+            ui.text(`${it.linkedFrom ? `🔗 Linked (${it.linkedFrom.appName}) • ` : ""}${dIcon} ${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "11px", color: it.linkedFrom ? "#7dd3fc" : "#94a3b8", margin: "2px 0 0" }),
+            ...itemLinks.map(sub => ui.text(sub.description ? `🔗 ${sub.description} (${sub.appName})` : `🔗 Linked by ${sub.appName}`, { fontSize: "11px", color: "#7dd3fc", margin: "2px 0 0" }))
           ], { flex: "1", gap: "0px" }),
           ...(it.isCustom ? [ui.btn("✕", "custom:delete", {
             payload: { itemId: it.id },
-            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "5px 8px", fontSize: "10px", fontWeight: "700" }
+            style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", padding: "5px 8px", fontSize: "12px", fontWeight: "700" }
           })] : []),
           ui.btn(it.delivery === "aura" ? "Deploy" : "Apply", it.delivery === "topical" ? "cabinet:pick-zone" : "cabinet:apply", {
             payload: { itemId: it.id, contactId: targetCid },
-            style: { background: it.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "10px", fontWeight: "600" }
+            style: { background: it.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px 10px", fontSize: "13px", fontWeight: "600" }
           })
         ], { alignItems: "center", gap: "6px", padding: "8px", background: "rgba(30,41,59,0.92)", borderRadius: "8px" });
       }),
-      ...(items.length === 0 ? [ui.text("No items in this category yet.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "12px" })] : [])
+      ...(items.length === 0 ? [ui.text("No items in this category yet.", { fontSize: "13px", color: "#94a3b8", textAlign: "center", padding: "12px" })] : [])
     ], { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })
   ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
 }
@@ -3635,37 +3635,37 @@ function buildSettingsScreen(state: TonicState): ExtUiNode {
   const ig = s.integrations;
   return ui.col([
     ui.row([
-      ui.btn("‹ Back", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
-      ui.text("Tonic Settings", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
+      ui.btn("‹ Back", "nav:dashboard", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "14px" } }),
+      ui.text("Tonic Settings", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
     ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
 
     ui.col([
       ui.box([
-        ui.text("Economy Mode", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.text("Economy Mode", { fontSize: "14px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
         ui.row([
           ui.btn("Free Sandbox (Default)", "settings:econ", {
             payload: { useClickrShop: false },
-            style: { flex: "1", background: !s.useClickrShop ? "#0f766e" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+            style: { flex: "1", background: !s.useClickrShop ? "#0f766e" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "13px" }
           }),
           ui.btn("Clickr Shop", "settings:econ", {
             payload: { useClickrShop: true },
-            style: { flex: "1", background: s.useClickrShop ? "#b45309" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "10px" }
+            style: { flex: "1", background: s.useClickrShop ? "#b45309" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "13px" }
           })
         ], { gap: "6px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
-        ui.text("Drinking Age & Clock", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.text("Drinking Age & Clock", { fontSize: "14px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
         ui.row([
-          ui.btn("18+", "settings:age", { payload: { age: 18 }, style: { flex: "1", background: s.drinkingAge === 18 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
-          ui.btn("20+", "settings:age", { payload: { age: 20 }, style: { flex: "1", background: s.drinkingAge === 20 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
-          ui.btn("21+", "settings:age", { payload: { age: 21 }, style: { flex: "1", background: s.drinkingAge === 21 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
-          ui.btn(state.clockMode === "phone" ? "Phone Clk" : "Real Time", "settings:clock", { style: { flex: "1", background: "#475569", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+          ui.btn("18+", "settings:age", { payload: { age: 18 }, style: { flex: "1", background: s.drinkingAge === 18 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "12px" } }),
+          ui.btn("20+", "settings:age", { payload: { age: 20 }, style: { flex: "1", background: s.drinkingAge === 20 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "12px" } }),
+          ui.btn("21+", "settings:age", { payload: { age: 21 }, style: { flex: "1", background: s.drinkingAge === 21 ? "#0369a1" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "12px" } }),
+          ui.btn(state.clockMode === "phone" ? "Phone Clk" : "Real Time", "settings:clock", { style: { flex: "1", background: "#475569", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "12px" } })
         ], { gap: "4px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
-        ui.text("Features", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.text("Features", { fontSize: "14px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.check("opt_fantasy", "Fantasy Tonics", s.fantasyEnabled, "settings:toggle", { payload: { key: "fantasyEnabled" } }),
         ui.check("opt_adult", "Adult Intimate Items (18+ gated)", s.adultItemsEnabled, "settings:toggle", { payload: { key: "adultItemsEnabled" } }),
         ui.check("opt_detect", "Auto-detect drinks & sleep in passages", s.autoDetectPassages, "settings:toggle", { payload: { key: "autoDetectPassages" } }),
@@ -3674,7 +3674,7 @@ function buildSettingsScreen(state: TonicState): ExtUiNode {
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
-        ui.text("Integrations", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.text("Integrations", { fontSize: "14px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.check("ig_pulse", "Pulse (18+ physiology & links)", ig.pulse, "settings:ig", { payload: { key: "pulse" } }),
         ui.check("ig_needr", "Needr (sync hunger & tiredness)", ig.needr, "settings:ig", { payload: { key: "needr" } }),
         ui.check("ig_mapr", "Mapr (room auras & bath wash-off)", ig.mapr, "settings:ig", { payload: { key: "mapr" } }),
@@ -3683,17 +3683,17 @@ function buildSettingsScreen(state: TonicState): ExtUiNode {
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
-        ui.text("Lorebook Data (<<<TONIC_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.text("Lorebook Data (<<<TONIC_DATA>>>)", { fontSize: "14px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<TONIC_DATA>>> here...", {
           style: { width: "100%", height: "74px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "16px" }
         }),
         ui.row([
-          ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } }),
-          ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
+          ui.btn("Export Block", "lore:export", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "13px" } }),
+          ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "13px" } })
         ], { gap: "6px", marginTop: "6px" }),
         ui.row([
-          ui.btn("💾 Save to Lorebook", "lore:save-entry", { style: { flex: "1", background: "#1d4ed8", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "600" } }),
-          ui.btn("📥 Load from Lorebook", "lore:load-entry", { style: { flex: "1", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "600" } })
+          ui.btn("💾 Save to Lorebook", "lore:save-entry", { style: { flex: "1", background: "#1d4ed8", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "13px", fontWeight: "600" } }),
+          ui.btn("📥 Load from Lorebook", "lore:load-entry", { style: { flex: "1", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "13px", fontWeight: "600" } })
         ], { gap: "6px", marginTop: "4px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
     ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
@@ -3731,18 +3731,18 @@ async function openQuickModal(params: any): Promise<void> {
   const muted = Boolean(threadId && p.mutedThreads.indexOf(threadId) !== -1);
 
   const content: ExtUiNode[] = [
-    ui.text(`Quick Tonic — ${getDisplayName(targetCid)}`, { fontSize: "12px", fontWeight: "700", margin: "0 0 6px" }),
+    ui.text(`Quick Tonic — ${getDisplayName(targetCid)}`, { fontSize: "14px", fontWeight: "700", margin: "0 0 6px" }),
     ui.row([
-      ui.btn("🍷 Drink", "quick:drink", { payload: { contactId: targetCid, itemId: "drink_standard" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
-      ui.btn("☕ Coffee", "quick:drink", { payload: { contactId: targetCid, itemId: "coffee" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
-      ui.btn("💧 Water", "quick:drink", { payload: { contactId: targetCid, itemId: "electrolytes" }, style: { flex: "1", padding: "6px", fontSize: "11px" } })
+      ui.btn("🍷 Drink", "quick:drink", { payload: { contactId: targetCid, itemId: "drink_standard" }, style: { flex: "1", padding: "6px", fontSize: "13px" } }),
+      ui.btn("☕ Coffee", "quick:drink", { payload: { contactId: targetCid, itemId: "coffee" }, style: { flex: "1", padding: "6px", fontSize: "13px" } }),
+      ui.btn("💧 Water", "quick:drink", { payload: { contactId: targetCid, itemId: "electrolytes" }, style: { flex: "1", padding: "6px", fontSize: "13px" } })
     ], { gap: "6px", marginBottom: "6px" }),
     ui.row([
-      ui.btn("😴 Sleep", "sleep:set", { payload: { contactId: targetCid, mode: "light_sleep" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
-      ui.btn("🔔 Disturb", "sleep:disturb", { payload: { contactId: targetCid, intensity: "loud" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
-      ui.btn(muted ? "Unmute" : "Mute Chat", "quick:mute", { payload: { threadId }, style: { flex: "1", padding: "6px", fontSize: "11px" } })
+      ui.btn("😴 Sleep", "sleep:set", { payload: { contactId: targetCid, mode: "light_sleep" }, style: { flex: "1", padding: "6px", fontSize: "13px" } }),
+      ui.btn("🔔 Disturb", "sleep:disturb", { payload: { contactId: targetCid, intensity: "loud" }, style: { flex: "1", padding: "6px", fontSize: "13px" } }),
+      ui.btn(muted ? "Unmute" : "Mute Chat", "quick:mute", { payload: { threadId }, style: { flex: "1", padding: "6px", fontSize: "13px" } })
     ], { gap: "6px", marginBottom: "6px" }),
-    ui.btn("Clear All / Sober & Wake", "clear:all", { style: { width: "100%", padding: "6px", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", fontSize: "11px" } })
+    ui.btn("Clear All / Sober & Wake", "clear:all", { style: { width: "100%", padding: "6px", background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "6px", fontSize: "13px" } })
   ];
 
   await sendToHost({
@@ -3777,7 +3777,7 @@ async function openZonePickerModal(state: TonicState, item: TonicCatalogItem, ci
           border: z === item.defaultZone ? "1px solid #5eead4" : "1px solid #334155",
           borderRadius: "6px",
           padding: "6px 4px",
-          fontSize: "10px",
+          fontSize: "12px",
           fontWeight: z === item.defaultZone ? "700" : "600"
         }
       })),
@@ -3785,7 +3785,7 @@ async function openZonePickerModal(state: TonicState, item: TonicCatalogItem, ci
     ));
   }
   const content: ExtUiNode[] = [
-    ui.text(`${item.emoji} ${item.name} → ${getDisplayName(cid)}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0 0 6px" }),
+    ui.text(`${item.emoji} ${item.name} → ${getDisplayName(cid)}`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", margin: "0 0 6px" }),
     ...rows,
     ui.input("custom_zone", _customZoneDraft, "Or type a spot (e.g. wrists, behind ears)", {
       style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "5px 8px", fontSize: "16px", marginTop: "4px", marginBottom: "6px" }
@@ -3793,7 +3793,7 @@ async function openZonePickerModal(state: TonicState, item: TonicCatalogItem, ci
     ui.btn("Apply to Custom Spot", "cabinet:apply-custom-zone", {
       payload: { itemId: item.id, contactId: cid },
       closeModalId: "tonic_zone_picker",
-      style: { width: "100%", background: item.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "11px", fontWeight: "700" }
+      style: { width: "100%", background: item.tier === "intimate" ? "#9d174d" : "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px", fontSize: "13px", fontWeight: "700" }
     })
   ];
   await sendToHost({
