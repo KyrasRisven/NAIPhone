@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.9.1
+version: 1.10.0
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.9.1";
+const APP_VERSION = "1.10.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -228,6 +228,7 @@ type TonicState = {
     adultItemsEnabled: boolean;
     autoDetectPassages: boolean;
     visualTags: boolean;
+    skipRisingStage: boolean;
     useClickrShop: boolean;
     showChatButton: boolean;
     integrations: {
@@ -773,6 +774,7 @@ function defaultState(): TonicState {
       adultItemsEnabled: true,
       autoDetectPassages: true,
       visualTags: true,
+      skipRisingStage: false,
       useClickrShop: false,
       showChatButton: true,
       integrations: {
@@ -867,6 +869,7 @@ function normalizeLoadedState(raw: any): TonicState {
     st.settings.adultItemsEnabled = s.adultItemsEnabled !== false;
     st.settings.autoDetectPassages = s.autoDetectPassages !== false;
     st.settings.visualTags = s.visualTags !== false;
+    st.settings.skipRisingStage = s.skipRisingStage === true;
     st.settings.useClickrShop = s.useClickrShop === true;
     st.settings.showChatButton = s.showChatButton !== false;
     if (s.integrations && typeof s.integrations === "object") {
@@ -1986,7 +1989,8 @@ async function applyTonicItem(
 
   // Active substance curve entry (stack up to 3, max 4 active)
   const existing = rec.activeEffects.find(e => e.itemId === item.id);
-  const onsetMin = Math.max(1, Number(item.onsetMin) || 10);
+  const skipRising = state.settings.skipRisingStage === true;
+  const onsetMin = skipRising ? 0 : Math.max(1, Number(item.onsetMin) || 10);
   const peakMin = Math.max(5, Number(item.peakMin) || 45);
   const fadeMin = Math.max(5, Number(item.fadeMin) || 30);
   let activeEffRef: ActiveSubstance;
@@ -1995,6 +1999,9 @@ async function applyTonicItem(
   const initByApp: Record<string, { ts: number; phase: string }> = {};
   if (existing) {
     existing.stacks = Math.min(MAX_STACKS, existing.stacks + 1);
+    if (skipRising && nowTs < existing.onsetEndTs) {
+      existing.onsetEndTs = nowTs;
+    }
     existing.peakEndTs = Math.max(existing.peakEndTs, nowTs + peakMin);
     existing.fadeEndTs = existing.peakEndTs + fadeMin;
     existing.aware = aware;
@@ -2010,7 +2017,8 @@ async function applyTonicItem(
     if (rec.activeEffects.length >= MAX_ACTIVE_EFFECTS) {
       rec.activeEffects.shift();
     }
-    for (let i = 0; i < initSubs.length; i++) initByApp[initSubs[i].appId] = { ts: nowTs, phase: "rising" };
+    const initPhase = skipRising ? "peak" : "rising";
+    for (let i = 0; i < initSubs.length; i++) initByApp[initSubs[i].appId] = { ts: nowTs, phase: initPhase };
     activeEffRef = {
       instanceId: nextId("tn_eff"),
       itemId: item.id,
@@ -2027,13 +2035,16 @@ async function applyTonicItem(
       pausedFadeMin: 0,
       peakEventFired: false,
       lastSignalTs: nowTs,
-      lastSignalPhase: "rising",
+      lastSignalPhase: initPhase,
       lastSignalByApp: initByApp
     };
     rec.activeEffects.push(activeEffRef);
     signalEv = "applied";
   }
   await emitLinkedItemSignal(state, cid, rec, item, activeEffRef, signalEv, nowTs);
+  if (skipRising && signalEv === "applied") {
+    await emitLinkedItemSignal(state, cid, rec, item, activeEffRef, "peak", nowTs);
+  }
 
   // Bidirectional Needr sync (tiredness_delta & hunger_delta)
   const emittedNeedr: Array<{ eventId: string; characterId: string; need: "tiredness" | "hunger"; delta: number }> = [];
@@ -2064,8 +2075,8 @@ async function applyTonicItem(
     }
   }
 
-  await saveState(state);
   await syncPulseForEntity(state, cid, rec, nowTs);
+  await saveState(state);
   await emitTonicSnapshot(cid, rec);
   await pushAllContexts(state);
   await pushVisualTags(state);
@@ -2085,7 +2096,8 @@ async function deployRoomAura(state: TonicState, item: TonicCatalogItem, locatio
     return { ok: false, reason: "Room already has 2 active auras" };
   }
   const nowTs = getNowTs(state);
-  const dur = Math.max(15, (item.onsetMin || 10) + (item.peakMin || 90) + (item.fadeMin || 30));
+  const skipRising = state.settings.skipRisingStage === true;
+  const dur = Math.max(15, (skipRising ? 0 : (item.onsetMin || 10)) + (item.peakMin || 90) + (item.fadeMin || 30));
   const auraSubs = getItemSignalSubscribers(state, item);
   const auraByApp: Record<string, number> = {};
   for (let i = 0; i < auraSubs.length; i++) auraByApp[auraSubs[i].appId] = nowTs;
@@ -2102,7 +2114,16 @@ async function deployRoomAura(state: TonicState, item: TonicCatalogItem, locatio
     lastSignalByApp: auraByApp
   };
   p.roomAuras.push(newAura);
-  await emitLinkedAuraSignal(state, _persona.personaId, ensureChar(state, _persona.personaId, _persona.personaId), item, newAura, 0, "aura_deployed", nowTs);
+  if (skipRising) {
+    for (const cid of Object.keys(_locById)) {
+      const loc = _locById[cid];
+      if (!loc || loc.locationId !== locId) continue;
+      if (rm && loc.roomName && loc.roomName !== rm) continue;
+      if (!p.auraExposure[cid]) p.auraExposure[cid] = {};
+      p.auraExposure[cid][newAura.auraId] = 100;
+    }
+  }
+  await emitLinkedAuraSignal(state, _persona.personaId, ensureChar(state, _persona.personaId, _persona.personaId), item, newAura, skipRising ? 100 : 0, "aura_deployed", nowTs);
   await saveState(state);
   await pushAllContexts(state);
   return { ok: true };
@@ -2460,7 +2481,7 @@ async function pushAllContexts(state: TonicState): Promise<void> {
       const item = getCatalogItem(state, aura.itemId);
       if (!item) continue;
       const auraFadeWin = Math.min(30, Number(item.fadeMin) || 30);
-      const auraPhase: "rising" | "peak" | "fading" = expMap[auraId] < 50 ? "rising" : (nowTs >= aura.expiresAtTs - auraFadeWin ? "fading" : "peak");
+      const auraPhase: "rising" | "peak" | "fading" = (!state.settings.skipRisingStage && expMap[auraId] < 50) ? "rising" : (nowTs >= aura.expiresAtTs - auraFadeWin ? "fading" : "peak");
       const aLine = formatEffectProse(name, item, auraPhase, { aware: true });
       if (item.tier === "intimate") {
         if (isAdultAllowedForEntity(state, cid)) intLines.push(aLine);
@@ -2771,7 +2792,7 @@ async function handleClockTick(data: any): Promise<void> {
       const here = Boolean(loc && loc.locationId === aura.locationId && (!aura.roomName || !loc.roomName || loc.roomName === aura.roomName));
       const cur = Number(p.auraExposure[cid][aura.auraId]) || 0;
       const next = here
-        ? clamp(cur + 25 * (effDelta / 15), 0, 100)
+        ? (state.settings.skipRisingStage ? 100 : clamp(cur + 25 * (effDelta / 15), 0, 100))
         : clamp(cur - 20 * (effDelta / 15), 0, 100);
       if (next > 0) {
         p.auraExposure[cid][aura.auraId] = next;
@@ -3612,7 +3633,7 @@ function buildCabinetScreen(state: TonicState): ExtUiNode {
         return ui.row([
           ui.col([
             ui.text(`${it.linkedFrom || itemLinks.length > 0 ? "🔗 " : ""}${it.emoji} ${it.name}${state.settings.useClickrShop && it.price > 0 ? ` • ${it.price}c` : ""}`, { fontSize: "14px", fontWeight: "700", color: "#f8fafc", margin: "0" }),
-            ui.text(`${it.linkedFrom ? `🔗 Linked (${it.linkedFrom.appName}) • ` : ""}${dIcon} ${it.delivery} • ${it.onsetMin}m/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "11px", color: it.linkedFrom ? "#7dd3fc" : "#94a3b8", margin: "2px 0 0" }),
+            ui.text(`${it.linkedFrom ? `🔗 Linked (${it.linkedFrom.appName}) • ` : ""}${dIcon} ${it.delivery} • ${state.settings.skipRisingStage ? "instant" : `${it.onsetMin}m`}/${it.peakMin}m/${it.fadeMin}m — ${it.cueText}`, { fontSize: "11px", color: it.linkedFrom ? "#7dd3fc" : "#94a3b8", margin: "2px 0 0" }),
             ...itemLinks.map(sub => ui.text(sub.description ? `🔗 ${sub.description} (${sub.appName})` : `🔗 Linked by ${sub.appName}`, { fontSize: "11px", color: "#7dd3fc", margin: "2px 0 0" }))
           ], { flex: "1", gap: "0px" }),
           ...(it.isCustom ? [ui.btn("✕", "custom:delete", {
@@ -3670,6 +3691,7 @@ function buildSettingsScreen(state: TonicState): ExtUiNode {
         ui.check("opt_adult", "Adult Intimate Items (18+ gated)", s.adultItemsEnabled, "settings:toggle", { payload: { key: "adultItemsEnabled" } }),
         ui.check("opt_detect", "Auto-detect drinks & sleep in passages", s.autoDetectPassages, "settings:toggle", { payload: { key: "autoDetectPassages" } }),
         ui.check("opt_vtags", "Live-scene visual tags", s.visualTags, "settings:toggle", { payload: { key: "visualTags" } }),
+        ui.check("opt_skip_rising", "Start tonics at peak (skip rising stage)", s.skipRisingStage, "settings:toggle", { payload: { key: "skipRisingStage" } }),
         ui.check("opt_chatbtn", "Messenger status-bar button", s.showChatButton, "settings:toggle", { payload: { key: "showChatButton" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
@@ -4020,8 +4042,47 @@ async function handleAppEvent(data: any): Promise<void> {
   }
   if (actionId === "settings:toggle") {
     const k = String(payload.key || "");
-    if (["fantasyEnabled", "adultItemsEnabled", "autoDetectPassages", "visualTags", "showChatButton"].includes(k)) {
+    if (["fantasyEnabled", "adultItemsEnabled", "autoDetectPassages", "visualTags", "showChatButton", "skipRisingStage"].includes(k)) {
       (state.settings as any)[k] = data?.value === true;
+      if (k === "skipRisingStage" && state.settings.skipRisingStage) {
+        const nowTs = getNowTs(state);
+        const p = ensurePersona(state, _persona.personaId);
+        for (const cid of Object.keys(p.chars)) {
+          const rec = p.chars[cid];
+          if (!rec || !Array.isArray(rec.activeEffects)) continue;
+          let promoted = false;
+          for (let i = 0; i < rec.activeEffects.length; i++) {
+            const eff = rec.activeEffects[i];
+            if (nowTs < eff.onsetEndTs) {
+              const peakSpan = Math.max(5, eff.peakEndTs - eff.onsetEndTs);
+              const fadeSpan = Math.max(5, eff.fadeEndTs - eff.peakEndTs);
+              eff.onsetEndTs = nowTs;
+              eff.peakEndTs = nowTs + peakSpan;
+              eff.fadeEndTs = eff.peakEndTs + fadeSpan;
+              promoted = true;
+              const item = getCatalogItem(state, eff.itemId);
+              const subs = item ? getItemSignalSubscribers(state, item) : [];
+              if (item && subs.length > 0) {
+                if (!eff.lastSignalByApp) eff.lastSignalByApp = {};
+                for (let s = 0; s < subs.length; s++) {
+                  const sub = subs[s];
+                  const prev = eff.lastSignalByApp[sub.appId];
+                  if (!prev || prev.phase !== "peak") {
+                    eff.lastSignalByApp[sub.appId] = { ts: nowTs, phase: "peak" };
+                    await emitLinkedItemSignal(state, cid, rec, item, eff, "peak", nowTs, sub);
+                  }
+                }
+                eff.lastSignalTs = nowTs;
+                eff.lastSignalPhase = "peak";
+              }
+            }
+          }
+          if (promoted) {
+            await syncPulseForEntity(state, cid, rec, nowTs);
+            await emitTonicSnapshot(cid, rec);
+          }
+        }
+      }
       await saveState(state);
       await pushAllContexts(state);
       await pushVisualTags(state);

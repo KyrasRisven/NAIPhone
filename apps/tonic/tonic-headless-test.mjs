@@ -1033,7 +1033,83 @@ async function runTests() {
     console.log("PASS 16: Per-phase prose sentences (rising/peak/fading/crash), {zone} substitution & lorebook round-trip");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (16/16)");
+  // 17. Opt-in skipRisingStage setting (start tonics & auras immediately at peak)
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+
+    // Default off: coffee starts in rising phase
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    assert.equal(h.getState().settings.skipRisingStage, false, "skipRisingStage must default to false");
+    assert.ok(h.host.contextSlots.tonic_state.body.includes("first sharp lift of caffeine"), "Default must start in rising phase");
+
+    // Settings UI exposes the checkbox
+    await h.act("nav:settings");
+    const settingsTxt = collectText(h.host.lastRender.root);
+    assert.ok(settingsTxt.some(t => t.includes("Start tonics at peak (skip rising stage)")), "Settings must show skipRisingStage checkbox");
+
+    // Toggling ON promotes currently rising coffee straight to peak
+    await h.act("settings:toggle", { key: "skipRisingStage" }, {}, true);
+    assert.equal(h.getState().settings.skipRisingStage, true);
+    assert.ok(h.host.contextSlots.tonic_state.body.includes("fully alert and energized from coffee"), "Enabling skipRisingStage must promote rising effect to peak");
+
+    // Link Drift (15m cadence) to energy_drink
+    await h.sendToApp({
+      type: "naiphone:tonic:linkItem",
+      requestId: "lnk_skip_rise",
+      senderScriptId: "naiphone-ext-drift",
+      sourceAppId: "drift",
+      sourceAppName: "Drift",
+      itemId: "energy_drink",
+      signalIntervalMin: 15,
+      description: "Tracks instant peak caffeine."
+    });
+
+    // Apply energy_drink -> starts immediately at peak (onsetEndTs === appliedAtTs)
+    await h.act("cabinet:apply", { itemId: "energy_drink", contactId: "char_mira" });
+    const edEff = h.getState().personas.__PROTAGONIST__.chars.char_mira.activeEffects.find(e => e.itemId === "energy_drink");
+    assert.ok(edEff && edEff.onsetEndTs === edEff.appliedAtTs, "energy_drink must have onsetEndTs === appliedAtTs");
+    const edBody = h.host.contextSlots.tonic_state.body;
+    assert.ok(edBody.includes("wired, restless, and slightly jittery"), `Expected peak prose immediately, got: ${edBody}`);
+    assert.ok(!edBody.includes("sudden surge of stimulants"), "Rising prose must be skipped");
+
+    const driftSigs = () => h.host.directSends.filter(s => s.target === "naiphone-ext-drift" && s.msg.type === "naiphone:tonic:itemSignal" && s.msg.itemId === "energy_drink").map(s => s.msg);
+    const sigs0 = driftSigs();
+    assert.ok(sigs0.some(s => s.event === "applied" && s.phase === "peak" && s.strength === 1), "Must emit applied at peak with strength 1");
+    assert.ok(sigs0.some(s => s.event === "peak" && s.phase === "peak" && s.strength === 1), "Must emit immediate peak signal");
+
+    // Advance 15m -> no duplicate peak signal, periodic tick fires
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1015, deltaMinutes: 15, clock: { enabled: true, hour: 16, minute: 55, formatted: "16:55" } });
+    const sigs15 = driftSigs();
+    assert.equal(sigs15.filter(s => s.event === "peak").length, 1, "peak signal must not double-fire on next tick");
+    assert.ok(sigs15.some(s => s.event === "tick"), "periodic tick should still fire");
+
+    // Advance past peakMin (120m) into fading stage
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1125, deltaMinutes: 110, clock: { enabled: true, hour: 18, minute: 45, formatted: "18:45" } });
+    assert.ok(h.host.contextSlots.tonic_state.body.includes("wired rush sputtering out"), "Must transition to fading prose after peakMin");
+
+    // Advance past fadeMin (60m) -> expires and emits crash prose
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1190, deltaMinutes: 65, clock: { enabled: true, hour: 19, minute: 50, formatted: "19:50" } });
+    assert.ok(h.host.contextSlots.tonic_state.body.includes("crashes hard from the energy drink"), "Must emit crash prose after expiry");
+
+    // Cabinet UI shows "instant/" timing readout
+    await h.act("nav:cabinet", { targetCid: "char_mira" });
+    await h.act("cabinet:filter", { filter: "grounded" });
+    const cabTxt = collectText(h.host.lastRender.root);
+    assert.ok(cabTxt.some(t => t.includes("instant/")), "Cabinet must show instant/ timing when skipRisingStage is ON");
+
+    // Room aura deployed with skipRisingStage ON immediately applies peak prose to present occupant
+    await h.sendToApp({ type: "naiphone:location:invalidated", characterId: "char_mira", locationId: "loc_lounge", locationName: "Lounge", roomName: "" });
+    await h.sendToApp({ type: "naiphone:location:invalidated", characterId: "__PROTAGONIST__", locationId: "loc_lounge", locationName: "Lounge", roomName: "" });
+    await h.act("cabinet:apply", { itemId: "scented_candle", contactId: "char_mira" });
+    const auraBody = h.host.contextSlots.tonic_state.body;
+    assert.ok(auraBody.includes("calmed and grounded by the warm, fragrant candlelight"), `Aura must start at peak prose, got: ${auraBody}`);
+    assert.ok(!auraBody.includes("beginning to fill the air"), "Aura rising prose must be skipped");
+    console.log("PASS 17: Opt-in skipRisingStage (immediate peak on apply, toggle promotion, signals, cabinet, auras)");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (17/17)");
 }
 
 runTests().catch(err => {
