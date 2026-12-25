@@ -521,7 +521,42 @@ async function runTests() {
     console.log("PASS 10: Drift 1.3.0 Tonic item links & itemSignal trance effects");
   }
 
-  console.log("ALL DRIFT HEADLESS TESTS PASSED (10/10)");
+  // 11. Drift 1.4.0: per-trance-band prose for triggers & suggestions + NAIPhone context injection formatting standards
+  {
+    const h = createHarness();
+    await h.boot();
+
+    // Cast suggestion "calm" at awake (depth 0), then induce into relaxed/suggestible/deep_drift and confirm prose changes
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "calm" });
+    const awakeLive = h.host.contextSlots.drift_live;
+    assert.ok(awakeLive.enabled && awakeLive.adultOnly === true, "drift_live must be enabled and adultOnly");
+    assert.ok(Array.isArray(awakeLive.sections) && awakeLive.sections.length === 1, "drift_live must use sections for Story/DM/Group/Location Chat scoping");
+    assert.equal(awakeLive.threadSections, undefined, "drift_live must omit threadSections so group & location chats receive it");
+    assert.ok(awakeLive.sharedBody.includes("never overrides hard limits"), "Agency rule must be in sharedBody");
+    assert.ok(awakeLive.sections[0].body.startsWith("### Mira\n- "), "Character block must use ### Name markdown subsection + bullets");
+    assert.ok(!/depth\s+\d+\/100|\d+%|\[ Drift/i.test(awakeLive.body), "Must not leak raw depth numbers, %, or [ Drift ] brackets");
+    const calmAwake = awakeLive.sections[0].body;
+
+    // Deepen into suggestible/deep_drift
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "induce" });
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "induce" });
+    await h.act("cmd:cast", { contactId: "char_mira", cmdId: "induce" });
+    const deepLive = h.host.contextSlots.drift_live.sections[0].body;
+    assert.notEqual(deepLive, calmAwake, "Suggestion prose must differ across trance bands");
+
+    // Trigger hit uses per-band prose + ### Name + sections + threadSections + no [ Drift Cue: ] wrapper
+    await h.act("trig:add", { contactId: "char_mira" }, { trig_phrase: "velvet chime" });
+    const tr = h.getState().personas.__PROTAGONIST__.subjects.char_mira.triggers[0];
+    await h.act("trig:fire", { contactId: "char_mira", triggerId: tr.triggerId });
+    const hit = h.host.contextSlots.drift_hit;
+    assert.ok(hit.enabled && hit.adultOnly === true && hit.target === "both" && hit.chatPlacement === "reply_note");
+    assert.ok(Array.isArray(hit.sections) && hit.sections.length === 1 && Array.isArray(hit.threadSections) && hit.threadSections.length === 1);
+    assert.ok(hit.body.startsWith("### Mira\n") && !hit.body.includes("[ Drift Cue:"), "drift_hit must use ### Name formatting without [ Drift Cue: ] brackets");
+    assert.ok(hit.body.includes("velvet chime"), "Trigger hit prose must include trigger phrase");
+    console.log("PASS 11: Drift 1.4.0 per-trance-band prose & context injection formatting standards");
+  }
+
+  console.log("ALL DRIFT HEADLESS TESTS PASSED (11/11)");
 }
 
 runTests().catch(err => {

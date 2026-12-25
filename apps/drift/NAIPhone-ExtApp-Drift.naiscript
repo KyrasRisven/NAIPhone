@@ -4,7 +4,7 @@ id: naiphone-ext-drift
 name: NAIPhone ExtApp — Drift
 createdAt: 1797620000000
 updatedAt: 1797620000000
-version: 1.3.0
+version: 1.4.0
 author: NAIPhone
 description: Erotic hypnosis, trance depth, planted triggers, audio loops, and conditioning simulator for NAIPhone (18+ adult-only). Defaults to Sandbox mode with opt-in Game Rolls (opposed willpower rolls, eyewitness checks, and progression).
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "drift";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.4.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "drift_state_v1";
@@ -240,6 +240,98 @@ const AUDIO_LOOPS = [
   { id: "warm_focus", title: "Warm Focus", durationMin: 25 },
   { id: "trigger_reinforcer", title: "Trigger Reinforcer", durationMin: 20 }
 ];
+
+const DRIFT_AGENCY_RULE = "Note: Hypnotic pull creates hazy focus and flustered suggestibility only — never overrides hard limits, safety, or right to stop.";
+
+const TRANCE_BAND_PROSE: Record<Exclude<TranceBand, "awake">, string> = {
+  relaxed: "feels comfortably loose and unfocused, thoughts drifting a beat slower than usual",
+  suggestible: "is caught in a hazy, heavy-lidded drift where suggestions slip past hesitation easily",
+  deep_drift: "is deeply sunk in a soft, velvet trance with unfocused eyes and effortless pliancy"
+};
+
+const COMMAND_BAND_PROSE: Record<Exclude<CommandId, "induce" | "plant_trigger">, Record<TranceBand, string>> = {
+  calm: {
+    awake: "feels a subtle, unplaceable calm loosening their usual defensiveness.",
+    relaxed: "feels unusually serene and unguarded, breathing slow and easy with little inclination to second-guess.",
+    suggestible: "rests in warm, tranquil stillness, their usual caution quietly set aside as they follow the calm tone.",
+    deep_drift: "sinks effortlessly into hushed, trusting quiet, guard completely softened and tension gone."
+  },
+  excite: {
+    awake: "notices a faint, distracting pulse of warmth warming their skin out of nowhere.",
+    relaxed: "feels a gentle, lingering hum of arousal softening their concentration and flushing their cheeks.",
+    suggestible: "rides a bright, unsteady wave of heat that makes their breath catch and their focus scatter.",
+    deep_drift: "is overwhelmed by vivid, drifting heat pulsing through them, making every word or glance feel intensely charged."
+  },
+  sensitize: {
+    awake: "feels an odd, heightened prickle across their skin, noticing ordinary textures more sharply.",
+    relaxed: "feels every brush of fabric, air, or closeness more vividly than usual, slightly flushed by the contrast.",
+    suggestible: "is acutely sensitized to touch, warmth, and voice tone, shivering softly at even passing contact.",
+    deep_drift: "feels deeply heightened and hyper-aware, every subtle sensation echoing warmly through their trance."
+  },
+  orgasm_denial: {
+    awake: "feels an irritating, elusive block whenever tension tries to crest, unable to quite let go.",
+    relaxed: "feels a teasing mental barrier holding arousal just short of release, leaving them softly restless.",
+    suggestible: "finds climax held firmly out of reach by hypnotic suggestion, simmering impatiently below the edge.",
+    deep_drift: "is held deeply suspended below the edge, unable to tip over without permission as aching anticipation builds."
+  },
+  common_sense: {
+    awake: "feels oddly slow to question small eccentricities, letting minor oddities slide past.",
+    relaxed: "feels unusually agreeable and hazy about ordinary logic, accepting unlikely premises with a soft shrug.",
+    suggestible: "drifts into dreamy compliance where unusual suggestions sound surprisingly natural and easy to follow.",
+    deep_drift: "accepts hypnotic framing almost without friction, moving through hazy, dreamlike logic with quiet compliance."
+  },
+  dress_habit: {
+    awake: "feels a fleeting, absent-minded urge to tug at or loosen an outer layer.",
+    relaxed: "feels subtly warm and fidgety in their clothes, tempted to shrug off an outer layer without thinking.",
+    suggestible: "follows a hazy, reflexive habit to slip out of outer layers as though it were completely ordinary.",
+    deep_drift: "moves on dreamy autopilot to shed outer layers smoothly, treating the habit as natural and comforting."
+  }
+};
+
+const TRIGGER_BAND_PROSE: Record<TriggerKind, Record<TranceBand, string>> = {
+  drop: {
+    awake: "blinks sharply at \"{phrase}\", caught by a sudden dizzy hush and a brief tug toward stillness.",
+    relaxed: "exhales slowly at \"{phrase}\", shoulders loosening as thoughts slip downward into warm haze.",
+    suggestible: "slumps softly at \"{phrase}\", eyes turning heavy-lidded as focus drops rapidly into dreamy drift.",
+    deep_drift: "falls cleanly under at \"{phrase}\", dropping effortlessly deep into quiet, breathless trance."
+  },
+  arouse: {
+    awake: "flushes unexpectedly at \"{phrase}\", unsettled by a quick, unbidden spark of warmth.",
+    relaxed: "catches their breath at \"{phrase}\" as a smooth wave of heat blooms beneath their composure.",
+    suggestible: "shivers visibly at \"{phrase}\", swept up by a vivid rush of arousal and hazy focus.",
+    deep_drift: "melts deeply at \"{phrase}\", flooded by rich, throbbing heat that drowns out clear thought."
+  },
+  freeze: {
+    awake: "stiffens briefly at \"{phrase}\", pausing mid-thought as their focus momentarily locks.",
+    relaxed: "goes noticeably still at \"{phrase}\", hovering in hushed quiet for a long beat before blinking.",
+    suggestible: "freezes smoothly at \"{phrase}\", poised motionless in soft haze with gaze fixed ahead.",
+    deep_drift: "locks instantly into deep, unblinking stillness at \"{phrase}\", completely suspended until released."
+  },
+  obey_cue: {
+    awake: "pauses at \"{phrase}\", feeling a strange, insistent tug to go along with the next prompt.",
+    relaxed: "softens at \"{phrase}\", surprisingly eager to agree and follow the tone of the voice.",
+    suggestible: "responds immediately to \"{phrase}\", hesitation melting away into warm, willing focus.",
+    deep_drift: "yields smoothly to \"{phrase}\", drawn into immediate, unhurried compliance inside the trance."
+  },
+  denial: {
+    awake: "winces softly at \"{phrase}\", feeling an abrupt, frustrating stall right as tension rises.",
+    relaxed: "tenses with a stifled sigh at \"{phrase}\" as arousal hits an invisible ceiling and stalls.",
+    suggestible: "hitches sharply at \"{phrase}\", locked tightly right below the edge with aching restlessness.",
+    deep_drift: "trembles on the edge at \"{phrase}\", firmly denied release as every pulse echoes back inside."
+  },
+  custom: {
+    awake: "reacts with a startled flicker to \"{phrase}\", feeling a faint echo of conditioning take hold.",
+    relaxed: "softens visibly at \"{phrase}\", drawn into a familiar wave of warm, hazy focus.",
+    suggestible: "yields readily to \"{phrase}\", feeling the conditioned cue sweep smoothly through their thoughts.",
+    deep_drift: "responds deeply and instantaneously to \"{phrase}\", swept fully into the conditioned sensation."
+  }
+};
+
+function conditioningProse(conditioning: number): string {
+  if (conditioning >= 75) return "Deeply conditioned to these cues, slipping into trance almost reflexively.";
+  if (conditioning >= 40) return "Well conditioned to these cues, responding smoothly with minimal resistance.";
+  return "";
+}
 
 // ============================================================================
 // Runtime State
@@ -1225,9 +1317,13 @@ async function fireTrigger(state: DriftState, cid: string, trig: PlantedTrigger,
 
   const loc = _locById[cid];
   const pubNote = loc && loc.isPublic ? " They are in public and must fight to keep a straight face." : "";
+  const name = getDisplayName(cid);
+  const band = tranceBand(sub.tranceDepth);
+  const kindTable = TRIGGER_BAND_PROSE[trig.kind] || TRIGGER_BAND_PROSE.custom;
+  const template = kindTable[band] || kindTable.relaxed;
   const hitText = trig.customCue
-    ? `${getDisplayName(cid)}'s trigger "${trig.phrase}" fired: ${trig.customCue}.${pubNote}`
-    : `${getDisplayName(cid)}'s conditioned trigger "${trig.phrase}" (${trig.kind}) just landed — instant rush of warmth and hazy focus.${pubNote}`;
+    ? `${name} reacts to the trigger "${trig.phrase}": ${String(trig.customCue).replace(/[.!?]+$/, "")}.${pubNote}`
+    : `${name} ${template.split("{phrase}").join(trig.phrase)}${pubNote}`;
   sub.pendingHit = { threadId: threadId || threadIdFor(_persona.personaId, cid), text: hitText, expiresAtTs: nowTs + HIT_TTL_MIN };
 
   await emitBusEvent("naiphone:intimacy:applyEvent", {
@@ -1288,7 +1384,7 @@ async function pushAllContexts(state: DriftState): Promise<void> {
   const p = ensurePersona(state, pid);
   const nowTs = getNowTs(state);
   const liveSections: Array<{ characterId: string; body: string }> = [];
-  const liveThreads: Array<{ threadId: string; body: string }> = [];
+  const hitSections: Array<{ characterId: string; body: string }> = [];
   const hitThreads: Array<{ threadId: string; body: string }> = [];
 
   if (isGateOpen()) {
@@ -1300,25 +1396,32 @@ async function pushAllContexts(state: DriftState): Promise<void> {
       if (p.mutedThreads.indexOf(tid) !== -1) continue;
       const name = getDisplayName(cid);
       const band = tranceBand(sub.tranceDepth);
-      const parts: string[] = [];
+      const lines: string[] = [];
 
       if (band !== "awake") {
-        parts.push(`${name} is in a ${band.replace("_", " ")} trance (depth ${Math.round(sub.tranceDepth)}/100, conditioning ${Math.round(sub.conditioning)}%).`);
+        const cond = conditioningProse(sub.conditioning);
+        lines.push(`- ${name} ${TRANCE_BAND_PROSE[band]}.${cond ? ` ${cond}` : ""}`);
       }
-      if (sub.commands.length > 0) {
-        parts.push(`Active cues: ${sub.commands.map(c => c.label).join(", ")}.`);
+      for (let i = 0; i < sub.commands.length; i++) {
+        const cmd = sub.commands[i];
+        const cmdTable = (COMMAND_BAND_PROSE as Record<string, Record<TranceBand, string>>)[cmd.cmdId];
+        if (cmdTable && cmdTable[band]) {
+          lines.push(`- ${name} ${cmdTable[band]}`);
+        } else {
+          lines.push(`- ${name} feels a lingering hypnotic suggestion (${cmd.label}).`);
+        }
       }
       if (sub.audioLoop && nowTs < sub.audioLoop.endsAtTs) {
-        parts.push(`Listening to hypnosis audio loop "${sub.audioLoop.title}".`);
+        lines.push(`- ${name} is listening to the hypnosis audio loop "${sub.audioLoop.title}", letting the cadence reinforce their drift.`);
       }
-      if (parts.length > 0) {
-        const body = `${parts.join(" ")} (Creates hazy pull and flustered focus — never overrides hard limits or right to stop.)`;
-        liveSections.push({ characterId: cid, body });
-        liveThreads.push({ threadId: tid, body });
+      if (lines.length > 0) {
+        liveSections.push({ characterId: cid, body: `### ${name}\n${lines.join("\n")}` });
       }
       if (sub.pendingHit) {
         if (nowTs <= sub.pendingHit.expiresAtTs) {
-          hitThreads.push({ threadId: sub.pendingHit.threadId || tid, body: `[ Drift Cue: ${sub.pendingHit.text} ]` });
+          const hitBody = `### ${name}\n${sub.pendingHit.text}`;
+          hitSections.push({ characterId: cid, body: hitBody });
+          hitThreads.push({ threadId: sub.pendingHit.threadId || tid, body: hitBody });
         } else {
           sub.pendingHit = null;
         }
@@ -1326,27 +1429,32 @@ async function pushAllContexts(state: DriftState): Promise<void> {
     }
   }
 
-  let sharedLive = "";
+  let playerTranceBlock = "";
   if (isGateOpen() && state.settings.reverseHypnosisEnabled && p.playerTrance && p.playerTrance.depth >= 20) {
     const hypName = getDisplayName(p.playerTrance.hypnotistId);
-    const cmds = p.playerTrance.commands.length ? ` Suggestions: ${p.playerTrance.commands.join(", ")}.` : "";
-    sharedLive = `[ Drift: Player Trance ] ${_persona.displayName} is in a trance induced by ${hypName} (depth ${Math.round(p.playerTrance.depth)}/100).${cmds}`;
+    const pBand = tranceBand(p.playerTrance.depth);
+    const pDesc = pBand === "awake" ? TRANCE_BAND_PROSE.relaxed : TRANCE_BAND_PROSE[pBand];
+    const cmds = p.playerTrance.commands.length ? ` Active suggestions: ${p.playerTrance.commands.join(", ")}.` : "";
+    playerTranceBlock = `### Player Trance\n${_persona.displayName} ${pDesc}, induced by ${hypName}.${cmds}`;
   }
+
+  const hasLive = liveSections.length > 0 || Boolean(playerTranceBlock);
+  const sharedLive = hasLive ? [playerTranceBlock, DRIFT_AGENCY_RULE].filter(Boolean).join("\n\n") : "";
+  const liveFallback = hasLive ? [playerTranceBlock, ...liveSections.map(s => s.body), DRIFT_AGENCY_RULE].filter(Boolean).join("\n\n") : "";
 
   await sendToHost({
     type: "app:set-context",
     appId: APP_ID,
     slot: CONTEXT_SLOT_LIVE,
     header: "## Drift Trance State",
-    enabled: liveSections.length > 0 || Boolean(sharedLive),
+    enabled: hasLive,
     priority: CONTEXT_PRIORITY_LIVE,
     target: "both",
     chatPlacement: "system",
     adultOnly: true,
     sections: liveSections,
-    threadSections: liveThreads,
     sharedBody: sharedLive,
-    body: [sharedLive, ...liveSections.map(s => s.body)].filter(Boolean).join("\n")
+    body: liveFallback
   });
 
   await sendToHost({
@@ -1356,12 +1464,13 @@ async function pushAllContexts(state: DriftState): Promise<void> {
     header: "## Drift Trigger Hit",
     enabled: hitThreads.length > 0,
     priority: CONTEXT_PRIORITY_HIT,
-    target: "chat",
+    target: "both",
     chatPlacement: "reply_note",
     adultOnly: true,
+    sections: hitSections,
     threadSections: hitThreads,
     sharedBody: "",
-    body: hitThreads.map(s => s.body).join("\n")
+    body: hitSections.map(s => s.body).join("\n\n")
   });
 }
 
