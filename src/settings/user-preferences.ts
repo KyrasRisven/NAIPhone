@@ -41,6 +41,7 @@ type UserPrefs = {
     enableChatImages?:     boolean; // Allow contacts to include image prompts in chat replies
     filterSameEmos?:       boolean; // Reduce likelihood of recurring emoticons in chat generation
     groupTwoStepSpeaker?:  boolean; // 9.1.12: optional short AI call to pick the group speaker before generating
+    groupMultiReply?:      boolean; // default for group & location chats: allow 1-3 members to reply at once
     colorTheme:         ColorTheme; // Active messenger color theme
     useMultilineInput:  boolean; // Use multiline message composer
     imageStylePresets?: Record<string, string>; // Saved style presets by slot id
@@ -304,6 +305,7 @@ const DEFAULT_PREFS: UserPrefs = {
     enableChatImages:      true,
     filterSameEmos:        true,
     groupTwoStepSpeaker:   false,
+    groupMultiReply:       false,
     colorTheme:        DEFAULT_THEME,
     useMultilineInput: false,
     compactMode:       false,

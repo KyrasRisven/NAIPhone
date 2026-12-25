@@ -244,7 +244,25 @@ async function openGroupNextSpeakerModal(contactId: string): Promise<void> {
     };
     const _queued = _queuedGroupSpeaker[contactId];
     const _queuedName = _queued ? (state.contacts.find(x => x.lorebookId === _queued)?.displayName || "") : "";
+    const _multiEnabled = isGroupMultiReplyEnabled(contact, await getPrefs());
     const content: any[] = [
+        ...(!isEavesdropThread(contact) ? [api.v1.ui.part.box({
+            style: { margin: "0 0 6px", padding: "0", border: "none", background: "transparent" },
+            content: [api.v1.ui.part.checkboxInput({
+                label: "Multiple members can reply at once",
+                initialValue: _multiEnabled,
+                style: { margin: "0", border: "none", background: "transparent" },
+                onChange: async (v: boolean) => {
+                    const st = await getChatState();
+                    const c = st.contacts.find(x => x.lorebookId === contactId);
+                    if (!c) return;
+                    c.groupMultiReply = v === true;
+                    await saveChatState(st);
+                    api.v1.ui.toast(c.groupMultiReply ? "Multiple members can now reply in one turn." : "Back to one member per turn.", { type: "info" });
+                    await renderChatWindow(contactId, false);
+                }
+            })]
+        })] : []),
         api.v1.ui.part.text({ text: "Now: they reply right away. Next: they answer the next message you send. A Director whisper, if set, applies.", style: { fontSize: "0.78em", opacity: "0.7", margin: "0 0 6px" } })
     ];
     if (_queuedName) content.push(api.v1.ui.part.text({ text: `Answering your next message: ${_queuedName}`, style: { fontSize: "0.8em", color: "orange", margin: "0 0 6px" } }));

@@ -50,6 +50,7 @@ interface ChatGenerationContext {
     photoStep: boolean;               // 9.1.12: a photo comes as a PHOTO line, and a second call writes its tags
     lockedGroupSpeakerId: string | null; // 9.1.12: chosen group NPC speaker (no 【Name】 header needed, CoT prefill on)
     lockedGroupSpeakerName: string;
+    groupMultiReply?: boolean;        // 1-3 members may respond in the same turn
     isGroup: boolean;
     actOnly: boolean;
     section4Base: Section4Base;
@@ -346,6 +347,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
     };
 
     let _groupSpeakerConstraintLine = "";
+    let _groupMultiReply = false;
     if (contact.isGroup && contact.memberIds) {
         for (const memberId of contact.memberIds) {
             if (memberId === PROTAGONIST_ID) {
@@ -383,9 +385,15 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 .filter(m => _groupOfflineStates[m.id] === true)
                 .map(m => m.id)
         );
+        const _frozenIds = new Set(
+            _timeHold
+                ? groupMembersInfo.filter(m => m.id !== currentPersonaId && !canActInTimeHold(m.id)).map(m => m.id)
+                : []
+        );
         const _availableMembers = groupMembersInfo.filter(m =>
             m.id !== currentPersonaId &&
             !_offlineIds.has(m.id) &&
+            !_frozenIds.has(m.id) &&
             (_forcedGenSenderId === null || m.id === _forcedGenSenderId)
         );
         const _groupReplyLanguage = (contact.replyLanguage || "").trim();
@@ -397,12 +405,28 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         const _offlineNames = [..._offlineIds]
             .map(id => groupMembersInfo.find(m => m.id === id)?.name)
             .filter((n): n is string => !!n);
+        const _frozenNames = [..._frozenIds]
+            .map(id => groupMembersInfo.find(m => m.id === id)?.name)
+            .filter((n): n is string => !!n);
         const _forbiddenRoles = replyAsPersona
-            ? [..._offlineNames]
-            : [`${currentPersonaName} (user)`, ..._offlineNames];
+            ? [..._offlineNames, ..._frozenNames]
+            : [`${currentPersonaName} (user)`, ..._offlineNames, ..._frozenNames];
         const _forcedMemberName = _forcedGenSenderId
             ? (groupMembersInfo.find(m => m.id === _forcedGenSenderId)?.name || "")
             : "";
+        _groupMultiReply = !replyAsPersona
+            && !isEavesdropThread(contact)
+            && !_isRewrite
+            && _forcedGenSenderId === null
+            && _availableMembers.length >= 2
+            && isGroupMultiReplyEnabled(contact, genPrefs);
+        const _maxResponders = _groupMultiReply ? Math.min(3, _availableMembers.length) : 1;
+        if (_groupMultiReply) {
+            const _extraTokens = Math.min(2, _availableMembers.length - 1)
+                * (isXialongModelCode(String(genParams.model || "")) ? 90 : 140);
+            maxOutputTokens += _extraTokens;
+            chatParams.max_tokens = maxOutputTokens;
+        }
         _groupReplyAsTailRef.v = "";
         if (replyAsPersona) {
             _groupSpeakerConstraintLine = "";
@@ -411,6 +435,8 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
             if (_target) _groupSpeakerConstraintLine = `You must reply as ${_target}.`;
             lockedGroupSpeakerId = (_forcedGenSenderId && _forcedMemberName) ? _forcedGenSenderId : (_availableMembers[0]?.id || null);
             lockedGroupSpeakerName = _target;
+        } else if (_groupMultiReply) {
+            _groupSpeakerConstraintLine = `Choose 1 to ${_maxResponders} different characters from: ${_availableMembers.map(m => m.name).join(', ')}.`;
         } else if (_availableMembers.length >= 2) {
             _groupSpeakerConstraintLine = `Choose just ONE of the following characters: ${_availableMembers.map(m => m.name).join(', ')}.`;
         }
@@ -436,7 +462,9 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 `Everyone in "${contact.displayName || "Nearby"}" is together with ${currentPersonaName} (user) in the same place, face to face, not texting.`,
                 `- Present: ${_membersLine}`,
                 `- Never reply as: ${_forbiddenRoles.length ? _forbiddenRoles.join(", ") : "none"}`,
-                "- Each reply is what the chosen speaker says out loud. Put any physical action on its own line as described in the final instructions.",
+                _groupMultiReply
+                    ? "- Each reply is what that speaker says out loud. Put any physical action on its own line as described in the final instructions."
+                    : "- Each reply is what the chosen speaker says out loud. Put any physical action on its own line as described in the final instructions.",
                 `- Do not use texting style (no SMS shorthand, no "lol"), emoji, emoticons, kaomoji, or photos. Do not mention typing, phones, or messages unless someone picks up a phone.`,
                 `- Follow the exact reply format and length limit in the final instructions.${_groupLangLine}`
             ].join("\n");
@@ -483,6 +511,20 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
                 SPEAKER: lockedGroupSpeakerName,
                 GROUP_NAME: contact.displayName || contactName,
                 IMAGE_CLAUSE: _groupImageClause
+            });
+        } else if (_groupMultiReply) {
+            const _multiTpl = _isLocChat
+                ? dropEmojiSentences(await getLlmInstructionText("messenger_group_reply_multi"))
+                : await getLlmInstructionText("messenger_group_reply_multi");
+            groupChatReplyInstruction = applyLlmInstructionVars(_multiTpl, {
+                REPLY_AS: _groupChoiceInstruction,
+                EXCLUDE_PERSONA: _forbidCurrentPersonaLine,
+                MAX_RESPONDERS: String(_maxResponders),
+                PERSONA_NAME: currentPersonaName,
+                COT_BEFORE_MESSAGE: _groupCotMiddle,
+                IMAGE_CLAUSE: _groupImageClause,
+                THOUGHT_LINE: _groupCotFormat,
+                IMAGE_PROMPT_LINE: _groupImageFormat
             });
         } else {
             const _groupReplyTemplate = _isLocChat
@@ -1258,6 +1300,7 @@ async function buildChatGenerationContext(contactId: string, forceDisableCoT: bo
         photoStep: _photoStep,
         lockedGroupSpeakerId,
         lockedGroupSpeakerName,
+        groupMultiReply: _groupMultiReply,
         isGroup: !!contact.isGroup,
         actOnly: _actOnly,
         section4Base

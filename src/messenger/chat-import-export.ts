@@ -7,7 +7,7 @@ const CHAT_FILE_FIELDS: Record<string, any> = {
     displayName: "", charId: "", emojiFrequency: -1, replyVerbosity: 0, avatarColor: "", fullName: "",
     appendLoreTraits: true, avatarPrompt: "", allowRoleplay: false, emojiType: "", enableVoice: false,
     ttsVoice: "", ttsRate: "", ttsPitch: "", replyLanguage: "", gender: "", imageNegativeTags: "", banWords: "", banTags: "",
-    forceTags: "", localContext: "", strengthenLocalContext: false, overridePreferableLanguage: false,
+    forceTags: "", localContext: "", strengthenLocalContext: false, overridePreferableLanguage: false, groupMultiReply: false,
     textingStyle: -1, textRules: "", soloPhotos: false, narrateActions: false, styleOverride: "",
     lorebookAwareness: "", chatsAwareness: "", contextVisible: true, avatarDecryption: "", isEavesdrop: false
 };
@@ -77,7 +77,7 @@ async function exportChat(contactId: string) {
             };
             // 9.1.11: the settings that were missing in the file (JSON leaves the unset ones out).
             for (const k of ["forceTags", "textingStyle", "textRules", "soloPhotos", "narrateActions", "styleOverride",
-                "lorebookAwareness", "chatsAwareness", "contextVisible", "avatarDecryption", "isEavesdrop"]) base[k] = (c as any)[k];
+                "lorebookAwareness", "chatsAwareness", "contextVisible", "avatarDecryption", "isEavesdrop", "groupMultiReply"]) base[k] = (c as any)[k];
             base.localContext = getContactLocalContext(c) || undefined;
             base.strengthenLocalContext = getContactStrengthenLocalContext(c) || undefined;
             base.overridePreferableLanguage = getContactOverridePreferableLanguage(c) || undefined;

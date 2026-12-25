@@ -40,6 +40,7 @@ async function openSettingsModal(
     let tempEnableChatImages  = (cur as any).enableChatImages !== false;
     let tempFilterSameEmos    = (cur as any).filterSameEmos !== false;
     let tempGroupTwoStepSpeaker = (cur as any).groupTwoStepSpeaker === true;
+    let tempGroupMultiReply = (cur as any).groupMultiReply === true;
     let tempTheme             = cur.colorTheme || DEFAULT_THEME;
     let tempCustomBg          = _customBgOverride !== undefined ? _customBgOverride : (cur.customBackground || "");
     let tempCustomBgVerified  = _customBgVerifiedOverride !== undefined ? _customBgVerifiedOverride : (cur.customBackgroundVerified === true);
@@ -1628,6 +1629,30 @@ async function openSettingsModal(
                 }),
                 api.v1.ui.part.text({
                     text: "When nobody is named in a group chat, a short first AI call picks who replies next, then the reply runs as that character alone. Skipped when the speaker is already known.",
+                    style: { fontSize: "0.72em", opacity: "0.6", margin: "0 0 4px", lineHeight: "1.35" }
+                }),
+                api.v1.ui.part.row({
+                    style: { alignItems: "center", gap: "6px", margin: "0", padding: "0", flexWrap: "nowrap" },
+                    content: [
+                        api.v1.ui.part.box({
+                            style: { flexGrow: 1, minWidth: 0, margin: "0", padding: "0", border: "none", outline: "none", boxShadow: "none", background: "transparent" },
+                            content: [api.v1.ui.part.checkboxInput({
+                                label: "Allow multiple group members to reply at once (default)",
+                                initialValue: tempGroupMultiReply,
+                                style: { border: "none", outline: "none", boxShadow: "none", background: "transparent" },
+                                onChange: (val) => { tempGroupMultiReply = val; }
+                            })]
+                        }),
+                        api.v1.ui.part.button({
+                            iconId: "message-circle",
+                            text: "",
+                            style: { width: "18px", minWidth: "18px", height: "18px", padding: "0", margin: "0", marginLeft: "auto", border: "none", background: "transparent", opacity: "0.7", pointerEvents: "none" },
+                            callback: async () => {}
+                        })
+                    ]
+                }),
+                api.v1.ui.part.text({
+                    text: "In group and location chats, 1 to 3 available members may respond in the same turn. Can also be toggled per chat in Who talks next? or This chat.",
                     style: { fontSize: "0.72em", opacity: "0.6", margin: "0 0 4px", lineHeight: "1.35" }
                 }),
     ];
@@ -3475,6 +3500,7 @@ async function openSettingsModal(
                             enableChatImages:   tempEnableChatImages,
                             filterSameEmos:     tempFilterSameEmos,
                             groupTwoStepSpeaker: tempGroupTwoStepSpeaker,
+                            groupMultiReply: tempGroupMultiReply,
                             chatJustifyText:    tempChatJustifyText,
                             chatNewestAtTop:    tempChatNewestAtTop,
                             chatFontSize:       tempChatFontSize,

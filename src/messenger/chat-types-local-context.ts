@@ -68,6 +68,7 @@ type ChatContact = {
     lorebookAwareness?: string[]; // extra lorebook IDs explicitly exposed to this contact
     chatsAwareness?: string[]; // messenger thread IDs (group lorebookId or DM sorted pair key) exposed in context
     overridePreferableLanguage?: boolean; // group only: use chat language for all members; legacy: disableMembersSettings
+    groupMultiReply?: boolean; // group & location chat: allow 1-3 members to reply in the same turn (unset = inherit global default)
     allowRoleplay?: boolean; // unset = on while a location app runs (9.1.6), else off. Read it with roleplayOn().
     enableVoice?: boolean;   // default false — if true, renders char messages as voice bubbles
     ttsVoice?: string;       // 9.1.8 (Cable): "" = phone default, "@novelai" = NovelAI voice, or a language code
@@ -106,6 +107,12 @@ function getContactStrengthenLocalContext(contact: ChatContact): boolean {
 function getContactOverridePreferableLanguage(contact: ChatContact): boolean {
     const raw = contact as ChatContact & { disableMembersSettings?: boolean };
     return contact.overridePreferableLanguage === true || raw.disableMembersSettings === true;
+}
+
+function isGroupMultiReplyEnabled(contact: ChatContact | undefined, prefs?: { groupMultiReply?: boolean } | null): boolean {
+    if (!contact || !contact.isGroup || isEavesdropThread(contact)) return false;
+    if (typeof contact.groupMultiReply === "boolean") return contact.groupMultiReply;
+    return prefs?.groupMultiReply === true;
 }
 
 function formatLocalContextBlock(text: string): string {

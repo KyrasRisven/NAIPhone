@@ -110,7 +110,19 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         delete _queuedGroupSpeaker[contactId];
     }
     if (_forcedGenSenderId === null && !skipAI && !isRetry && contextOptions?.replyAsPersona !== true) {
-        try { _forcedGenSenderId = await pickGroupSpeakerId(contactId, userMessage); } catch (e) { _forcedGenSenderId = null; }
+        let _skipSinglePick = false;
+        try {
+            if (!_alt && !_replaceMsgId) {
+                const _ms = await getChatState();
+                const _mg = _ms.contacts.find(c => c.lorebookId === contactId);
+                if (_mg && _mg.isGroup && isGroupMultiReplyEnabled(_mg, await getPrefs()) && (await groupMembersWhoCanReply(_ms, _mg)).length >= 2) {
+                    _skipSinglePick = true;
+                }
+            }
+        } catch { }
+        if (!_skipSinglePick) {
+            try { _forcedGenSenderId = await pickGroupSpeakerId(contactId, userMessage); } catch (e) { _forcedGenSenderId = null; }
+        }
     }
     if (_currentScreen === "clickr") await renderPhoneClickr();
 
@@ -302,7 +314,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         // Skipped whenever a speaker is already locked (named, queued, member-to-member, Redo/Swipe, or 1 online).
         if (contact.isGroup && !_replyAsPersona && !skipAI && !isRetry && !_alt && _forcedGenSenderId === null) {
             try {
-                if ((await getPrefs()).groupTwoStepSpeaker === true) {
+                const _gPrefs = await getPrefs();
+                if (_gPrefs.groupTwoStepSpeaker === true && !isGroupMultiReplyEnabled(contact, _gPrefs)) {
                     _chatGenStage = "pick speaker";
                     const _pickedId = await pickGroupSpeakerWithAI(contactId);
                     if (_pickedId) _forcedGenSenderId = _pickedId;
@@ -398,7 +411,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 : []
         );
         const _availableMembers = (contact.isGroup && !replyAsPersona)
-            ? groupMembersInfo.filter(m => m.id !== currentPersonaId && !_offlineIds.has(m.id))
+            ? groupMembersInfo.filter(m => m.id !== currentPersonaId && !_offlineIds.has(m.id) && canActInTimeHold(m.id))
             : [];
         const _availableMemberNames = _availableMembers.map(m => m.name).join(", ");
         const _protagonistNameLower = (contact.isGroup && !replyAsPersona)
@@ -550,6 +563,61 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             }
             return null;
+        };
+
+        const MAX_MULTI_GROUP_REPLIES = 3;
+        let _multiGroupSegments: Array<{ senderId: string; text: string }> | null = null;
+        const _parseMultiGroupSpeakerSegments = (rawText: string): { segments: Array<{ senderId: string; text: string }>; firstIsPlayer: boolean } => {
+            const lines = String(rawText || "").split(/\r?\n/);
+            const rawSegs: Array<{ speaker: string; senderId: string; text: string }> = [];
+            let current: { speaker: string; senderId: string; text: string } | null = null;
+            let firstIsPlayer = false;
+            for (const line of lines) {
+                const hdr = _extractLeadingGroupHeader(line);
+                if (hdr) {
+                    if (_isPlayerSpeakerName(hdr.speaker)) {
+                        if (rawSegs.length === 0 && !current) firstIsPlayer = true;
+                        break;
+                    }
+                    const res = _resolveGroupSender(hdr.speaker);
+                    if (!res.ok || res.senderId === currentPersonaId || res.senderId === PROTAGONIST_ID) {
+                        if (current) { rawSegs.push(current); current = null; }
+                        continue;
+                    }
+                    if (current) rawSegs.push(current);
+                    current = { speaker: hdr.speaker, senderId: res.senderId, text: line.slice(hdr.matchLen).trim() };
+                } else if (current) {
+                    const trimmed = line.trim();
+                    if (trimmed) current.text = current.text ? `${current.text}\n${trimmed}` : trimmed;
+                }
+            }
+            if (current) rawSegs.push(current);
+            const merged: Array<{ senderId: string; text: string }> = [];
+            let sawImagePrompt = false;
+            for (const seg of rawSegs) {
+                let body = seg.text
+                    .replace(/⟅\s*THOUGHT\s*:[\s\S]*?(?:⟆|$)/gi, "")
+                    .replace(/\[\s*THOUGHT\s*:[\s\S]*?(?:\]|$)/gi, "")
+                    .replace(/^[ \t]{1,2}/gm, "")
+                    .trim();
+                body = stripWrappingQuotes(body);
+                if (!body) continue;
+                const hasImg = /[\u2997\u27ec]|\uFEFF\[/.test(body);
+                if (hasImg && sawImagePrompt) {
+                    body = stripImagePromptsForNoImages(body).trim();
+                    if (!body) continue;
+                } else if (hasImg) {
+                    sawImagePrompt = true;
+                }
+                const prev = merged.length ? merged[merged.length - 1] : null;
+                if (prev && prev.senderId === seg.senderId) {
+                    prev.text = `${prev.text}\n${body}`;
+                } else {
+                    if (merged.length >= MAX_MULTI_GROUP_REPLIES) break;
+                    merged.push({ senderId: seg.senderId, text: body });
+                }
+            }
+            return { segments: merged, firstIsPlayer };
         };
 
         const _appendRetryReminder = (note: string): void => {
@@ -768,7 +836,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             if (isXialongModelCode(_chatModelCode)) {
                 const _before = replyText;
                 replyText = normalizeXialongImagePrompt(replyText, _xialongPromptNames);
-                replyText = capXialongReplyLength(replyText, pickXialongMessageCount(userMessage));
+                replyText = capXialongReplyLength(replyText, ctx.groupMultiReply ? 6 : pickXialongMessageCount(userMessage));
                 // The raw reply, whenever it carried a prompt — the one thing
                 // needed to diagnose a picture that still comes out wrong.
                 if (/rating\s*:/i.test(_before) || /[\u2997\u27ec]/.test(_before)) {
@@ -776,7 +844,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                 }
             }
 
-            if (isXialongModelCode(_chatModelCode)) {
+            if (isXialongModelCode(_chatModelCode) && !ctx.groupMultiReply) {
                 const _knownSpeakers = _xialongKnownSpeakers;
                 // 9.1.11: who must not speak here. In a message for your persona, that is everybody else.
                 const _personaNames = (replyAsPersona
@@ -857,8 +925,35 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
 
             replyText = stripWrappingQuotes(replyText);
-            
-            if (!contact.isGroup) {
+
+            if (ctx.groupMultiReply && !replyAsPersona) {
+                const _parsedMulti = _parseMultiGroupSpeakerSegments(replyText);
+                if (_parsedMulti.firstIsPlayer) {
+                    _groupFailReason = "Role error: Please regenerate the message.";
+                    if (attempt === 1) {
+                        _appendRetryReminder(`[ Your last try replied as ${currentPersonaName}. Start each character's reply on a new line with 【Name】 using 1 to ${Math.min(MAX_MULTI_GROUP_REPLIES, _availableMembers.length)} of: ${_availableMemberNames}. Never reply as ${currentPersonaName}. ]`);
+                        continue;
+                    }
+                    _finalGroupFailureToast = _groupFailReason;
+                    replyText = "";
+                } else if (_parsedMulti.segments.length === 0) {
+                    _groupFailReason = "Role error: Missing 【Name】 header in group reply.";
+                    if (attempt === 1) {
+                        _appendRetryReminder(`[ Start each character's reply on a new line with 【Name】 using 1 to ${Math.min(MAX_MULTI_GROUP_REPLIES, _availableMembers.length)} of: ${_availableMemberNames}. Never reply as ${currentPersonaName}. ]`);
+                        continue;
+                    }
+                    _finalGroupFailureToast = _groupFailReason;
+                    replyText = "";
+                } else {
+                    _multiGroupSegments = _parsedMulti.segments;
+                    finalText = _parsedMulti.segments[0].text;
+                    acceptedGroupSenderId = _parsedMulti.segments[0].senderId;
+                    rawModelReplyAccepted = rawModelReply;
+                    rawParserInputAccepted = rawParserInput;
+                    _partialCotFallbackAccepted = _partialCotFallbackUsed;
+                    break;
+                }
+            } else if (!contact.isGroup) {
                  const _stripName = replyAsPersona ? currentPersonaName : contactName;
                  const prefixRegex = new RegExp(`^\\s*${escapeRegExp(_stripName)}[:：]\\s*`, 'i');
                  const prefixTimeRegex = new RegExp(`^\\s*${escapeRegExp(_stripName)}\\s*\\(\\d{1,2}:\\d{2}\\)\\s*[:：]\\s*`, 'i');
@@ -1030,8 +1125,16 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
         }
 
-        const _repliesToCommit: Array<{ text: string; forcedSpeaker?: string; attachThought: boolean }> = [];
-        if (_xialongSpeakerQueue && _xialongSpeakerQueue.length > 0) {
+        const _repliesToCommit: Array<{ text: string; forcedSpeaker?: string; resolvedSenderId?: string; attachThought: boolean }> = [];
+        if (_multiGroupSegments && _multiGroupSegments.length > 0) {
+            for (const seg of _multiGroupSegments) {
+                _repliesToCommit.push({
+                    text: seg.text,
+                    resolvedSenderId: seg.senderId,
+                    attachThought: _repliesToCommit.length === 0
+                });
+            }
+        } else if (_xialongSpeakerQueue && _xialongSpeakerQueue.length > 0) {
             for (const seg of _xialongSpeakerQueue) {
                 _repliesToCommit.push({
                     text: seg.text,
@@ -1113,6 +1216,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
         // 9.1.12: the reply is heard, not read. A text sent with a declined call is read.
         const _spokenNow = !!_call && _callAction !== "declined";
 
+        let _firstAiTime: string | undefined = undefined;
         for (let _replyIdx = 0; _replyIdx < _repliesToCommit.length; _replyIdx++) {
             if (_replyIdx > 0 && await _callGone()) return _sentOne;
             if (isXialongModelCode(_chatModelCode)) {
@@ -1123,11 +1227,15 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             }
             const _commitItem = _repliesToCommit[_replyIdx];
             if (_replyIdx > 0) {
-                await new Promise<void>(r => api.v1.timers.setTimeout(r, xialongMessengerStaggerDelayMs(_repliesToCommit[_replyIdx - 1].text)));
+                const _delayMs = ctx.groupMultiReply
+                    ? (contactId === LOCATION_CHAT_ID ? 550 : 750)
+                    : xialongMessengerStaggerDelayMs(_repliesToCommit[_replyIdx - 1].text);
+                await new Promise<void>(r => api.v1.timers.setTimeout(r, _delayMs));
                 if (!_isBackgroundActivity && !onSuccess) await redrawChatIfOpen(contactId);
             }
             finalText = _commitItem.text;
             const _queueForcedSpeaker = _commitItem.forcedSpeaker;
+            const _resolvedSegSenderId = _commitItem.resolvedSenderId;
             const _commitAttachThought = _commitItem.attachThought;
             _usedPreCoTSender = false;
             finalSenderId = replyAsPersona ? currentPersonaId : contact.lorebookId;
@@ -1147,6 +1255,8 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     const _min = isRetry || replyAsPersona || CLOCK_ADVANCE_POOL.every(v => v === 0) ? 0
                         : callMinutesPassed(_cs.threads[threadId] || [], _call!.id, contactId, finalText);
                     aiTime = _min > 0 ? await advanceClock(_min) : formatClockTime(_cs.virtualClock);
+                } else if (ctx.groupMultiReply && _replyIdx > 0) {
+                    aiTime = _firstAiTime;
                 } else if (_replyIdx > 0) {
                     aiTime = await advanceClock(CLOCK_ADVANCE_POOL[api.v1.random.int(0, CLOCK_ADVANCE_POOL.length - 1)]);
                 } else if (!isRetry) {
@@ -1155,12 +1265,17 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     aiTime = formatClockTime(freshState.virtualClock);
                 }
             }
+            if (_replyIdx === 0) _firstAiTime = aiTime;
 
             if (contact.isGroup && replyAsPersona) {
                 finalSenderId = currentPersonaId;
                 finalSenderNameFallback = undefined;
             } else if (contact.isGroup) {
-                if (_queueForcedSpeaker) {
+                if (_resolvedSegSenderId) {
+                    finalSenderId = _resolvedSegSenderId;
+                    finalSenderNameFallback = undefined;
+                    _usedPreCoTSender = true;
+                } else if (_queueForcedSpeaker) {
                     const _headerNameRaw = _queueForcedSpeaker.trim();
                     const _res = _resolveGroupSender(_headerNameRaw);
                     if (!_res.ok) {
@@ -1284,10 +1399,14 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     if (await takeOutReplacedMessage(_rs, threadId, _replaceMsgId, currentPersonaId, contactId, !!_hexCastVar)) await saveChatState(_rs, { fastPath: true });
                 }
                 const _nid = await insertBlurbMessage(contactId, _replyBlurbVar.text, _replyBlurbVar.source, true, false, true, replyAsPersona ? "" : finalSenderId, "", threadId);
-                await runReplyCommits(_commits, _nid || "");
+                _sentOne = true;
+                if (_replyIdx === 0) await runReplyCommits(_commits, _nid || "");
                 if (_hexCastVar) await insertBlurbMessage(contactId, _hexCastVar.text, _hexCastVar.source, true, true, true, finalSenderId, _nid || "", threadId);
-                await _applyReplyMarkers();
-                return true;
+                if (_replyIdx === _repliesToCommit.length - 1) {
+                    await _applyReplyMarkers();
+                    return true;
+                }
+                continue;
             }
             if (!finalText.trim()) {
                 api.v1.ui.toast(replyAsPersona ? "Could not generate a persona message." : "Character thought, but did not reply.", { type: "warning" });
@@ -1548,7 +1667,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
             if (markedText.includes('\u2997') || markedText.includes('\uFEFF[')) _photoPromptsInWork.set(aiMsgObj.id, Date.now());
             await saveChatState(finalState, { fastPath: true });
             _sentOne = true;
-            await runReplyCommits(_commits, aiMsgObj.id);
+            if (_replyIdx === 0) await runReplyCommits(_commits, aiMsgObj.id);
             if (_call) void noteChannelChange(contactId, threadId, { personaId: currentPersonaId });
             // 9.1.7: the reply (and its narration) reaches a live stream in the room.
             void emitLocationChatToStreamr(contactId, [_blurbMsg && _replyBlurbVar && _replyBlurbVar.before ? _blurbMsg : null, aiMsgObj, _blurbMsg && _replyBlurbVar && !_replyBlurbVar.before ? _blurbMsg : null]);
@@ -1565,7 +1684,7 @@ async function generateChatReply(contactId: string, userMessage: string | null, 
                     // The texting outfit setting is checked when the batch is read.
                     if (_isRp ? !_isBackgroundActivity : true) {
                         const _mode: NarrativeScanMode = _isRp ? "rp" : "texting";
-                        if (userMessage) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId, _userMsgId);
+                        if (userMessage && _replyIdx === 0) queueNarrativeOutfitText(contactId, userMessage, _mode, currentPersonaId, _userMsgId);
                         queueNarrativeOutfitText(contactId, markedText, _mode, finalSenderId, aiMsgObj.id);
                     }
                 }

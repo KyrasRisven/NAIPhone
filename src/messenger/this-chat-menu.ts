@@ -354,6 +354,24 @@ async function openContactContextMenuModal(contactId: string, isTyping = false):
                                 try { thoughtModalHandle?.close(); } catch {}
                                 await openCharacterSection(contactId, "texting");
                             })]),
+                        ...(contact.isGroup && !isEavesdropThread(contact) ? [_tcRow(
+                            "\u{1F465}",
+                            "Multiple replies",
+                            isGroupMultiReplyEnabled(_cmContact, _modalPrefs)
+                                ? `On \u2014 1\u20133 members may reply at once${typeof _cmContact.groupMultiReply !== "boolean" ? " (default)" : ""}`
+                                : `Off \u2014 one member per turn${typeof _cmContact.groupMultiReply !== "boolean" ? " (default)" : ""}`,
+                            async () => {
+                                const st = await getChatState();
+                                const c = st.contacts.find(x => x.lorebookId === contactId);
+                                if (!c) return;
+                                const next = !isGroupMultiReplyEnabled(c, await getPrefs());
+                                c.groupMultiReply = next;
+                                await saveChatState(st);
+                                api.v1.ui.toast(next ? "Multiple members can now reply in one turn." : "Back to one member per turn.", { type: "info" });
+                                try { thoughtModalHandle?.close(); } catch {}
+                                await openContactContextMenuModal(contactId, isTyping);
+                            }
+                        )] : []),
                         _tcRow("\u{1F3AC}", "Director", "whisper, inserts, photo next, beats, skip ahead, secrets", async () => {
                             try { thoughtModalHandle?.close(); } catch {}
                             await openDirectorHome(contactId);

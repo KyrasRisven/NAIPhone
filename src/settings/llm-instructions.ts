@@ -338,6 +338,12 @@ const LLM_INSTRUCTION_DEFAULTS: Record<string, LlmInstructionEntry> = {
             user: "",
             default: "${REPLY_AS}${EXCLUDE_PERSONA} Start with the chosen character's exact name from the list enclosed in 【】, then immediately output ${COT_BEFORE_MESSAGE}their next group message.${IMAGE_CLAUSE}\nFormat:\n【Name】${THOUGHT_LINE}Message${IMAGE_PROMPT_LINE}\nMatch the character's personality and role. If the last speaker is the same character, complement or emphasize their previous message instead of repeating it."
         },
+        messenger_group_reply_multi: {
+            description: "Group reply instruction when multiple NPC members can reply in one turn",
+            filter: ["messenger", "group"],
+            user: "",
+            default: "${REPLY_AS}${EXCLUDE_PERSONA} Write replies from 1 to ${MAX_RESPONDERS} different available characters who would naturally respond right now (do not force everyone to speak if only one or two would). Start each character's reply on a new line with their exact name enclosed in 【】, followed immediately by ${COT_BEFORE_MESSAGE}their message.${IMAGE_CLAUSE}\nFormat:\n【Name 1】${THOUGHT_LINE}Message\n【Name 2】 Message${IMAGE_PROMPT_LINE}\nKeep each reply brief and in character. Never write a line for ${PERSONA_NAME}, and never have the same character reply twice in a row."
+        },
         messenger_chat_summarization: {
             description: "Chat transcript summarization rules",
             filter: ["messenger"],

@@ -128,10 +128,12 @@ async function replyNotesFor(o: ReplyNotesInput): Promise<ReplyNotesResult> {
     try {
         const _gp = await getEffectiveGenParams();
         if (isXialongModelCode(String(_gp.model || ""))) {
-            const _lenRule = _actOnly ? "" : _call ? "A real phone call: one to three short sentences, then stop." : (_inPersonTx
-                ? "Real talk: usually one or two short sentences out loud. "
-                : "Real texting: usually ONE short message, sometimes two. ")
-                + "Say the one thing, then stop. Never pad, never recap, never write a paragraph.";
+            const _lenRule = _actOnly ? "" : _call ? "A real phone call: one to three short sentences, then stop." : o.ctx.groupMultiReply
+                ? "1 to 3 characters reply, each on a new line starting with 【Name】. Each speaker writes one or two short sentences. Stop after they reply; never write for the player."
+                : (_inPersonTx
+                    ? "Real talk: usually one or two short sentences out loud. "
+                    : "Real texting: usually ONE short message, sometimes two. ")
+                    + "Say the one thing, then stop. Never pad, never recap, never write a paragraph.";
             _push(_turnOverrideParts, _lenRule);
         }
     } catch (e) { /* a missing rule must never block a reply */ }
