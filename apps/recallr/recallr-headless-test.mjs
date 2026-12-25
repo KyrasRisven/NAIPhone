@@ -60,6 +60,8 @@ function createHarness(opts = {}) {
     chatButton: null,
     directSends: [],
     toasts: [],
+    holdBudget: false,
+    heldBudget: [],
     budgetCalls: [],
     budgetReply: opts.budgetReply || JSON.stringify({
       moments: [{ kind: "promise", text: "Mira promised to meet Alex at the lighthouse.", weight: 4 }],
@@ -161,6 +163,10 @@ function createHarness(opts = {}) {
         if ("maxTokens" in (msg.params || {}) || (msg.params?.params && "maxTokens" in msg.params.params)) {
           return respond(false, undefined, "Invalid key: maxTokens");
         }
+        if (host.holdBudget) {
+          host.heldBudget.push(respond);
+          return;
+        }
         return respond(true, { text: host.budgetReply, cleanedText: host.budgetReply });
       }
       return respond(true, {});
@@ -190,8 +196,8 @@ function createHarness(opts = {}) {
     async open() {
       await sendToApp({ type: "app:open", appId: "recallr", context: { adultContentEnabled: host.adultContentEnabled } });
     },
-    async act(actionId, payload = {}, drafts = {}) {
-      await sendToApp({ type: "app:event", appId: "recallr", actionId, payload, drafts });
+    async act(actionId, payload = {}, drafts = {}, value = undefined) {
+      await sendToApp({ type: "app:event", appId: "recallr", actionId, payload, drafts, value });
     },
     getState() {
       const raw = storyStorage.get("recallr_state_v1");
@@ -353,8 +359,10 @@ async function runTests() {
     })(h.host.lastRender.root);
     assert.ok(personBtns.length > 0 && personBtns.every(b => typeof b.text === "string" && b.text.trim().length > 0), "All person:open buttons must have visible text");
 
-    // Check detail screen inputs are also 16px
+    // Check detail screen inputs are also 16px (after opening collapsible editors)
     await h.act("person:open", { contactId: "char_mira" });
+    await h.act("bond:toggle-edit");
+    await h.act("moment:toggle-add");
     (function walk(n) {
       if (!n) return;
       if (n.kind === "textInput" || n.kind === "multilineTextInput") {
@@ -411,7 +419,7 @@ async function runTests() {
     assert.equal(h.host.budgetCalls.length, 1, "Story passage with signal must call budgetGenerate once");
     const call = h.host.budgetCalls[0];
     assert.ok(Array.isArray(call.messages) && call.messages.length === 1 && call.messages[0].role === "user", "budgetGenerate must send a user message array");
-    assert.equal(call.params?.max_tokens, 320, "budgetGenerate must pass params.max_tokens");
+    assert.equal(call.params?.max_tokens, 500, "budgetGenerate must pass params.max_tokens");
     assert.equal("maxTokens" in call, false, "budgetGenerate must not pass top-level maxTokens");
     assert.equal("maxTokens" in (call.params || {}), false, "budgetGenerate must not pass params.maxTokens");
     assert.equal(call.waitForIdle, true, "budgetGenerate must pass waitForIdle: true");
@@ -422,7 +430,203 @@ async function runTests() {
     console.log("PASS 10: Extraction budgetGenerate payload & persistence");
   }
 
-  console.log("ALL RECALLR HEADLESS TESTS PASSED (10/10)");
+  // 11. Tier 0: Adult gate hides intimacy across Modal, Timeline, People count, Chat button & Export; two-tap Delete
+  {
+    const h = createHarness({
+      adultContentEnabled: true,
+      initialState: {
+        schemaVersion: 1,
+        settings: { chatTokenBudget: 400, storyTokenBudget: 250, detectChat: true, detectStory: true, bigMomentBanner: true, consolidationEnabled: true, showChatButton: true },
+        bonds: { "char_mira|__PROTAGONIST__": { pairKey: "char_mira|__PROTAGONIST__", baseType: "Lover", baseTypeSetTs: 1, summary: "", stage: "lovers", updatedTs: 1, lastConsolidatedTs: 0, earlierHistory: "" } },
+        moments: [
+          { id: "m_pub", pairKey: "char_mira|__PROTAGONIST__", kind: "promise", text: "Public coffee promise.", weight: 3, atTs: 10, source: "player", sourceRef: {}, status: "active", pinned: false, createdAt: 10 },
+          { id: "m_int", pairKey: "char_mira|__PROTAGONIST__", kind: "intimacy", text: "SECRET_INTIMACY_LINE", weight: 4, atTs: 11, source: "player", sourceRef: {}, status: "active", pinned: false, createdAt: 11 }
+        ],
+        facts: [{ id: "f_1", pairKey: "char_mira|__PROTAGONIST__", text: "Drinks oat lattes.", atTs: 12, source: "player" }],
+        importedSummaryIds: []
+      }
+    });
+    await h.boot();
+    h.host.adultContentEnabled = false;
+    await h.sendToApp({ type: "host:adult-changed", adultContentEnabled: false });
+    await h.open();
+    // People count should show 1 mem (not 2)
+    const peopleTxt = collectText(h.host.lastRender.root).join(" ");
+    assert.ok(peopleTxt.includes("1 mem"), "People screen must exclude hidden intimacy moments");
+    // Chat button count should be 1
+    assert.equal(h.host.chatButton.label, "Recallr (1)");
+    // Timeline must hide intimacy
+    await h.act("nav:timeline");
+    assert.ok(!collectText(h.host.lastRender.root).some(t => t.includes("SECRET_INTIMACY_LINE")), "Timeline must hide intimacy when adult OFF");
+    // Quick modal must hide intimacy
+    await h.sendToApp({ type: "app:command", appId: "recallr", command: "chat_status_bar", params: { contactId: "char_mira" } });
+    assert.ok(!collectText({ content: h.host.lastModal.content }).some(t => t.includes("SECRET_INTIMACY_LINE")), "Quick modal must hide intimacy when adult OFF");
+    // Export must hide intimacy
+    await h.act("nav:settings");
+    await h.act("lore:export");
+    const loreNode = (function findField(n) {
+      if (!n) return null;
+      if (n.fieldKey === "lore_block") return n;
+      if (Array.isArray(n.content)) { for (const c of n.content) { const f = findField(c); if (f) return f; } }
+      return null;
+    })(h.host.lastRender.root);
+    assert.ok(loreNode && !loreNode.initialValue.includes("SECRET_INTIMACY_LINE"), "Export must exclude intimacy when adult OFF");
+
+    // Two-tap Delete on moment & fact
+    await h.act("nav:people");
+    await h.act("person:open", { contactId: "char_mira" });
+    await h.act("moment:delete", { id: "m_pub" });
+    assert.ok(h.getState().moments.some(m => m.id === "m_pub"), "First delete tap on moment must only arm confirmation");
+    await h.act("moment:delete", { id: "m_pub" });
+    assert.ok(!h.getState().moments.some(m => m.id === "m_pub"), "Second delete tap must remove moment");
+    await h.act("fact:delete", { id: "f_1" });
+    assert.ok(h.getState().facts.some(f => f.id === "f_1"), "First delete tap on fact must only arm confirmation");
+    await h.act("fact:delete", { id: "f_1" });
+    assert.ok(!h.getState().facts.some(f => f.id === "f_1"), "Second delete tap must remove fact");
+    console.log("PASS 11: Adult gate everywhere & two-tap delete confirmation");
+  }
+
+  // 12. Tier 1: chat button fields & persistence, _blockCache budget isolation, >3 story sections
+  {
+    const contacts = [1, 2, 3, 4, 5].map(i => ({ lorebookId: `char_${i}`, displayName: `Char ${i}`, isGroup: false, inContacts: true }));
+    const bonds = {};
+    const moments = [];
+    for (let i = 1; i <= 5; i++) {
+      const pk = `char_${i}|__PROTAGONIST__`;
+      bonds[pk] = { pairKey: pk, baseType: "Friend", baseTypeSetTs: 1, summary: `Summary ${i}`, stage: "friends", updatedTs: 1, lastConsolidatedTs: 0, earlierHistory: "" };
+      moments.push({ id: `m_${i}`, pairKey: pk, kind: "milestone", text: `Big moment ${i} `.repeat(10), weight: 4, atTs: 100, source: "player", sourceRef: {}, status: "active", pinned: false, createdAt: 100 });
+    }
+    const h = createHarness({
+      contacts,
+      relationships: [],
+      adultMap: { __PROTAGONIST__: true, char_1: true, char_2: true, char_3: true, char_4: true, char_5: true },
+      initialState: {
+        schemaVersion: 1,
+        settings: { chatTokenBudget: 400, storyTokenBudget: 150, detectChat: true, detectStory: true, bigMomentBanner: true, consolidationEnabled: true, showChatButton: true },
+        bonds, moments, facts: [], importedSummaryIds: []
+      }
+    });
+    await h.boot();
+    assert.equal(h.host.chatButton.emoji, "🧠", "Chat button must use emoji field");
+    assert.equal(h.host.chatButton.active, true, "Chat button must set active: true");
+    assert.equal(h.host.contextSlots.recallr_story.sections.length, 5, "Story context must include all 5 contacts (no 3-contact cap)");
+    // Non-forced tick should keep story block <= chat block (no _blockCache collision)
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1020, clock: { enabled: true, hour: 17, minute: 0, formatted: "17:00" } });
+    const chatLen = h.host.contextSlots.recallr_chat.threadSections[0].body.length;
+    const storyLen = h.host.contextSlots.recallr_story.sections[0].body.length;
+    assert.ok(storyLen <= chatLen, `Story block (${storyLen}) must stay separate from chat block (${chatLen})`);
+
+    // showChatButton toggle persists
+    await h.open();
+    await h.act("nav:settings");
+    await h.act("settings:toggle", { key: "showChatButton" }, {}, false);
+    assert.equal(h.getState().settings.showChatButton, false);
+    assert.equal(h.host.chatButton.enabled, false);
+    console.log("PASS 12: Chat button fields, _blockCache budget isolation & >3 story sections");
+  }
+
+  // 13. Tier 1: messagesRemoved prunes queue & per-message msgId, deleted contact pruning, skip redundant getHexState
+  {
+    const h = createHarness();
+    await h.boot();
+    const hexBefore = h.host.rpcCalls.filter(c => c.method === "getHexState").length;
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1060, clock: { enabled: true, hour: 17, minute: 40, formatted: "17:40" } });
+    const hexAfter = h.host.rpcCalls.filter(c => c.method === "getHexState").length;
+    assert.equal(hexAfter, hexBefore, "Clock tick must skip getHexState when no active hexMark exists");
+
+    // Queue a chat passage using per-message msgId, then remove it before flush
+    await h.sendToApp({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      threadId: "__PROTAGONIST___char_mira",
+      characterIds: ["char_mira"],
+      text: "Mira promised to never forget this.",
+      messages: [{ msgId: "msg_swiped", senderId: "char_mira", text: "I promise." }]
+    });
+    await h.sendToApp({ type: "naiphone:thread:messagesRemoved", threadId: "__PROTAGONIST___char_mira", msgIds: ["msg_swiped"] });
+    await h.open();
+    await h.act("person:open", { contactId: "char_mira" });
+    await h.act("queue:flush", { contactId: "char_mira" });
+    assert.equal(h.host.budgetCalls.length, 0, "Removed queued passage must not be extracted");
+
+    // Deleted contact cleanup
+    await h.sendToApp({ type: "naiphone:memory:add", characterId: "char_mira", personaId: "__PROTAGONIST__", kind: "promise", text: "Keep this until deleted." });
+    h.host.contacts = h.host.contacts.filter(c => c.lorebookId !== "char_mira");
+    await h.sendToApp({ type: "naiphone:contacts:changed" });
+    assert.equal(h.getState().bonds["char_mira|__PROTAGONIST__"], undefined, "Deleted contact bond must be pruned");
+    assert.ok(!h.getState().moments.some(m => m.pairKey === "char_mira|__PROTAGONIST__"), "Deleted contact moments must be pruned");
+    console.log("PASS 13: messagesRemoved queue pruning, contact pruning & no idle getHexState spam");
+  }
+
+  // 14. Tier 1: async persona-switch epoch guard & Lorebook [FACT] + deduplication
+  {
+    const h = createHarness();
+    await h.boot();
+    h.host.holdBudget = true;
+    const p = h.sendToApp({
+      type: "naiphone:narrative:passage",
+      source: "story",
+      characterIds: ["char_mira"],
+      text: "Mira promised to bring the $$ secret key $& tomorrow."
+    });
+    await h.flush(6);
+    assert.equal(h.host.heldBudget.length, 1);
+    const promptSent = h.host.budgetCalls[0].messages[0].content;
+    assert.ok(promptSent.includes("$$ secret key $&"), "fillTemplate must preserve literal $$ and $&");
+    // Switch persona while extraction is in flight
+    h.host.persona = { personaId: "persona_b", displayName: "Sam" };
+    await h.sendToApp({ type: "naiphone:persona:changed", personaId: "persona_b", displayName: "Sam" });
+    const respond = h.host.heldBudget.shift();
+    await respond(true, { cleanedText: h.host.budgetReply });
+    await p;
+    await h.flush(6);
+    assert.equal(h.getState().moments.length, 0, "Stale extraction must be discarded after persona switch");
+
+    // Lorebook export/import includes [FACT: ...] and deduplicates repeated moment import
+    await h.open();
+    await h.act("nav:settings");
+    const block = "<<<RECALLR_DATA>>>\n[MOMENT: char_mira|__PROTAGONIST__]\nkind: promise\nweight: 4\npinned: true\nstatus: active\ntext: Meet at dawn.\n[FACT: char_mira|__PROTAGONIST__]\ntext: Allergic to peanuts.\n<<<END_RECALLR_DATA>>>";
+    await h.act("lore:import", {}, { lore_block: block });
+    await h.act("lore:import", {}, { lore_block: block });
+    assert.equal(h.getState().moments.filter(m => m.text === "Meet at dawn.").length, 1, "Repeated import must dedupe moments");
+    assert.equal(h.getState().facts.filter(f => f.text === "Allergic to peanuts.").length, 1, "Repeated import must dedupe facts");
+    console.log("PASS 14: Persona-switch epoch guard, fillTemplate & Lorebook [FACT]/dedupe");
+  }
+
+  // 15. Tier 2/3: story budget setting, faded restore, Quick Modal dark surface & Open Memories
+  {
+    const h = createHarness({
+      initialState: {
+        schemaVersion: 1,
+        settings: { chatTokenBudget: 400, storyTokenBudget: 250, detectChat: true, detectStory: true, bigMomentBanner: true, consolidationEnabled: true, showChatButton: true },
+        bonds: {},
+        moments: [{ id: "m_fade", pairKey: "char_mira|__PROTAGONIST__", kind: "joke", text: "Inside joke.", weight: 1, atTs: 10, source: "player", sourceRef: {}, status: "faded", pinned: false, createdAt: 10 }],
+        facts: [],
+        importedSummaryIds: []
+      }
+    });
+    await h.boot();
+    await h.open();
+    await h.act("nav:settings");
+    await h.act("settings:story-budget", { budget: 150 });
+    assert.equal(h.getState().settings.storyTokenBudget, 150);
+
+    await h.act("nav:people");
+    await h.act("person:open", { contactId: "char_mira" });
+    await h.act("faded:toggle");
+    await h.act("moment:restore", { id: "m_fade" });
+    assert.equal(h.getState().moments.find(m => m.id === "m_fade").status, "active");
+
+    await h.sendToApp({ type: "app:command", appId: "recallr", command: "chat_status_bar", params: { contactId: "char_mira" } });
+    assert.equal(h.host.lastModal.content[0].style.background, "#0f172a", "Quick modal must set explicit dark background");
+    await h.sendToApp({ type: "app:leave" });
+    await h.act("modal:open-person", { contactId: "char_mira" });
+    assert.equal(h.host.lastRender.forceOpen, true, "modal:open-person must pass forceOpen: true");
+    assert.equal(h.host.lastRender.resetDrafts, true, "modal:open-person must pass resetDrafts: true");
+    console.log("PASS 15: Story budget, faded restore, Quick Modal dark surface & open-person");
+  }
+
+  console.log("ALL RECALLR HEADLESS TESTS PASSED (15/15)");
 }
 
 runTests().catch(err => {

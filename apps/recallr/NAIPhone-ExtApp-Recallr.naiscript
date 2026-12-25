@@ -4,20 +4,20 @@ id: naiphone-ext-recallr
 name: NAIPhone ExtApp — Recallr
 createdAt: 1797630000000
 updatedAt: 1797630000000
-version: 1.0.2
+version: 1.1.0
 author: NAIPhone
 description: Lasting character memory external app for NAIPhone (Hook F memory_provider). Tracks key moments, promises, conflicts, facts, bond summaries, Hex marks, old chat summary imports, and prompt-cached memory blocks across Messenger and the story.
 memoryLimit: 12
 ---*/
 
 // ============================================================================
-// Recallr 1.0.0 — NAIPhone External App (naiphone-ext/1.0, API 1.19, Hook F)
+// Recallr 1.1.0 — NAIPhone External App (naiphone-ext/1.0, API 1.19, Hook F)
 // Lasting relationship memory: moments, facts, bond summaries, Hex marks,
 // cross-app naiphone:memory:add, consolidation, and <<<RECALLR_DATA>>>.
 // ============================================================================
 
 const APP_ID = "recallr";
-const APP_VERSION = "1.0.2";
+const APP_VERSION = "1.1.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "recallr_state_v1";
@@ -127,6 +127,7 @@ type RecallrState = {
     detectStory: boolean;
     bigMomentBanner: boolean;
     consolidationEnabled: boolean;
+    showChatButton: boolean;
   };
   bonds: Record<string, RecallrBond>;
   moments: RecallrMoment[];
@@ -157,12 +158,15 @@ type ExtUiNode = {
   placeholder?: string;
   initialValue?: any;
   initialCollapsed?: boolean;
+  disabled?: boolean;
   style?: Record<string, any>;
   actionId?: string;
+  submitActionId?: string;
   changeActionId?: string;
   fieldKey?: string;
   keepTyped?: boolean;
   immediate?: boolean;
+  closeModalId?: string;
   payload?: any;
   content?: ExtUiNode[];
 };
@@ -178,7 +182,7 @@ let _stateCache: RecallrState | null = null;
 let _saveQueue: Promise<void> = Promise.resolve();
 let _rpcSeq = 0;
 let _idSeq = 1;
-const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any }> = new Map();
+const _pendingRpcs: Map<string, { resolve: (v: any) => void; reject: (e: any) => void; timer: any; arm: (ms: number) => void; timeoutMs: number }> = new Map();
 
 let _contacts: any[] = [];
 let _adultContent = false;
@@ -199,6 +203,13 @@ let _bondSummaryDraft = "";
 let _loreDataDraft = "";
 let _pendingSummariesCount = 0;
 let _lastActiveThreadId = "";
+let _controlEpoch = 0;
+const _flushInFlight: Record<string, boolean> = {};
+let _isExtracting = false;
+let _armedConfirm = "";
+let _bondEditOpen = false;
+let _addMemoryOpen = false;
+let _fadedOpen = false;
 const _passageQueue: Record<string, Array<{ text: string; msgIds: string[]; source: MomentSource }>> = {};
 const _recentThreadText: Record<string, string> = {};
 const _blockCache: Record<string, { block: string; builtAtTs: number; revision: number }> = {};
@@ -268,13 +279,40 @@ function setScriptTimer(fn: () => void, ms: number): any {
 
 function clearScriptTimer(handle: any): void {
   if (!handle) return;
-  try {
-    if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
-      api.v1.timers.clearTimeout(handle);
-      return;
-    }
-  } catch {}
-  try { clearTimeout(handle); } catch {}
+  const doClear = (id: any) => {
+    try {
+      if (api && api.v1 && api.v1.timers && typeof api.v1.timers.clearTimeout === "function") {
+        api.v1.timers.clearTimeout(id);
+        return;
+      }
+    } catch {}
+    try { clearTimeout(id); } catch {}
+  };
+  if (typeof handle.then === "function") {
+    handle.then(doClear).catch(() => {});
+  } else {
+    doClear(handle);
+  }
+}
+
+function fillTemplate(tpl: string, vars: Record<string, string>): string {
+  let out = String(tpl || "");
+  const keys = Object.keys(vars);
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    out = out.split("${" + k + "}").join(String(vars[k] || ""));
+  }
+  return out;
+}
+
+function requireConfirm(key: string, label: string): boolean {
+  if (_armedConfirm === key) {
+    _armedConfirm = "";
+    return true;
+  }
+  _armedConfirm = key;
+  toast(`Tap "${label}" again to confirm.`, "warning");
+  return false;
 }
 
 function toast(text: string, type: "info" | "success" | "warning" | "error" = "info"): void {
@@ -315,7 +353,8 @@ function defaultState(): RecallrState {
       detectChat: true,
       detectStory: true,
       bigMomentBanner: true,
-      consolidationEnabled: true
+      consolidationEnabled: true,
+      showChatButton: true
     },
     bonds: {},
     moments: [],
@@ -335,6 +374,7 @@ function normalizeState(raw: any): RecallrState {
     st.settings.detectStory = s.detectStory !== false;
     st.settings.bigMomentBanner = s.bigMomentBanner !== false;
     st.settings.consolidationEnabled = s.consolidationEnabled !== false;
+    st.settings.showChatButton = s.showChatButton !== false;
   }
   if (raw.bonds && typeof raw.bonds === "object") st.bonds = raw.bonds;
   if (Array.isArray(raw.moments)) st.moments = raw.moments;
@@ -479,11 +519,26 @@ async function sendToHost(payload: any): Promise<void> {
 function callHostRpc<T = any>(method: string, params: any = {}, timeoutMs: number = 12000): Promise<T> {
   return new Promise((resolve, reject) => {
     const reqId = `rc_rpc_${++_rpcSeq}_${Date.now()}`;
-    const timer = setScriptTimer(() => {
-      _pendingRpcs.delete(reqId);
-      reject(new Error(`RPC timeout: ${method}`));
-    }, timeoutMs);
-    _pendingRpcs.set(reqId, { resolve, reject, timer });
+    let token = 0;
+    let curTimer: any = null;
+    const arm = (waitMs: number) => {
+      const mine = ++token;
+      if (curTimer) {
+        clearScriptTimer(curTimer);
+        curTimer = null;
+      }
+      curTimer = setScriptTimer(() => {
+        if (mine !== token) return;
+        if (_pendingRpcs.has(reqId)) {
+          _pendingRpcs.delete(reqId);
+          reject(new Error(`RPC timeout: ${method}`));
+        }
+      }, waitMs);
+      const entry = _pendingRpcs.get(reqId);
+      if (entry) entry.timer = curTimer;
+    };
+    _pendingRpcs.set(reqId, { resolve, reject, timer: null, arm, timeoutMs });
+    arm(timeoutMs);
     void sendToHost({ type: "rpc:request", requestId: reqId, method, params: Object.assign({ appId: APP_ID }, params || {}) });
   });
 }
@@ -601,6 +656,15 @@ function isAdultAllowedForPair(cid: string, pid?: string): boolean {
   return _adultContent && isEntityAdult(pid || _persona.personaId) && isEntityAdult(cid);
 }
 
+function isMomentVisible(m: RecallrMoment): boolean {
+  if (!m || m.status === "faded") return false;
+  if (m.kind === "intimacy") {
+    const { cid, pid } = splitPairKey(m.pairKey);
+    return isAdultAllowedForPair(cid, pid);
+  }
+  return true;
+}
+
 async function refreshContactsAndAdult(): Promise<void> {
   try {
     const info = await callHostRpc<any>("getHostInfo", {}, 5000);
@@ -648,6 +712,8 @@ async function readHexMark(cid: string): Promise<HexMark | null> {
 }
 
 async function markEndedHexes(state: RecallrState, cid: string): Promise<boolean> {
+  const hasActiveHex = state.moments.some(m => m.hexMark && !m.hexMark.endedTs && splitPairKey(m.pairKey).cid === cid);
+  if (!hasActiveHex) return false;
   const active = await readHexMark(cid);
   if (active) return false;
   const nowTs = _clock.currTimestamp || 0;
@@ -736,6 +802,7 @@ async function handleBaseChanged(data: any): Promise<void> {
   _dataRevision++;
   await saveState(state);
   await pushAllContextsAndSnapshots(state, true);
+  await pushChatButton(state);
   if (_isOpen) await renderScreen();
 }
 
@@ -768,8 +835,9 @@ function scoreMoment(m: RecallrMoment, nowTs: number, recentText: string): numbe
 
 function buildMemoryBlockForPair(state: RecallrState, pk: string, tokenBudget: number, forceRebuild: boolean = false): string {
   const nowTs = _clock.currTimestamp || 0;
-  const cached = _blockCache[pk];
-  if (!forceRebuild && cached && cached.revision === _dataRevision && (nowTs - cached.builtAtTs) < CACHE_TTL_MIN) {
+  const cacheKey = `${pk}:${tokenBudget}`;
+  const cached = _blockCache[cacheKey];
+  if (!forceRebuild && cached && cached.revision === _dataRevision && cached.builtAtTs <= nowTs && (nowTs - cached.builtAtTs) < CACHE_TTL_MIN) {
     return cached.block;
   }
   const { cid, pid } = splitPairKey(pk);
@@ -780,7 +848,7 @@ function buildMemoryBlockForPair(state: RecallrState, pk: string, tokenBudget: n
   );
   const pairFacts = state.facts.filter(f => f.pairKey === pk);
   if (!bond && pairMoments.length === 0 && pairFacts.length === 0) {
-    _blockCache[pk] = { block: "", builtAtTs: nowTs, revision: _dataRevision };
+    _blockCache[cacheKey] = { block: "", builtAtTs: nowTs, revision: _dataRevision };
     return "";
   }
 
@@ -844,7 +912,7 @@ function buildMemoryBlockForPair(state: RecallrState, pk: string, tokenBudget: n
 
   lines.push(footer);
   const block = lines.join("\n");
-  _blockCache[pk] = { block, builtAtTs: nowTs, revision: _dataRevision };
+  _blockCache[cacheKey] = { block, builtAtTs: nowTs, revision: _dataRevision };
   return block;
 }
 
@@ -873,7 +941,7 @@ async function pushAllContextsAndSnapshots(state: RecallrState, forceRebuild: bo
     const block = buildMemoryBlockForPair(state, pk, state.settings.chatTokenBudget, forceRebuild);
     if (block) {
       chatThreads.push({ threadId: threadIdFor(pid, cid), body: block });
-      if (storySections.length < 3) {
+      if (storySections.length < 200) {
         const storyBlock = buildMemoryBlockForPair(state, pk, state.settings.storyTokenBudget, forceRebuild);
         if (storyBlock) storySections.push({ characterId: cid, body: storyBlock });
       }
@@ -929,6 +997,7 @@ async function runConsolidation(state: RecallrState, pk: string): Promise<number
   if (!state.settings.consolidationEnabled) return 0;
   const nowTs = _clock.currTimestamp || 0;
   const bond = ensureBond(state, pk);
+  if (bond.lastConsolidatedTs > nowTs) bond.lastConsolidatedTs = 0;
   if (bond.lastConsolidatedTs > 0 && (nowTs - bond.lastConsolidatedTs) < 1440) return 0;
   const live = state.moments.filter(m => m.pairKey === pk && m.status !== "faded");
   if (live.length <= CONSOLIDATE_THRESHOLD) return 0;
@@ -957,142 +1026,157 @@ async function runConsolidation(state: RecallrState, pk: string): Promise<number
 // Passage Queue & Automated Extraction
 // ============================================================================
 
-async function flushPairQueue(state: RecallrState, pk: string): Promise<void> {
+async function flushPairQueue(state: RecallrState, pk: string, forceNow: boolean = false): Promise<void> {
+  if (_flushInFlight[pk]) return;
   const q = _passageQueue[pk];
   if (!q || q.length === 0) return;
   const combined = q.map(x => x.text).join("\n");
   const hasSignal = SIGNAL_RE.test(combined);
-  if (!hasSignal && q.length < QUEUE_FALLBACK_EXCHANGES) return;
+  if (!forceNow && !hasSignal && q.length < QUEUE_FALLBACK_EXCHANGES) return;
 
   const excerpt = q.slice(-12).map(x => x.text).join("\n").slice(0, 1800);
   const msgIds = Array.from(new Set(q.reduce<string[]>((acc, x) => acc.concat(x.msgIds), []))).slice(-40);
   const src = q[q.length - 1].source;
   _passageQueue[pk] = [];
 
-  const { cid, pid } = splitPairKey(pk);
-  const bond = ensureBond(state, pk);
-  const hexMark = await readHexMark(cid);
-  const recentMoments = state.moments
-    .filter(m => m.pairKey === pk && m.status !== "faded")
-    .slice(0, 10)
-    .map(m => `${m.id} (${m.kind}): ${m.text}`)
-    .join("\n") || "(none)";
-
-  let prompt = INSTR_EXTRACT_DEFAULT
-    .replace(/\$\{CHAR_NAME\}/g, getContactName(cid))
-    .replace(/\$\{PERSONA_NAME\}/g, pid === _persona.personaId ? (_persona.displayName || "Player") : pid)
-    .replace("${BOND_STAGE}", bond.stage)
-    .replace("${HEX_NOTE}", hexMark ? `${hexMark.summary} (${hexMark.awareness})` : "none")
-    .replace("${RECENT_MOMENTS}", recentMoments)
-    .replace("${EXCERPT}", excerpt);
+  const startEpoch = _controlEpoch;
+  const startPersonaId = _persona.personaId;
+  _flushInFlight[pk] = true;
+  _isExtracting = true;
+  if (_isOpen) await renderScreen();
 
   try {
-    const instr = await callHostRpc<any>("getLlmInstruction", {
-      key: INSTR_EXTRACT_KEY,
-      vars: {
-        CHAR_NAME: getContactName(cid),
-        PERSONA_NAME: _persona.displayName || "Player",
-        BOND_STAGE: bond.stage,
-        HEX_NOTE: hexMark ? `${hexMark.summary} (${hexMark.awareness})` : "none",
-        RECENT_MOMENTS: recentMoments,
-        EXCERPT: excerpt
-      }
-    }, 5000);
-    if (instr && typeof instr.text === "string" && instr.text.trim()) prompt = instr.text;
-  } catch {}
+    const { cid, pid } = splitPairKey(pk);
+    const bond = ensureBond(state, pk);
+    const hexMark = await readHexMark(cid);
+    const recentMoments = state.moments
+      .filter(m => m.pairKey === pk && m.status !== "faded")
+      .slice(0, 10)
+      .map(m => `${m.id} (${m.kind}): ${m.text}`)
+      .join("\n") || "(none)";
 
-  let genText = "";
-  try {
-    const gen = await callHostRpc<any>("budgetGenerate", {
-      messages: [{ role: "user", content: prompt }],
-      params: { max_tokens: 320 },
-      waitForIdle: true,
-      logSource: APP_ID
-    }, 90000);
-    genText = String(gen?.cleanedText || gen?.text || gen?.output || "");
-  } catch {
-    return;
-  }
-  const sIdx = genText.indexOf("{");
-  const eIdx = genText.lastIndexOf("}");
-  if (sIdx < 0 || eIdx <= sIdx) return;
-  let parsed: any = null;
-  try { parsed = JSON.parse(genText.slice(sIdx, eIdx + 1)); } catch { return; }
-  if (!parsed || typeof parsed !== "object") return;
+    const vars: Record<string, string> = {
+      CHAR_NAME: getContactName(cid),
+      PERSONA_NAME: pid === _persona.personaId ? (_persona.displayName || "Player") : pid,
+      BOND_STAGE: bond.stage,
+      HEX_NOTE: hexMark ? `${hexMark.summary} (${hexMark.awareness})` : "none",
+      RECENT_MOMENTS: recentMoments,
+      EXCERPT: excerpt
+    };
+    let prompt = fillTemplate(INSTR_EXTRACT_DEFAULT, vars);
 
-  const nowTs = _clock.currTimestamp || 0;
-  let added = false;
-  if (Array.isArray(parsed.moments)) {
-    for (let i = 0; i < Math.min(3, parsed.moments.length); i++) {
-      const rm = parsed.moments[i];
-      const mText = safeStr(rm?.text, 200);
-      if (!mText) continue;
-      const rawKind = String(rm?.kind || "other").toLowerCase() as MomentKind;
-      const kind: MomentKind = MOMENT_KINDS.indexOf(rawKind) >= 0 ? rawKind : "other";
-      if (kind === "intimacy" && !isAdultAllowedForPair(cid, pid)) continue;
-      const weight = clamp(Math.round(Number(rm?.weight) || 3), 1, 5);
-      const mem: RecallrMoment = {
-        id: nextId("rc_m"),
-        pairKey: pk,
-        kind,
-        text: mText,
-        weight,
-        atTs: nowTs,
-        source: src,
-        sourceRef: { contactId: cid, msgIds },
-        status: "active",
-        pinned: false,
-        ...(hexMark ? { hexMark: { ...hexMark } } : {}),
-        createdAt: Date.now()
-      };
-      state.moments.unshift(mem);
-      await recordBranchItem({ id: mem.id, kind: "moment" });
-      if (weight >= 4 && state.settings.bigMomentBanner) {
-        toast(`${getContactName(cid)} will remember that.`, "info");
-      }
-      added = true;
+    try {
+      const instr = await callHostRpc<any>("getLlmInstruction", {
+        key: INSTR_EXTRACT_KEY,
+        vars
+      }, 5000);
+      if (instr && typeof instr.text === "string" && instr.text.trim()) prompt = instr.text;
+    } catch {}
+
+    let genText = "";
+    try {
+      const gen = await callHostRpc<any>("budgetGenerate", {
+        messages: [{ role: "user", content: prompt }],
+        params: { max_tokens: 500 },
+        waitForIdle: true,
+        logSource: APP_ID
+      }, 90000);
+      genText = String(gen?.cleanedText || gen?.text || gen?.output || "");
+    } catch {
+      return;
     }
-  }
-  if (Array.isArray(parsed.facts)) {
-    for (let i = 0; i < Math.min(3, parsed.facts.length); i++) {
-      const fText = safeStr(parsed.facts[i]?.text, 160);
-      if (!fText) continue;
-      const fact: RecallrFact = {
-        id: nextId("rc_f"),
-        pairKey: pk,
-        text: fText,
-        atTs: nowTs,
-        source: src,
-        sourceRef: { msgIds }
-      };
-      state.facts.unshift(fact);
-      await recordBranchItem({ id: fact.id, kind: "fact" });
-      added = true;
+
+    // Async guard: discard stale extraction after persona switch, adult-off, or undo.
+    if (_controlEpoch !== startEpoch || _persona.personaId !== startPersonaId) {
+      return;
     }
-  }
-  if (Array.isArray(parsed.resolvedIds)) {
-    for (const rid of parsed.resolvedIds) {
-      const target = state.moments.find(m => m.id === String(rid) && m.pairKey === pk);
-      if (target && target.status === "active") {
-        target.status = "resolved";
+
+    const sIdx = genText.indexOf("{");
+    const eIdx = genText.lastIndexOf("}");
+    if (sIdx < 0 || eIdx <= sIdx) return;
+    let parsed: any = null;
+    try { parsed = JSON.parse(genText.slice(sIdx, eIdx + 1)); } catch { return; }
+    if (!parsed || typeof parsed !== "object") return;
+
+    const freshState = await loadState();
+    const freshBond = ensureBond(freshState, pk);
+    const nowTs = _clock.currTimestamp || 0;
+    let added = false;
+    if (Array.isArray(parsed.moments)) {
+      for (let i = 0; i < Math.min(3, parsed.moments.length); i++) {
+        const rm = parsed.moments[i];
+        const mText = safeStr(rm?.text, 200);
+        if (!mText) continue;
+        const rawKind = String(rm?.kind || "other").toLowerCase() as MomentKind;
+        const kind: MomentKind = MOMENT_KINDS.indexOf(rawKind) >= 0 ? rawKind : "other";
+        if (kind === "intimacy" && !isAdultAllowedForPair(cid, pid)) continue;
+        const weight = clamp(Math.round(Number(rm?.weight) || 3), 1, 5);
+        const mem: RecallrMoment = {
+          id: nextId("rc_m"),
+          pairKey: pk,
+          kind,
+          text: mText,
+          weight,
+          atTs: nowTs,
+          source: src,
+          sourceRef: { contactId: cid, msgIds },
+          status: "active",
+          pinned: false,
+          ...(hexMark ? { hexMark: { ...hexMark } } : {}),
+          createdAt: Date.now()
+        };
+        freshState.moments.unshift(mem);
+        await recordBranchItem({ id: mem.id, kind: "moment" });
+        if (weight >= 4 && freshState.settings.bigMomentBanner) {
+          toast(`${getContactName(cid)} will remember that.`, "info");
+        }
         added = true;
       }
     }
-  }
-  if (typeof parsed.newStage === "string" && parsed.newStage.trim()) {
-    bond.stage = safeStr(parsed.newStage, 80);
-    bond.updatedTs = nowTs;
-    added = true;
-  }
+    if (Array.isArray(parsed.facts)) {
+      for (let i = 0; i < Math.min(3, parsed.facts.length); i++) {
+        const fText = safeStr(parsed.facts[i]?.text, 160);
+        if (!fText) continue;
+        const fact: RecallrFact = {
+          id: nextId("rc_f"),
+          pairKey: pk,
+          text: fText,
+          atTs: nowTs,
+          source: src,
+          sourceRef: { msgIds }
+        };
+        freshState.facts.unshift(fact);
+        await recordBranchItem({ id: fact.id, kind: "fact" });
+        added = true;
+      }
+    }
+    if (Array.isArray(parsed.resolvedIds)) {
+      for (const rid of parsed.resolvedIds) {
+        const target = freshState.moments.find(m => m.id === String(rid) && m.pairKey === pk);
+        if (target && target.status === "active") {
+          target.status = "resolved";
+          added = true;
+        }
+      }
+    }
+    if (typeof parsed.newStage === "string" && parsed.newStage.trim()) {
+      freshBond.stage = safeStr(parsed.newStage, 80);
+      freshBond.updatedTs = nowTs;
+      added = true;
+    }
 
-  if (added) {
-    state.moments = state.moments.slice(0, MAX_MOMENTS_PER_PAIR * 10);
-    state.facts = state.facts.slice(0, MAX_FACTS_PER_PAIR * 10);
-    _dataRevision++;
-    await runConsolidation(state, pk);
-    await saveState(state);
-    await pushAllContextsAndSnapshots(state, true);
-    await pushChatButton(state);
+    if (added) {
+      freshState.moments = freshState.moments.slice(0, MAX_MOMENTS_PER_PAIR * 10);
+      freshState.facts = freshState.facts.slice(0, MAX_FACTS_PER_PAIR * 10);
+      _dataRevision++;
+      await runConsolidation(freshState, pk);
+      await saveState(freshState);
+      await pushAllContextsAndSnapshots(freshState, true);
+      await pushChatButton(freshState);
+    }
+  } finally {
+    delete _flushInFlight[pk];
+    _isExtracting = Object.keys(_flushInFlight).length > 0;
     if (_isOpen) await renderScreen();
   }
 }
@@ -1107,7 +1191,11 @@ async function handleNarrativePassage(data: any): Promise<void> {
 
   const tid = String(data?.threadId || "");
   if (tid) _recentThreadText[tid] = text.slice(-600);
-  const msgIds: string[] = Array.isArray(data?.msgIds) ? data.msgIds.map(String) : [];
+  const messages: any[] = Array.isArray(data?.messages) ? data.messages : [];
+  const msgIds: string[] = Array.from(new Set([
+    ...(Array.isArray(data?.msgIds) ? data.msgIds : []),
+    ...messages.map(m => m?.msgId)
+  ].filter(Boolean).map(String)));
   const charIds: string[] = Array.isArray(data?.characterIds) ? data.characterIds.map(String) : [];
   const targets = charIds.length > 0
     ? charIds.filter(id => id && id !== _persona.personaId && id !== PROTAGONIST_ID)
@@ -1184,6 +1272,7 @@ async function handleMemoryAdd(msg: any): Promise<void> {
     toast(`${getContactName(cid)} will remember that.`, "info");
   }
   await pushAllContextsAndSnapshots(state, true);
+  await pushChatButton(state);
   if (_isOpen) await renderScreen();
 }
 
@@ -1246,23 +1335,31 @@ async function importOldSummaries(state: RecallrState): Promise<number> {
 // ============================================================================
 
 function exportLorebookBlock(state: RecallrState): string {
+  const flat = (s: string) => String(s || "").replace(/\r?\n/g, " ").trim();
   const lines: string[] = ["## APP IGNORE", RECALLR_DATA_START];
   for (const pk of Object.keys(state.bonds)) {
     const b = state.bonds[pk];
     lines.push(`[BOND: ${pk}]`);
-    if (b.baseType) lines.push(`baseType: ${b.baseType}`);
-    lines.push(`stage: ${b.stage}`);
-    if (b.summary) lines.push(`summary: ${b.summary}`);
+    if (b.baseType) lines.push(`baseType: ${flat(b.baseType)}`);
+    lines.push(`stage: ${flat(b.stage)}`);
+    if (b.summary) lines.push(`summary: ${flat(b.summary)}`);
+    if (b.earlierHistory) lines.push(`earlierHistory: ${flat(b.earlierHistory)}`);
     lines.push("");
   }
-  for (const m of state.moments.slice(0, 60)) {
-    if (m.status === "faded") continue;
+  const visibleMoments = state.moments.filter(isMomentVisible).slice(0, 60);
+  for (const m of visibleMoments) {
     lines.push(`[MOMENT: ${m.pairKey}]`);
     lines.push(`kind: ${m.kind}`);
     lines.push(`weight: ${m.weight}`);
     lines.push(`pinned: ${m.pinned ? "true" : "false"}`);
     lines.push(`status: ${m.status}`);
-    lines.push(`text: ${m.text}`);
+    lines.push(`text: ${flat(m.text)}`);
+    lines.push("");
+  }
+  for (const f of state.facts.slice(0, 80)) {
+    if (!f || !f.text) continue;
+    lines.push(`[FACT: ${f.pairKey}]`);
+    lines.push(`text: ${flat(f.text)}`);
     lines.push("");
   }
   lines.push(RECALLR_DATA_END);
@@ -1275,7 +1372,7 @@ function importLorebookBlock(state: RecallrState, rawText: string): number {
   if (sIdx < 0 || eIdx <= sIdx) return 0;
   const body = rawText.slice(sIdx + RECALLR_DATA_START.length, eIdx);
   const lines = body.split(/\r?\n/);
-  let section: "none" | "bond" | "moment" = "none";
+  let section: "none" | "bond" | "moment" | "fact" = "none";
   let curPk = "";
   let cur: Record<string, string> = {};
   let count = 0;
@@ -1287,17 +1384,20 @@ function importLorebookBlock(state: RecallrState, rawText: string): number {
       if (cur.baseType) b.baseType = safeStr(cur.baseType, 48);
       if (cur.stage) b.stage = safeStr(cur.stage, 120);
       if (cur.summary) b.summary = safeStr(cur.summary, 400);
+      if (cur.earlierHistory) b.earlierHistory = safeStr(cur.earlierHistory, 450);
       count++;
     } else if (section === "moment" && cur.text) {
       const rawKind = String(cur.kind || "other").toLowerCase() as MomentKind;
       const kind: MomentKind = MOMENT_KINDS.indexOf(rawKind) >= 0 ? rawKind : "other";
       const { cid, pid } = splitPairKey(curPk);
-      if (kind !== "intimacy" || isAdultAllowedForPair(cid, pid)) {
+      const mText = safeStr(cur.text, 200);
+      const dup = state.moments.some(m => m.pairKey === curPk && m.text.toLowerCase() === mText.toLowerCase());
+      if (!dup && (kind !== "intimacy" || isAdultAllowedForPair(cid, pid))) {
         state.moments.unshift({
           id: nextId("rc_imp"),
           pairKey: curPk,
           kind,
-          text: safeStr(cur.text, 200),
+          text: mText,
           weight: clamp(Number(cur.weight) || 3, 1, 5),
           atTs: _clock.currTimestamp || 0,
           source: "player",
@@ -1305,6 +1405,19 @@ function importLorebookBlock(state: RecallrState, rawText: string): number {
           status: cur.status === "resolved" ? "resolved" : "active",
           pinned: cur.pinned === "true",
           createdAt: Date.now()
+        });
+        count++;
+      }
+    } else if (section === "fact" && cur.text) {
+      const fText = safeStr(cur.text, 160);
+      const dup = state.facts.some(f => f.pairKey === curPk && f.text.toLowerCase() === fText.toLowerCase());
+      if (!dup) {
+        state.facts.unshift({
+          id: nextId("rc_fimp"),
+          pairKey: curPk,
+          text: fText,
+          atTs: _clock.currTimestamp || 0,
+          source: "player"
         });
         count++;
       }
@@ -1321,6 +1434,8 @@ function importLorebookBlock(state: RecallrState, rawText: string): number {
     if (bm) { flush(); section = "bond"; curPk = bm[1].trim(); continue; }
     const mm = ln.match(/^\[MOMENT:\s*(.+?)\]$/i);
     if (mm) { flush(); section = "moment"; curPk = mm[1].trim(); continue; }
+    const fm = ln.match(/^\[FACT:\s*(.+?)\]$/i);
+    if (fm) { flush(); section = "fact"; curPk = fm[1].trim(); continue; }
     const kv = ln.match(/^([a-zA-Z_]+):\s*(.+)$/);
     if (kv && section !== "none") cur[kv[1]] = kv[2].trim();
   }
@@ -1364,46 +1479,60 @@ function buildPeopleScreen(state: RecallrState): ExtUiNode {
 
   const header = ui.row([
     ui.text("🧠 Recallr", { fontSize: "16px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
-    ui.btn("Timeline", "nav:timeline", { style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } }),
+    ui.btn("Timeline", "nav:timeline", { style: { background: "#334155", color: "#e2e8f0", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px", whiteSpace: "nowrap" } }),
     ui.btn("⚙", "nav:settings", { style: { background: "rgba(148,163,184,0.2)", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "11px" } })
-  ], { alignItems: "center", gap: "5px", padding: "10px 10px 6px" });
+  ], { alignItems: "center", gap: "5px", padding: "10px 10px 6px", flexShrink: "0" });
 
   const subBar = ui.row([
-    ui.text(`Persona: ${_persona.displayName || "Player"} • ${state.settings.chatTokenBudget} tok/reply`, { fontSize: "10px", color: "#94a3b8", flex: "1", margin: "0" })
-  ], { padding: "0 10px 8px" });
+    ui.text(`Persona: ${_persona.displayName || "Player"} • ${state.settings.chatTokenBudget} chat / ${state.settings.storyTokenBudget} story tok`, { fontSize: "10px", color: "#94a3b8", flex: "1", margin: "0" })
+  ], { padding: "0 10px 8px", flexShrink: "0" });
 
-  const banners: ExtUiNode[] = [];
+  const bodyNodes: ExtUiNode[] = [];
   if (_pendingSummariesCount > 0) {
-    banners.push(ui.box([
+    bodyNodes.push(ui.box([
       ui.row([
         ui.text(`Import ${_pendingSummariesCount} old chat summar${_pendingSummariesCount === 1 ? "y" : "ies"}?`, { fontSize: "11px", color: "#e0e7ff", flex: "1", margin: "0" }),
-        ui.btn("Import", "summaries:import", { style: { background: "#4f46e5", color: "#fff", border: "none", borderRadius: "6px", padding: "3px 9px", fontSize: "10px", fontWeight: "700" } })
+        ui.btn("Import", "summaries:import", { style: { background: "#4f46e5", color: "#fff", border: "none", borderRadius: "6px", padding: "3px 9px", fontSize: "10px", fontWeight: "700", whiteSpace: "nowrap" } })
       ], { alignItems: "center", gap: "6px" })
-    ], { background: "rgba(55,48,163,0.4)", border: "1px solid rgba(129,140,248,0.4)", borderRadius: "8px", padding: "8px", margin: "0 10px 8px" }));
+    ], { background: "rgba(55,48,163,0.4)", border: "1px solid rgba(129,140,248,0.4)", borderRadius: "8px", padding: "8px" }));
   }
 
-  const rows: ExtUiNode[] = [];
   if (contacts.length === 0) {
-    rows.push(ui.text("No contacts found yet.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "16px" }));
+    bodyNodes.push(ui.text("No contacts found yet.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "16px" }));
   } else {
     for (let i = 0; i < contacts.length; i++) {
       const cid = String(contacts[i].lorebookId);
       const pk = pairKeyFor(cid, pid);
       const bond = state.bonds[pk];
-      const count = state.moments.filter(m => m.pairKey === pk && m.status !== "faded").length;
-      const openCount = state.moments.filter(m => m.pairKey === pk && m.status === "active" && (m.kind === "promise" || m.kind === "conflict")).length;
+      const visMoments = state.moments.filter(m => m.pairKey === pk && isMomentVisible(m));
+      const count = visMoments.length;
+      const openCount = visMoments.filter(m => m.status === "active" && (m.kind === "promise" || m.kind === "conflict")).length;
       const stageText = bond?.stage || "No bond stage recorded yet";
-      const openText = openCount > 0 ? ` · ${openCount} open` : "";
-      rows.push(ui.btn(`${getContactName(cid)}  •  ${count} mem${openText}  •  ${stageText}`, "person:open", {
-        payload: { contactId: cid },
-        style: { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)", borderRadius: "10px", padding: "9px 12px", textAlign: "left", color: "#f8fafc", fontSize: "12px", fontWeight: "600", width: "100%" }
-      }));
+      const badges: ExtUiNode[] = [pill(`${count} mem`, "#334155")];
+      if (openCount > 0) badges.push(pill(`${openCount} open`, "#991b1b"));
+      if (bond?.baseType) badges.push(pill(bond.baseType, "#3730a3"));
+
+      bodyNodes.push(ui.box([
+        ui.row([
+          ui.text(getContactName(cid), { fontSize: "13px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
+          ui.row(badges, { gap: "4px", flexWrap: "wrap", alignItems: "center" })
+        ], { alignItems: "center", gap: "6px" }),
+        ui.row([
+          ui.text(stageText, { fontSize: "11px", color: "#94a3b8", flex: "1", margin: "0" }),
+          ui.btn("Open ›", "person:open", {
+            payload: { contactId: cid },
+            style: { background: "#0f766e", color: "#f8fafc", border: "none", borderRadius: "6px", padding: "4px 10px", fontSize: "11px", fontWeight: "600", whiteSpace: "nowrap" }
+          })
+        ], { alignItems: "center", gap: "6px", marginTop: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", border: "1px solid rgba(148,163,184,0.22)", borderRadius: "10px", padding: "9px 11px" }));
     }
   }
 
-  return ui.col([header, subBar, ...banners, ui.col(rows, { gap: "6px", padding: "0 10px 14px", overflowY: "auto" })], {
-    width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc"
-  });
+  return ui.col([
+    header,
+    subBar,
+    ui.col(bodyNodes, { gap: "6px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" })
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
 function buildDetailScreen(state: RecallrState, cid: string): ExtUiNode {
@@ -1411,102 +1540,201 @@ function buildDetailScreen(state: RecallrState, cid: string): ExtUiNode {
   const bond = ensureBond(state, pk);
   const adultOk = isAdultAllowedForPair(cid, _persona.personaId);
   const moments = state.moments.filter(m => m.pairKey === pk && m.status !== "faded" && (m.kind !== "intimacy" || adultOk));
-  const faded = state.moments.filter(m => m.pairKey === pk && m.status === "faded");
+  const faded = state.moments.filter(m => m.pairKey === pk && m.status === "faded" && (m.kind !== "intimacy" || adultOk));
   const facts = state.facts.filter(f => f.pairKey === pk);
+  const qLen = (_passageQueue[pk] || []).length;
+  const isBusyHere = Boolean(_flushInFlight[pk]);
 
   const header = ui.row([
     ui.btn("‹", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "16px" } }),
     ui.text(getContactName(cid), { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" }),
     ...(bond.baseType ? [pill(bond.baseType, "#3730a3")] : [])
-  ], { alignItems: "center", gap: "6px", padding: "8px 10px 6px" });
+  ], { alignItems: "center", gap: "6px", padding: "8px 10px 6px", flexShrink: "0" });
+
+  const bodyNodes: ExtUiNode[] = [];
+
+  // Compact Bond Summary card with collapsible edit form
+  if (!_bondEditOpen) {
+    bodyNodes.push(ui.box([
+      ui.row([
+        ui.text(`Bond: ${bond.stage || "unset"}`, { fontSize: "11px", fontWeight: "700", color: "#5eead4", flex: "1", margin: "0" }),
+        ui.btn("Edit", "bond:toggle-edit", { style: { background: "#334155", color: "#f1f5f9", border: "none", borderRadius: "5px", padding: "2px 8px", fontSize: "10px", fontWeight: "600" } })
+      ], { alignItems: "center", gap: "6px" }),
+      ...(bond.summary ? [ui.text(bond.summary, { fontSize: "11px", color: "#cbd5e1", margin: "4px 0 0" })] : []),
+      ...(bond.earlierHistory ? [ui.text(`Earlier: ${bond.earlierHistory}`, { fontSize: "10px", color: "#94a3b8", margin: "4px 0 0" })] : [])
+    ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+  } else {
+    bodyNodes.push(ui.box([
+      ui.row([
+        ui.text("Edit Bond Summary", { fontSize: "11px", fontWeight: "700", color: "#5eead4", flex: "1", margin: "0" }),
+        ui.btn("Hide", "bond:toggle-edit", { style: { background: "transparent", color: "#94a3b8", border: "none", padding: "2px 6px", fontSize: "10px" } })
+      ], { alignItems: "center", marginBottom: "4px" }),
+      ui.text("Bond Stage", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+      ui.input("bond_stage", _bondStageDraft || bond.stage, "e.g. close friends", {
+        submitActionId: "bond:save",
+        payload: { contactId: cid },
+        style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
+      }),
+      ui.text("Bond Summary", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+      ui.textarea("bond_summary", _bondSummaryDraft || bond.summary, "2-3 sentence summary of this bond...", {
+        style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" }
+      }),
+      ui.btn("Save Bond", "bond:save", { payload: { contactId: cid }, style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
+    ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+  }
+
+  // Queue / Extraction indicator
+  if (isBusyHere || qLen > 0) {
+    bodyNodes.push(ui.box([
+      ui.row([
+        ui.text(isBusyHere ? "⏳ Extracting memories..." : `${qLen} queued passage${qLen === 1 ? "" : "s"} waiting for extraction`, { fontSize: "10px", color: isBusyHere ? "#bae6fd" : "#e0e7ff", flex: "1", margin: "0" }),
+        ui.btn(isBusyHere ? "Working..." : "Extract Now", "queue:flush", {
+          disabled: isBusyHere,
+          payload: { contactId: cid },
+          style: { background: "#4f46e5", color: "#fff", border: "none", borderRadius: "5px", padding: "3px 8px", fontSize: "10px", fontWeight: "600", whiteSpace: "nowrap" }
+        })
+      ], { alignItems: "center", gap: "6px" })
+    ], { background: "rgba(55,48,163,0.35)", borderRadius: "8px", padding: "6px 8px" }));
+  }
+
+  // Collapsible + Add Memory form
+  if (!_addMemoryOpen) {
+    bodyNodes.push(ui.btn("+ Add Memory", "moment:toggle-add", {
+      style: { width: "100%", background: "rgba(67,56,202,0.28)", color: "#c7d2fe", border: "1px dashed rgba(129,140,248,0.45)", borderRadius: "8px", padding: "6px", fontSize: "11px", fontWeight: "600" }
+    }));
+  } else {
+    bodyNodes.push(ui.box([
+      ui.row([
+        ui.text("+ Add Memory", { fontSize: "11px", fontWeight: "700", color: "#a5b4fc", flex: "1", margin: "0" }),
+        ui.btn("Hide", "moment:toggle-add", { style: { background: "transparent", color: "#94a3b8", border: "none", padding: "2px 6px", fontSize: "10px" } })
+      ], { alignItems: "center", marginBottom: "4px" }),
+      ui.row([
+        ui.btn(`Kind: ${_addKindDraft}`, "moment:cycle-kind", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px", fontSize: "10px" } }),
+        ui.btn(`Weight: ${_addWeightDraft}`, "moment:cycle-weight", { style: { background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } })
+      ], { gap: "4px", marginBottom: "4px" }),
+      ui.text("Memory Text (past tense, their view)", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+      ui.textarea("add_moment", _addMomentText, "One past-tense sentence from their view...", { style: { width: "100%", height: "42px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" } }),
+      ui.btn("+ Save Memory", "moment:add", { payload: { contactId: cid }, style: { width: "100%", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
+    ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+  }
+
+  for (let i = 0; i < moments.length; i++) {
+    const m = moments[i];
+    const delKey = `moment:delete:${m.id}`;
+    const armed = _armedConfirm === delKey;
+    bodyNodes.push(ui.box([
+      ui.row([
+        pill(`${m.kind} • w${m.weight}`, m.status === "resolved" ? "#14532d" : (m.kind === "conflict" ? "#991b1b" : "#3730a3")),
+        ...(m.pinned ? [pill("📌 pinned", "#0f766e")] : []),
+        ...(m.hexMark ? [pill("hex", "#7c2d12")] : [])
+      ], { gap: "4px", flexWrap: "wrap", marginBottom: "4px" }),
+      ui.text(`${m.text}${formatHexAnnotation(m)}`, { fontSize: "11px", color: "#e2e8f0", margin: "0 0 6px" }),
+      ui.row([
+        ui.btn(m.pinned ? "Unpin" : "Pin", "moment:pin", { payload: { id: m.id }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } }),
+        ui.btn(m.status === "resolved" ? "Reopen" : "Resolve", "moment:resolve", { payload: { id: m.id }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } }),
+        ui.btn(armed ? "Confirm?" : "Delete", "moment:delete", {
+          payload: { id: m.id },
+          style: { background: armed ? "#b91c1c" : "#7f1d1d", color: "#fecaca", border: armed ? "1px solid #f87171" : "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px", whiteSpace: "nowrap" }
+        })
+      ], { gap: "4px" })
+    ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+  }
+
+  bodyNodes.push(ui.box([
+    ui.text(`Known Facts (${facts.length})`, { fontSize: "11px", fontWeight: "700", color: "#fde68a", margin: "0 0 3px" }),
+    ui.text("New Fact", { fontSize: "10px", color: "#94a3b8", margin: "0 0 2px" }),
+    ui.row([
+      ui.input("add_fact", _addFactText, "e.g. Hates cilantro", {
+        submitActionId: "fact:add",
+        payload: { contactId: cid },
+        style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px" }
+      }),
+      ui.btn("+ Add", "fact:add", { payload: { contactId: cid }, style: { background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px", whiteSpace: "nowrap" } })
+    ], { gap: "4px", marginBottom: "4px" }),
+    ...facts.map(f => {
+      const fArmed = _armedConfirm === `fact:delete:${f.id}`;
+      return ui.row([
+        ui.text(`• ${f.text}`, { fontSize: "10px", color: "#e2e8f0", flex: "1", margin: "0" }),
+        ui.btn(fArmed ? "Confirm?" : "×", "fact:delete", {
+          payload: { id: f.id },
+          style: { background: fArmed ? "#b91c1c" : "transparent", color: fArmed ? "#fff" : "#fca5a5", border: "none", borderRadius: "4px", padding: fArmed ? "2px 6px" : "0 4px", fontSize: fArmed ? "9px" : "12px", whiteSpace: "nowrap" }
+        })
+      ], { alignItems: "center", gap: "4px" });
+    })
+  ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }));
+
+  if (faded.length > 0) {
+    bodyNodes.push(ui.box([
+      ui.btn(_fadedOpen ? `▾ Faded Memories (${faded.length})` : `▸ Faded Memories (${faded.length})`, "faded:toggle", {
+        style: { width: "100%", background: "transparent", color: "#94a3b8", border: "none", padding: "2px 0", textAlign: "left", fontSize: "11px", fontWeight: "600" }
+      }),
+      ...(_fadedOpen ? faded.map(m => {
+        const armed = _armedConfirm === `moment:delete:${m.id}`;
+        return ui.box([
+          ui.text(`(${m.kind}) ${m.text}`, { fontSize: "10px", color: "#94a3b8", margin: "0 0 4px" }),
+          ui.row([
+            ui.btn("Restore", "moment:restore", { payload: { id: m.id }, style: { background: "#0f766e", color: "#fff", border: "none", borderRadius: "4px", padding: "2px 7px", fontSize: "9px" } }),
+            ui.btn(armed ? "Confirm?" : "Delete", "moment:delete", {
+              payload: { id: m.id },
+              style: { background: armed ? "#b91c1c" : "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "4px", padding: "2px 7px", fontSize: "9px" }
+            })
+          ], { gap: "4px" })
+        ], { background: "rgba(15,23,42,0.7)", borderRadius: "6px", padding: "6px", marginTop: "4px" });
+      }) : [])
+    ], { background: "rgba(30,41,59,0.7)", borderRadius: "8px", padding: "8px" }));
+  }
 
   return ui.col([
     header,
-    ui.col([
-      ui.box([
-        ui.text("Bond Summary", { fontSize: "11px", fontWeight: "700", color: "#5eead4", margin: "0 0 4px" }),
-        ui.input("bond_stage", _bondStageDraft || bond.stage, "Stage (e.g. close friends)", { style: { width: "100%", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" } }),
-        ui.textarea("bond_summary", _bondSummaryDraft || bond.summary, "2-3 sentence summary of this bond...", { style: { width: "100%", height: "48px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" } }),
-        ui.btn("Save Bond", "bond:save", { payload: { contactId: cid }, style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
-      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
-
-      ui.box([
-        ui.text("+ Add Memory", { fontSize: "11px", fontWeight: "700", color: "#a5b4fc", margin: "0 0 4px" }),
-        ui.row([
-          ui.btn(`Kind: ${_addKindDraft}`, "moment:cycle-kind", { style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px", fontSize: "10px" } }),
-          ui.btn(`Weight: ${_addWeightDraft}`, "moment:cycle-weight", { style: { background: "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } })
-        ], { gap: "4px", marginBottom: "4px" }),
-        ui.textarea("add_moment", _addMomentText, "One past-tense sentence from their view...", { style: { width: "100%", height: "42px", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px", marginBottom: "4px" } }),
-        ui.btn("+ Save Memory", "moment:add", { payload: { contactId: cid }, style: { width: "100%", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px", fontWeight: "700" } })
-      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
-
-      ...moments.map(m => ui.box([
-        ui.row([
-          pill(`${m.kind} • w${m.weight}`, m.status === "resolved" ? "#14532d" : (m.kind === "conflict" ? "#991b1b" : "#3730a3")),
-          ...(m.pinned ? [pill("📌 pinned", "#0f766e")] : []),
-          ...(m.hexMark ? [pill("hex", "#7c2d12")] : [])
-        ], { gap: "4px", flexWrap: "wrap", marginBottom: "4px" }),
-        ui.text(`${m.text}${formatHexAnnotation(m)}`, { fontSize: "11px", color: "#e2e8f0", margin: "0 0 6px" }),
-        ui.row([
-          ui.btn(m.pinned ? "Unpin" : "Pin", "moment:pin", { payload: { id: m.id }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } }),
-          ui.btn(m.status === "resolved" ? "Reopen" : "Resolve", "moment:resolve", { payload: { id: m.id }, style: { background: "#334155", color: "#fff", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } }),
-          ui.btn("Delete", "moment:delete", { payload: { id: m.id }, style: { background: "#7f1d1d", color: "#fecaca", border: "none", borderRadius: "5px", padding: "3px 7px", fontSize: "9px" } })
-        ], { gap: "4px" })
-      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })),
-
-      ui.box([
-        ui.text(`Known Facts (${facts.length})`, { fontSize: "11px", fontWeight: "700", color: "#fde68a", margin: "0 0 4px" }),
-        ui.row([
-          ui.input("add_fact", _addFactText, "e.g. Hates cilantro", { style: { flex: "1", background: "#0f172a", color: "#f8fafc", border: "1px solid #475569", borderRadius: "6px", padding: "4px 6px", fontSize: "16px" } }),
-          ui.btn("+ Add", "fact:add", { payload: { contactId: cid }, style: { background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "4px 8px", fontSize: "10px" } })
-        ], { gap: "4px", marginBottom: "4px" }),
-        ...facts.map(f => ui.row([
-          ui.text(`• ${f.text}`, { fontSize: "10px", color: "#e2e8f0", flex: "1", margin: "0" }),
-          ui.btn("×", "fact:delete", { payload: { id: f.id }, style: { background: "transparent", color: "#fca5a5", border: "none", fontSize: "11px" } })
-        ], { alignItems: "center" }))
-      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
-
-      ...(faded.length > 0 ? [{
-        kind: "collapsibleSection" as const,
-        title: `Faded Memories (${faded.length})`,
-        initialCollapsed: true,
-        content: faded.map(m => ui.text(`(${m.kind}) ${m.text}`, { fontSize: "10px", color: "#94a3b8", margin: "2px 0" }))
-      }] : [])
-    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
-  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+    ui.col(bodyNodes, { gap: "8px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" })
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
 function buildTimelineScreen(state: RecallrState): ExtUiNode {
   const pid = _persona.personaId;
   const items = state.moments
-    .filter(m => splitPairKey(m.pairKey).pid === pid && m.status !== "faded")
+    .filter(m => splitPairKey(m.pairKey).pid === pid && isMomentVisible(m))
     .sort((a, b) => (b.atTs || 0) - (a.atTs || 0))
     .slice(0, 40);
 
   return ui.col([
     ui.row([
-      ui.btn("‹ Back", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.btn("‹ Back", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px", whiteSpace: "nowrap" } }),
       ui.text("Memory Timeline", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
-    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px", flexShrink: "0" }),
     ui.col(
       items.length > 0
-        ? items.map(m => ui.box([
-          ui.text(`${getContactName(splitPairKey(m.pairKey).cid)} • ${m.kind}`, { fontSize: "10px", fontWeight: "700", color: "#5eead4", margin: "0 0 2px" }),
-          ui.text(m.text, { fontSize: "11px", color: "#e2e8f0", margin: "0" })
-        ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }))
+        ? items.map(m => {
+          const cid = splitPairKey(m.pairKey).cid;
+          return ui.box([
+            ui.row([
+              ui.text(getContactName(cid), { fontSize: "11px", fontWeight: "700", color: "#5eead4", flex: "1", margin: "0" }),
+              pill(`${m.kind} • w${m.weight}`, m.status === "resolved" ? "#14532d" : "#3730a3"),
+              ...(m.pinned ? [pill("📌", "#0f766e")] : []),
+              ...(m.hexMark ? [pill("hex", "#7c2d12")] : [])
+            ], { alignItems: "center", gap: "4px", marginBottom: "3px" }),
+            ui.text(m.text, { fontSize: "11px", color: "#e2e8f0", margin: "0 0 5px" }),
+            ui.row([
+              ui.btn("Open ›", "person:open", {
+                payload: { contactId: cid },
+                style: { background: "#334155", color: "#f1f5f9", border: "none", borderRadius: "5px", padding: "2px 8px", fontSize: "9px", whiteSpace: "nowrap" }
+              })
+            ], { justifyContent: "flex-end" })
+          ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" });
+        })
         : [ui.text("No memories recorded yet for this persona.", { fontSize: "11px", color: "#94a3b8", textAlign: "center", padding: "16px" })],
-      { gap: "6px", padding: "0 10px 14px", overflowY: "auto" }
+      { gap: "6px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" }
     )
-  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
 function buildSettingsScreen(state: RecallrState): ExtUiNode {
   const s = state.settings;
   return ui.col([
     ui.row([
-      ui.btn("‹ Back", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px" } }),
+      ui.btn("‹ Back", "nav:people", { style: { background: "transparent", color: "#cbd5e1", border: "none", padding: "4px 6px", fontSize: "12px", whiteSpace: "nowrap" } }),
       ui.text("Recallr Settings", { fontSize: "14px", fontWeight: "700", color: "#f8fafc", flex: "1", margin: "0" })
-    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px" }),
+    ], { alignItems: "center", gap: "6px", padding: "10px 10px 6px", flexShrink: "0" }),
 
     ui.col([
       ui.box([
@@ -1520,16 +1748,28 @@ function buildSettingsScreen(state: RecallrState): ExtUiNode {
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
+        ui.text("Story Token Budget", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 6px" }),
+        ui.row([150, 250, 400].map(b =>
+          ui.btn(`${b}`, "settings:story-budget", {
+            payload: { budget: b },
+            style: { flex: "1", background: s.storyTokenBudget === b ? "#0f766e" : "#334155", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "11px" }
+          })
+        ), { gap: "6px" })
+      ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
+
+      ui.box([
         ui.text("Options", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
         ui.check("opt_dchat", "Auto-detect in chats", s.detectChat, "settings:toggle", { payload: { key: "detectChat" } }),
         ui.check("opt_dstory", "Auto-detect in story", s.detectStory, "settings:toggle", { payload: { key: "detectStory" } }),
         ui.check("opt_banner", "Banner for big memories (w4-5)", s.bigMomentBanner, "settings:toggle", { payload: { key: "bigMomentBanner" } }),
         ui.check("opt_consol", "Consolidation (fade low-weight > 60)", s.consolidationEnabled, "settings:toggle", { payload: { key: "consolidationEnabled" } }),
+        ui.check("opt_chatbtn", "Messenger status-bar button", s.showChatButton !== false, "settings:toggle", { payload: { key: "showChatButton" } }),
         ui.btn("Import Old Chat Summaries", "summaries:import", { style: { width: "100%", marginTop: "6px", background: "#4338ca", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
       ui.box([
         ui.text("Lorebook Data (<<<RECALLR_DATA>>>)", { fontSize: "12px", fontWeight: "700", color: "#f1f5f9", margin: "0 0 4px" }),
+        ui.text("Exported or pasted data block", { fontSize: "10px", color: "#94a3b8", margin: "0 0 3px" }),
         ui.textarea("lore_block", _loreDataDraft, "Export or paste <<<RECALLR_DATA>>> here...", {
           style: { width: "100%", height: "74px", background: "#0f172a", color: "#e2e8f0", border: "1px solid #475569", borderRadius: "6px", padding: "6px", fontSize: "16px" }
         }),
@@ -1538,12 +1778,12 @@ function buildSettingsScreen(state: RecallrState): ExtUiNode {
           ui.btn("Import Block", "lore:import", { style: { flex: "1", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
         ], { gap: "6px", marginTop: "6px" })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" })
-    ], { gap: "8px", padding: "0 10px 14px", overflowY: "auto" })
-  ], { width: "100%", minHeight: "100%", background: "#0f172a", color: "#f8fafc" });
+    ], { gap: "8px", padding: "0 10px 14px", flex: "1", minHeight: "0", overflowY: "auto" })
+  ], { width: "100%", height: "100%", flex: "1", minHeight: "0", display: "flex", flexDirection: "column", background: "#0f172a", color: "#f8fafc" });
 }
 
-async function renderScreen(): Promise<void> {
-  if (!_isOpen) return;
+async function renderScreen(opts?: { resetDrafts?: boolean; forceOpen?: boolean }): Promise<void> {
+  if (!_isOpen && !opts?.forceOpen) return;
   const state = await loadState();
   let root: ExtUiNode;
   if (_screen === "settings") root = buildSettingsScreen(state);
@@ -1556,6 +1796,10 @@ async function renderScreen(): Promise<void> {
     appId: APP_ID,
     windowTitle: "Recallr",
     statusBar: { showClock: true, showHome: true, showSettings: true, showBars: true, showBattery: true },
+    containerStyle: { background: "#0f172a" },
+    bodyStyle: { flexGrow: "1", overflow: "hidden", display: "flex", flexDirection: "column", minHeight: "0" },
+    ...(opts?.resetDrafts ? { resetDrafts: true } : {}),
+    ...(opts?.forceOpen ? { forceOpen: true } : {}),
     root
   });
 }
@@ -1574,20 +1818,46 @@ async function handleAppEvent(data: any): Promise<void> {
   if (typeof drafts.bond_summary === "string") _bondSummaryDraft = drafts.bond_summary;
   if (typeof drafts.lore_block === "string") _loreDataDraft = drafts.lore_block;
 
+  const confirmKey = (actionId === "moment:delete" || actionId === "fact:delete")
+    ? `${actionId}:${String(payload.id || "")}`
+    : "";
+  if (_armedConfirm && _armedConfirm !== confirmKey) {
+    _armedConfirm = "";
+  }
+
   const state = await loadState();
 
-  if (actionId === "nav:people") { _screen = "people"; await renderScreen(); return; }
+  if (actionId === "nav:people") {
+    _screen = "people";
+    _bondEditOpen = false;
+    _addMemoryOpen = false;
+    _fadedOpen = false;
+    _addMomentText = "";
+    _addFactText = "";
+    await renderScreen({ resetDrafts: true });
+    return;
+  }
   if (actionId === "nav:timeline") { _screen = "timeline"; await renderScreen(); return; }
   if (actionId === "nav:settings") { _screen = "settings"; await renderScreen(); return; }
-  if (actionId === "person:open") {
-    _selectedCid = String(payload.contactId || "");
+  if (actionId === "person:open" || actionId === "modal:open-person") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!cid) return;
+    _selectedCid = cid;
     const b = ensureBond(state, pairKeyFor(_selectedCid, _persona.personaId));
     _bondStageDraft = b.stage;
     _bondSummaryDraft = b.summary;
     _addMomentText = "";
     _addFactText = "";
+    _bondEditOpen = false;
+    _addMemoryOpen = false;
+    _fadedOpen = false;
     _screen = "detail";
-    await renderScreen();
+    if (actionId === "modal:open-person") {
+      _isOpen = true;
+      await renderScreen({ resetDrafts: true, forceOpen: true });
+    } else {
+      await renderScreen({ resetDrafts: true });
+    }
     return;
   }
   if (actionId === "settings:budget") {
@@ -1598,18 +1868,33 @@ async function handleAppEvent(data: any): Promise<void> {
     await renderScreen();
     return;
   }
+  if (actionId === "settings:story-budget") {
+    state.settings.storyTokenBudget = clamp(Number(payload.budget) || 250, 100, 800);
+    _dataRevision++;
+    await saveState(state);
+    await pushAllContextsAndSnapshots(state, true);
+    await renderScreen();
+    return;
+  }
   if (actionId === "settings:toggle") {
     const k = String(payload.key || "");
-    if (["detectChat", "detectStory", "bigMomentBanner", "consolidationEnabled"].includes(k)) {
+    if (["detectChat", "detectStory", "bigMomentBanner", "consolidationEnabled", "showChatButton"].includes(k)) {
       (state.settings as any)[k] = data?.value === true;
       await saveState(state);
+      if (k === "showChatButton") await pushChatButton(state);
       await renderScreen();
     }
     return;
   }
   if (actionId === "summaries:import") {
     const n = await importOldSummaries(state);
+    await pushChatButton(state);
     toast(n > 0 ? `Imported ${n} summary memor${n === 1 ? "y" : "ies"}.` : "No new summaries to import.", n > 0 ? "success" : "info");
+    await renderScreen();
+    return;
+  }
+  if (actionId === "bond:toggle-edit") {
+    _bondEditOpen = !_bondEditOpen;
     await renderScreen();
     return;
   }
@@ -1620,15 +1905,39 @@ async function handleAppEvent(data: any): Promise<void> {
     b.stage = safeStr(drafts.bond_stage || _bondStageDraft, 120) || b.stage;
     b.summary = safeStr(drafts.bond_summary || _bondSummaryDraft, 400);
     b.updatedTs = _clock.currTimestamp || 0;
+    _bondStageDraft = b.stage;
+    _bondSummaryDraft = b.summary;
+    _bondEditOpen = false;
     _dataRevision++;
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
     toast("Bond summary saved.", "success");
+    await renderScreen({ resetDrafts: true });
+    return;
+  }
+  if (actionId === "queue:flush") {
+    const cid = String(payload.contactId || _selectedCid);
+    if (!cid) return;
+    await flushPairQueue(state, pairKeyFor(cid, _persona.personaId), true);
+    return;
+  }
+  if (actionId === "moment:toggle-add") {
+    _addMemoryOpen = !_addMemoryOpen;
+    await renderScreen();
+    return;
+  }
+  if (actionId === "faded:toggle") {
+    _fadedOpen = !_fadedOpen;
     await renderScreen();
     return;
   }
   if (actionId === "moment:cycle-kind") {
-    _addKindDraft = MOMENT_KINDS[(MOMENT_KINDS.indexOf(_addKindDraft) + 1) % MOMENT_KINDS.length];
+    const allowIntimacy = isAdultAllowedForPair(_selectedCid, _persona.personaId);
+    let idx = (MOMENT_KINDS.indexOf(_addKindDraft) + 1) % MOMENT_KINDS.length;
+    if (!allowIntimacy && MOMENT_KINDS[idx] === "intimacy") {
+      idx = (idx + 1) % MOMENT_KINDS.length;
+    }
+    _addKindDraft = MOMENT_KINDS[idx];
     await renderScreen();
     return;
   }
@@ -1661,13 +1970,14 @@ async function handleAppEvent(data: any): Promise<void> {
       createdAt: Date.now()
     });
     _addMomentText = "";
+    _addMemoryOpen = false;
     _dataRevision++;
     await runConsolidation(state, pk);
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
     await pushChatButton(state);
     toast("Memory added.", "success");
-    await renderScreen();
+    await renderScreen({ resetDrafts: true });
     return;
   }
   if (actionId === "moment:pin") {
@@ -1680,11 +1990,30 @@ async function handleAppEvent(data: any): Promise<void> {
     if (m) { m.status = m.status === "resolved" ? "active" : "resolved"; _dataRevision++; await saveState(state); await pushAllContextsAndSnapshots(state, true); await renderScreen(); }
     return;
   }
+  if (actionId === "moment:restore") {
+    const m = state.moments.find(x => x.id === String(payload.id || ""));
+    if (m && m.status === "faded") {
+      m.status = "active";
+      _dataRevision++;
+      await saveState(state);
+      await pushAllContextsAndSnapshots(state, true);
+      await pushChatButton(state);
+      toast("Memory restored.", "success");
+      await renderScreen();
+    }
+    return;
+  }
   if (actionId === "moment:delete") {
-    state.moments = state.moments.filter(x => x.id !== String(payload.id || ""));
+    const id = String(payload.id || "");
+    if (!requireConfirm(`moment:delete:${id}`, "Delete")) {
+      await renderScreen();
+      return;
+    }
+    state.moments = state.moments.filter(x => x.id !== id);
     _dataRevision++;
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     await renderScreen();
     return;
   }
@@ -1697,11 +2026,16 @@ async function handleAppEvent(data: any): Promise<void> {
     _dataRevision++;
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
-    await renderScreen();
+    await renderScreen({ resetDrafts: true });
     return;
   }
   if (actionId === "fact:delete") {
-    state.facts = state.facts.filter(x => x.id !== String(payload.id || ""));
+    const id = String(payload.id || "");
+    if (!requireConfirm(`fact:delete:${id}`, "Delete")) {
+      await renderScreen();
+      return;
+    }
+    state.facts = state.facts.filter(x => x.id !== id);
     _dataRevision++;
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
@@ -1711,15 +2045,16 @@ async function handleAppEvent(data: any): Promise<void> {
   if (actionId === "lore:export") {
     _loreDataDraft = exportLorebookBlock(state);
     toast("Exported <<<RECALLR_DATA>>> block.", "success");
-    await renderScreen();
+    await renderScreen({ resetDrafts: true });
     return;
   }
   if (actionId === "lore:import") {
     const n = importLorebookBlock(state, _loreDataDraft);
     await saveState(state);
     await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     toast(n > 0 ? `Imported ${n} record(s).` : "No valid <<<RECALLR_DATA>>> block.", n > 0 ? "success" : "warning");
-    await renderScreen();
+    await renderScreen({ resetDrafts: true });
     return;
   }
 }
@@ -1730,14 +2065,14 @@ async function handleAppEvent(data: any): Promise<void> {
 
 async function pushChatButton(state: RecallrState): Promise<void> {
   const pid = _persona.personaId;
-  const count = state.moments.filter(m => splitPairKey(m.pairKey).pid === pid && m.status !== "faded").length;
+  const count = state.moments.filter(m => splitPairKey(m.pairKey).pid === pid && isMomentVisible(m)).length;
   await sendToHost({
     type: "app:set-chat-button",
     appId: APP_ID,
-    enabled: true,
-    icon: "🧠",
+    enabled: state.settings.showChatButton !== false,
+    emoji: "🧠",
     label: count > 0 ? `Recallr (${count})` : "Recallr",
-    badge: count > 0 ? String(count) : "",
+    active: count > 0,
     openMode: "modal",
     adultOnly: false
   });
@@ -1748,25 +2083,31 @@ async function openQuickModal(params: any): Promise<void> {
   const memberIds: string[] = Array.isArray(params?.memberIds) ? params.memberIds.map(String) : [];
   const firstMember = memberIds.find(id => id && id !== _persona.personaId && id !== PROTAGONIST_ID) || "";
   const cid = String(params?.contactId || firstMember || _selectedCid || "");
-  const content: ExtUiNode[] = [];
+  const inner: ExtUiNode[] = [];
   if (!cid) {
-    content.push(ui.text("Open a character chat to peek at Recallr memories.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
+    inner.push(ui.text("Open a character chat to peek at Recallr memories.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
   } else {
     const pk = pairKeyFor(cid, _persona.personaId);
     const bond = state.bonds[pk];
-    const recent = state.moments.filter(m => m.pairKey === pk && m.status !== "faded").slice(0, 5);
+    const recent = state.moments.filter(m => m.pairKey === pk && isMomentVisible(m)).slice(0, 5);
     const facts = state.facts.filter(f => f.pairKey === pk).slice(0, 4);
-    content.push(ui.text(`${getContactName(cid)} — ${bond?.stage || "No bond stage"}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0 0 4px" }));
+    const charName = getContactName(cid);
+    inner.push(ui.text(`${charName} — ${bond?.stage || "No bond stage"}`, { fontSize: "12px", fontWeight: "700", color: "#f8fafc", margin: "0" }));
     if (recent.length === 0) {
-      content.push(ui.text("No lasting memories recorded yet.", { fontSize: "11px", color: "#94a3b8", margin: "0 0 4px" }));
+      inner.push(ui.text("No lasting memories recorded yet.", { fontSize: "11px", color: "#94a3b8", margin: "0" }));
     } else {
       for (let i = 0; i < recent.length; i++) {
-        content.push(ui.text(`• [${recent[i].kind}] ${recent[i].text}`, { fontSize: "11px", color: "#e2e8f0", margin: "0 0 3px" }));
+        inner.push(ui.text(`• [${recent[i].kind}] ${recent[i].text}`, { fontSize: "11px", color: "#e2e8f0", margin: "0" }));
       }
     }
     if (facts.length > 0) {
-      content.push(ui.text(`Facts: ${facts.map(f => f.text).join("; ")}`, { fontSize: "10px", color: "#93c5fd", margin: "4px 0 0" }));
+      inner.push(ui.text(`Facts: ${facts.map(f => f.text).join("; ")}`, { fontSize: "10px", color: "#93c5fd", margin: "2px 0 0" }));
     }
+    inner.push(ui.btn(`Open ${charName}'s Memories`, "modal:open-person", {
+      closeModalId: "recallr_quick",
+      payload: { contactId: cid },
+      style: { width: "100%", background: "#0f766e", color: "#fff", border: "none", borderRadius: "6px", padding: "6px 8px", fontSize: "11px", fontWeight: "700", marginTop: "4px" }
+    }));
   }
   await sendToHost({
     type: "app:open-modal",
@@ -1775,7 +2116,15 @@ async function openQuickModal(params: any): Promise<void> {
     title: "🧠 Recallr Quick Peek",
     size: "small",
     replaceExisting: true,
-    content
+    content: [
+      ui.col(inner, {
+        background: "#0f172a",
+        color: "#f8fafc",
+        borderRadius: "8px",
+        padding: "10px",
+        gap: "6px"
+      })
+    ]
   });
 }
 
@@ -1823,6 +2172,15 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     return;
   }
 
+  if (type === "rpc:progress") {
+    const pending = _pendingRpcs.get(String(msg.requestId || ""));
+    if (pending && pending.arm) {
+      if (msg.stage === "queued") pending.arm(15 * 60 * 1000);
+      else if (msg.stage === "started") pending.arm(pending.timeoutMs || 15000);
+    }
+    return;
+  }
+
   if (type === "rpc:response") {
     const reqId = String(msg.requestId || "");
     const pending = _pendingRpcs.get(reqId);
@@ -1837,6 +2195,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
   if (type === "app:open") {
     if (msg.appId && msg.appId !== APP_ID) return;
     _isOpen = true;
+    _armedConfirm = "";
     if (msg.context && typeof msg.context.adultContentEnabled === "boolean") _adultContent = msg.context.adultContentEnabled;
     await refreshContactsAndAdult();
     const state = await loadState();
@@ -1846,8 +2205,8 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     return;
   }
 
-  if (type === "app:open-settings") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = true; _screen = "settings"; await renderScreen(); return; }
-  if (type === "app:leave") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = false; return; }
+  if (type === "app:open-settings") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = true; _armedConfirm = ""; _screen = "settings"; await renderScreen(); return; }
+  if (type === "app:leave") { if (msg.appId && msg.appId !== APP_ID) return; _isOpen = false; _armedConfirm = ""; return; }
   if (type === "app:event") { if (msg.appId && msg.appId !== APP_ID) return; await handleAppEvent(msg); return; }
   if (type === "app:command" && msg.command === "chat_status_bar") { if (msg.appId && msg.appId !== APP_ID) return; await openQuickModal(msg.params || {}); return; }
   if (type === "naiphone:time:holdChanged") {
@@ -1860,8 +2219,11 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
 
   if (type === "host:adult-changed") {
     _adultContent = msg.adultContentEnabled === true;
+    if (!_adultContent) _controlEpoch++;
     _dataRevision++;
-    await pushAllContextsAndSnapshots(await loadState(), true);
+    const state = await loadState();
+    await pushAllContextsAndSnapshots(state, true);
+    await pushChatButton(state);
     if (_isOpen) await renderScreen();
     return;
   }
@@ -1925,6 +2287,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     const newPid = String(msg.personaId || "");
     if (!newPid || newPid === _persona.personaId) return;
     _persona = { personaId: newPid, displayName: String(msg.displayName || "Player") };
+    _controlEpoch++;
     _dataRevision++;
     await refreshContactsAndAdult();
     const state = await loadState();
@@ -1936,8 +2299,41 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
   }
 
   if (type === "naiphone:contacts:changed") {
+    const prevIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
     await refreshContactsAndAdult();
+    const curIds = new Set(getNonGroupContacts().map(c => String(c.lorebookId)));
     const state = await loadState();
+    let changed = false;
+    for (const oldId of prevIds) {
+      if (!curIds.has(oldId)) {
+        for (const pk of Object.keys(state.bonds)) {
+          if (splitPairKey(pk).cid === oldId) {
+            delete state.bonds[pk];
+            changed = true;
+          }
+        }
+        const prevM = state.moments.length;
+        state.moments = state.moments.filter(m => splitPairKey(m.pairKey).cid !== oldId);
+        if (state.moments.length !== prevM) changed = true;
+        const prevF = state.facts.length;
+        state.facts = state.facts.filter(f => splitPairKey(f.pairKey).cid !== oldId);
+        if (state.facts.length !== prevF) changed = true;
+        for (const pk of Object.keys(_passageQueue)) {
+          if (splitPairKey(pk).cid === oldId) delete _passageQueue[pk];
+        }
+        for (const ck of Object.keys(_blockCache)) {
+          if (splitPairKey(ck.split(":")[0]).cid === oldId) delete _blockCache[ck];
+        }
+        if (_selectedCid === oldId) {
+          _selectedCid = "";
+          _screen = "people";
+        }
+      }
+    }
+    if (changed) {
+      _dataRevision++;
+      await saveState(state);
+    }
     await pushAllContextsAndSnapshots(state, true);
     await pushChatButton(state);
     if (_isOpen) await renderScreen();
@@ -1948,6 +2344,13 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
     const removedIds: string[] = Array.isArray(msg.msgIds) ? msg.msgIds.map(String) : [];
     if (removedIds.length === 0) return;
     const remSet = new Set(removedIds);
+    const tid = String(msg.threadId || "");
+    if (tid) delete _recentThreadText[tid];
+    for (const pk of Object.keys(_passageQueue)) {
+      const q = _passageQueue[pk];
+      if (!Array.isArray(q)) continue;
+      _passageQueue[pk] = q.filter(item => !Array.isArray(item.msgIds) || !item.msgIds.some(id => remSet.has(id)));
+    }
     const state = await loadState();
     const prevM = state.moments.length;
     state.moments = state.moments.filter(m => !Array.isArray(m.sourceRef?.msgIds) || !m.sourceRef.msgIds.some(id => remSet.has(id)));
@@ -1957,6 +2360,7 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
       _dataRevision++;
       await saveState(state);
       await pushAllContextsAndSnapshots(state, true);
+      await pushChatButton(state);
       if (_isOpen) await renderScreen();
     }
     return;
@@ -1975,8 +2379,10 @@ async function onMessage(arg0: any, arg1?: any): Promise<void> {
       api.v1.hooks.register("onHistoryNavigated", () => {
         void (async () => {
           const state = await loadState();
-          await reconcileBranchUndo(state);
+          const changed = await reconcileBranchUndo(state);
+          if (changed) _controlEpoch++;
           await pushAllContextsAndSnapshots(state, true);
+          await pushChatButton(state);
           if (_isOpen) await renderScreen();
         })();
       });
