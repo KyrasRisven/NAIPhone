@@ -4446,6 +4446,8 @@ function buildStaticBlockForContact(state: PulseState, personaId: string, contac
       : "Together: still new and cautious.");
   }
   if (pair.learned.length) lines.push(`Remembers: ${pair.learned.slice(-4).join("; ")}.`);
+  const knownLinksLine = buildKnownLinksStaticLine(state, personaId, contactId, nowMinutes(state));
+  if (knownLinksLine) lines.push(knownLinksLine);
   if (state.settings.antiCliche) {
     const v = prof.vocab && prof.vocab !== "inherit" ? prof.vocab : state.settings.vocab;
     if (v === "crude") lines.push("Intimate wording: blunt and explicit.");
@@ -4594,6 +4596,10 @@ function buildDynamicBlockForEntity(
   if (modNotes.length) lines.push(`Effects: ${modNotes.join("; ")}.`);
   if (phy.recentLinkEcho && nowTs - (phy.recentLinkEcho.atTs || 0) < 15) {
     lines.push(formatRecentLinkEchoLine(phy.recentLinkEcho));
+  }
+  if (!isPlayerInChat) {
+    const stealCue = buildStealSourceCueLine(state, personaId, entityId, phy, nowTs);
+    if (stealCue) lines.push(stealCue);
   }
   const unseenHits = entityId !== personaId ? (phy.offscreenLinkHits || []).filter((h: any) => !h.seen).slice(-3) : [];
   if (unseenHits.length) {
@@ -7651,39 +7657,120 @@ function effectiveLinkClimaxMode(state: PulseState, personaId: string, link: any
 }
 
 function formatAnatomyMapClause(fromBody: string | null, toBody: string | null, mode: string): string {
-  if (fromBody && toBody && fromBody === toBody) return "matched anatomy";
-  if ((fromBody === "penis" || fromBody === "vulva") && toBody === "both") return "matched anatomy";
-  if (mode === "converted") return "converted to own anatomy";
-  if (mode === "actual") return "exact source-anatomy phantom sensation";
-  return "mismatched genital cues as vague heat";
+  if (mode === "actual") return "felt as ghostly sensations of the other's anatomy rather than their own";
+  if (!fromBody || !toBody) return "";
+  if (fromBody === toBody) return "";
+  if ((fromBody === "penis" || fromBody === "vulva") && toBody === "both") return "";
+  if (mode === "converted") return "translated to fit their own body";
+  return "mismatched sensations blurring into unfocused heat";
+}
+
+function formatLinkScopePhrase(scope?: string, zones?: string[]): string {
+  if (scope === "custom" && Array.isArray(zones) && zones.length) {
+    return `across their ${zones.join(", ")}`;
+  }
+  if (scope === "erogenous_only") return "across their erogenous zones";
+  if (scope === "genitals_only") return "directly in their most sensitive area";
+  return "across their body";
 }
 
 function formatRecentLinkEchoLine(echo: any): string {
-  const who = echo.knowsSource ? getContactName(echo.fromId) : "an unknown source";
-  const feel = echo.feel === "phantom_touch" ? "phantom touch" : "vague arousal";
-  const strength = echo.strength >= 1.3 ? "amplified " : (echo.strength <= 0.7 ? "dulled " : "");
-  const bits: string[] = [`linked to ${who} (${strength}${feel}`];
-  if (echo.anatomyClause) bits.push(echo.anatomyClause);
-  const bleedLabels: Record<string, string> = {
-    mood_bleed: "mood carrying over",
-    thought_flash: "brief thought flashes"
-  };
+  const knows = echo.knowsSource !== false;
+  const who = knows ? getContactName(echo.fromId) : "";
+  const strengthNum = Number(echo.strength);
+  const strengthWord = strengthNum >= 1.3 ? "intense, amplified " : (strengthNum <= 0.7 ? "muted, faint " : "");
+  const scopePhrase = formatLinkScopePhrase(echo.scope, echo.scopeZones);
+  const lead = echo.feel === "phantom_touch"
+    ? `feels an ${strengthWord}invisible phantom touch ${scopePhrase} even though no one is touching them there`
+    : `is hit by a sudden ${strengthWord}wave of heat and arousal ${scopePhrase}`;
+
+  const originParts: string[] = [];
+  if (echo.delayed) originParts.push("arriving late as a delayed echo");
+  if (knows && who) {
+    originParts.push(echo.note ? `carried from ${who} via ${echo.note}` : `carried through the link from ${who}`);
+  } else {
+    originParts.push("with no idea who or what is causing it");
+  }
+
+  const extras: string[] = [];
+  if (echo.anatomyClause) extras.push(echo.anatomyClause);
+  if (echo.polarity === "pain_to_pleasure") extras.push("roughness arriving as a rush of pleasure");
+  else if (echo.polarity === "pleasure_to_ache") extras.push("twisting into a sharp, needy ache instead of clean relief");
+  if (echo.bleed === "mood_bleed") {
+    extras.push(knows && who ? `with ${who}'s mood bleeding through` : "carrying someone else's mood into their chest");
+  } else if (echo.bleed === "thought_flash") {
+    extras.push(knows && who ? `with brief flashes of ${who}'s thoughts` : "punctuated by brief, unfamiliar thought flashes");
+  }
   const climaxLabels: Record<string, string> = {
-    edge_only: "held at the edge",
-    can_climax: "can trigger climax",
-    force_sync: "synced climax",
-    mutual_lock: "must peak together"
+    edge_only: "building right to the brink without letting them tip over",
+    can_climax: "strong enough to tip them over the edge",
+    force_sync: knows && who ? `pulling them toward climax in lockstep with ${who}` : "pulling them abruptly toward climax",
+    mutual_lock: knows && who ? `unable to finish unless ${who} peaks with them` : "unable to finish on their own"
   };
-  if (echo.bleed && echo.bleed !== "physical_only") bits.push(bleedLabels[echo.bleed] || echo.bleed.replace(/_/g, " "));
-  if (echo.delayed) bits.push("delayed echo");
-  if (echo.climaxMode) bits.push(climaxLabels[echo.climaxMode] || String(echo.climaxMode).replace(/_/g, " "));
-  return `Shared sensation: ${bits.join(", ")}).`;
+  if (echo.climaxMode && climaxLabels[echo.climaxMode]) extras.push(climaxLabels[echo.climaxMode]);
+
+  const head = `${lead}, ${originParts.join(", ")}`;
+  return `Shared sensation (just hit): ${extras.length ? `${head}; ${extras.join("; ")}` : head}.`;
+}
+
+function buildKnownLinksStaticLine(state: PulseState, personaId: string, contactId: string, nowTs: number): string {
+  const pData = ensurePersonaData(state, personaId);
+  const parts: string[] = [];
+  for (const link of pData.links || []) {
+    if (typeof link.expiresAt === "number" && nowTs >= link.expiresAt) continue;
+    if (link.knowsSource === false) continue;
+    const isFrom = link.fromId === contactId;
+    const isTo = link.toId === contactId;
+    if (!isFrom && !isTo) continue;
+    const otherId = isFrom ? link.toId : link.fromId;
+    if (!otherId || !isEntityAdult(otherId) || isDeletedContact(otherId)) continue;
+    const otherName = getContactName(otherId);
+    const noteSuffix = link.note ? ` (${link.note})` : "";
+    let desc = "";
+    if (link.direction === "two_way") {
+      desc = `shares a two-way physical sensation link with ${otherName}`;
+    } else if (isTo) {
+      desc = `receives sensations through a link from ${otherName}`;
+    } else {
+      desc = `sends sensations through a link to ${otherName}`;
+    }
+    if (link.transfer === "steal") desc += " that siphons most pleasure to the receiver";
+    else if (link.transfer === "split") desc += " that splits pleasure between both";
+    parts.push(`${desc}${noteSuffix}`);
+    if (parts.length >= 2) break;
+  }
+  return parts.length ? `Active link: ${parts.join("; ")}.` : "";
+}
+
+function buildStealSourceCueLine(state: PulseState, personaId: string, entityId: string, phy: PulsePhysiology, nowTs: number): string {
+  // Steal scales source excitation down to 0.15x, so even an explicit turn yields ~3 excitation.
+  if (phy.excitation < 3 && phy.arousal < 10) return "";
+  const pData = ensurePersonaData(state, personaId);
+  const name = getContactName(entityId);
+  for (const link of pData.links || []) {
+    if (typeof link.expiresAt === "number" && nowTs >= link.expiresAt) continue;
+    if (link.transfer !== "steal") continue;
+    const isForward = link.fromId === entityId;
+    const isReverse = link.direction === "two_way" && link.toId === entityId;
+    if (!isForward && !isReverse) continue;
+    const toId = isForward ? link.toId : link.fromId;
+    if (!toId || !isEntityAdult(toId) || isDeletedContact(toId)) continue;
+    if (link.knowsSource === false) {
+      return `Siphoned sensation: ${name}'s physical pleasure feels strangely muted and pulled away, as if draining somewhere else.`;
+    }
+    const noteSuffix = link.note ? ` (${link.note})` : "";
+    return `Siphoned sensation: most of ${name}'s physical pleasure is being pulled away through the link to ${getContactName(toId)}${noteSuffix}.`;
+  }
+  return "";
 }
 
 function formatOffscreenHit(h: any): string {
-  const who = h.knowsSource ? ` from ${getContactName(h.fromId)}` : "";
+  const knows = h.knowsSource !== false;
+  const who = knows ? ` from ${getContactName(h.fromId)}` : " from nowhere";
+  const note = knows && h.note ? ` (${h.note})` : "";
   const place = h.place ? ` at ${h.place}${h.wasPublic ? " (public)" : ""}` : "";
-  return `${h.displayTime || "earlier"}${place}, ${h.summary}${who}`;
+  const summary = !knows ? `unexplained ${h.summary}` : h.summary;
+  return `${h.displayTime || "earlier"}${place}, ${summary}${who}${note}`;
 }
 
 function recordOffscreenLinkHit(
@@ -7721,6 +7808,7 @@ function recordOffscreenLinkHit(
     wasPublic,
     fromId: link.fromId,
     knowsSource: link.knowsSource !== false,
+    note: link.note || "",
     summary,
     seen: false,
     ...(sourcePassageHash ? { sourcePassageHash } : {}),
@@ -7797,6 +7885,7 @@ function applyLinkEchoNow(
     ...(Array.isArray(link.scopeZones) ? { scopeZones: link.scopeZones } : {}),
     delayed: isDelayed,
     knowsSource: link.knowsSource !== false,
+    transfer: link.transfer || "mirror",
     note: link.note || ""
   };
   if (!onScreen) {

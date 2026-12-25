@@ -5272,6 +5272,104 @@ test("Pulse 1.5.0: registers 10 pure-Pulse tonics, links 2 hybrids, handles item
   } finally { h.dispose(); }
 });
 
+test("80. Link prose: sensory echo phrasing, note/scope/polarity, known-link static line, secret privacy, and steal cue", async () => {
+  const h = createPulseHarness({
+    loreEntries: [
+      { id: "char_mira", displayName: "Mira", keys: ["mira"], text: "Mira is warm." },
+      { id: "char_nyx", displayName: "Nyx", keys: ["nyx"], text: "Nyx is guarded." }
+    ]
+  });
+  try {
+    await h.boot();
+    // 1. Known link with rich flavor fields (note, custom scopeZones, pleasure_to_ache, mood_bleed, force_sync)
+    await h.sendHook({
+      type: "naiphone:intimacy:setLink",
+      linkId: "lnk_rich",
+      fromId: "__PROTAGONIST__",
+      toId: "char_mira",
+      direction: "two_way",
+      transfer: "mirror",
+      strength: 1.5,
+      feel: "phantom_touch",
+      scope: "custom",
+      scopeZones: ["neck", "inner thighs"],
+      polarity: "pleasure_to_ache",
+      bleed: "mood_bleed",
+      climaxMode: "force_sync",
+      knowsSource: true,
+      note: "linked twin rings",
+      delay: "instant"
+    });
+    // Heat Mira so static block emits BEFORE any link hit arrives
+    await h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      personaId: "__PROTAGONIST__",
+      contactId: "char_mira",
+      threadId: DM,
+      isGroup: false,
+      inPerson: true,
+      memberIds: ["char_mira", "__PROTAGONIST__"],
+      text: "Mira: You're making me blush.",
+      msgIds: ["t80_s1"]
+    });
+    assert.match(staticOf(h, DM), /Active link:.*linked twin rings/, "known link appears in static context before any hit");
+
+    // Trigger link hit from player -> Mira
+    await h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      personaId: "__PROTAGONIST__",
+      contactId: "char_mira",
+      threadId: DM,
+      isGroup: false,
+      inPerson: true,
+      memberIds: ["char_mira", "__PROTAGONIST__"],
+      text: "Alex: Touching myself hard and fast, aching so badly.",
+      msgIds: ["t80_h1"]
+    });
+    const miraDyn = bodyOf(h, DM);
+    assert.match(miraDyn, /Shared sensation \(just hit\):/, "uses concrete shared sensation header");
+    assert.match(miraDyn, /phantom touch across their neck, inner thighs/, "includes feel and custom scopeZones");
+    assert.match(miraDyn, /linked twin rings/, "includes link flavor note");
+    assert.match(miraDyn, /sharp, needy ache/, "includes pleasure_to_ache polarity");
+    assert.match(miraDyn, /mood bleeding through/, "includes mood_bleed");
+    assert.match(miraDyn, /lockstep/, "includes force_sync climax mode");
+    assert.ok(!/mismatched/i.test(miraDyn), "unset bodies must not emit mismatched anatomy clause");
+
+    // 2. Secret link with transfer: "steal" -> Nyx does not know source; source sees Siphoned sensation
+    const tidNyx = threadIdFor("__PROTAGONIST__", "char_nyx", false);
+    await h.sendHook({
+      type: "naiphone:intimacy:setLink",
+      linkId: "lnk_secret",
+      fromId: "char_nyx",
+      toId: "__PROTAGONIST__",
+      direction: "one_way",
+      transfer: "steal",
+      strength: 1.0,
+      feel: "vague_arousal",
+      knowsSource: false,
+      note: "hidden sigil",
+      delay: "instant"
+    });
+    await h.sendHook({
+      type: "naiphone:narrative:passage",
+      source: "rp",
+      personaId: "__PROTAGONIST__",
+      contactId: "char_nyx",
+      threadId: tidNyx,
+      isGroup: false,
+      inPerson: true,
+      memberIds: ["char_nyx", "__PROTAGONIST__"],
+      text: "Nyx: Kissing hard, panting and sliding a hand between my legs.",
+      msgIds: ["t80_nyx1"]
+    });
+    assert.ok(!/Active link:/i.test(staticOf(h, tidNyx)), "secret link must not appear in static context");
+    assert.ok(!/hidden sigil/i.test(staticOf(h, tidNyx)), "secret link note must not leak in static context");
+    assert.match(bodyOf(h, tidNyx), /Siphoned sensation:.*strangely muted and pulled away/, "steal source gets muted/siphoned cue");
+  } finally { h.dispose(); }
+});
+
 // ============================================================================
 // Runner
 // ============================================================================
