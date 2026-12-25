@@ -4,7 +4,7 @@ id: naiphone-ext-tonic
 name: NAIPhone ExtApp — Tonic
 createdAt: 1797610000000
 updatedAt: 1797610000000
-version: 1.10.0
+version: 1.10.1
 author: NAIPhone
 description: Consumables, room auras, intoxication, and sleep depth simulator for NAIPhone. Tracks onset-peak-fade tonics, alcohol tolerance and hangovers, and sleep depth with wake checks across Messenger, voice calls, Location Chat, and the story.
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "tonic";
-const APP_VERSION = "1.10.0";
+const APP_VERSION = "1.10.1";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "tonic_state_v1";
@@ -2409,10 +2409,8 @@ async function pushAllContexts(state: TonicState): Promise<void> {
   const nowTs = getNowTs(state);
 
   const stateSections: Array<{ characterId: string; body: string }> = [];
-  const stateThreads: Array<{ threadId: string; body: string }> = [];
   const intimateSections: Array<{ characterId: string; body: string }> = [];
-  const intimateThreads: Array<{ threadId: string; body: string }> = [];
-  const cueThreads: Array<{ threadId: string; body: string }> = [];
+  const cueSections: Array<{ characterId: string; body: string }> = [];
 
   for (const cid of Object.keys(p.chars)) {
     const rec = p.chars[cid];
@@ -2493,16 +2491,14 @@ async function pushAllContexts(state: TonicState): Promise<void> {
     if (safeLines.length > 0) {
       const body = `${safeLines.join(" ")} (Physical feelings only — never forced consent or loss of agency.)`;
       stateSections.push({ characterId: cid, body });
-      stateThreads.push({ threadId: tid, body });
     }
     if (intLines.length > 0 && isAdultAllowedForEntity(state, cid)) {
       const body = `${intLines.join(" ")} (Physical sensations only — never overrides hard limits or consent.)`;
       intimateSections.push({ characterId: cid, body });
-      intimateThreads.push({ threadId: tid, body });
     }
     if (rec.pendingCue) {
       if (nowTs <= rec.pendingCue.expiresAtTs && (!rec.pendingCue.adultOnly || isAdultAllowedForEntity(state, cid))) {
-        cueThreads.push({ threadId: tid, body: `[ Tonic Cue: ${name} — ${rec.pendingCue.text} ]` });
+        cueSections.push({ characterId: cid, body: `[ Tonic Cue: ${name} — ${rec.pendingCue.text} ]` });
       } else {
         rec.pendingCue = null;
       }
@@ -2520,7 +2516,6 @@ async function pushAllContexts(state: TonicState): Promise<void> {
     chatPlacement: "system",
     adultOnly: false,
     sections: stateSections,
-    threadSections: stateThreads,
     sharedBody: "",
     body: stateSections.map(s => s.body).join("\n")
   });
@@ -2530,14 +2525,14 @@ async function pushAllContexts(state: TonicState): Promise<void> {
     appId: APP_ID,
     slot: CONTEXT_SLOT_CUE,
     header: "## Tonic Cue",
-    enabled: cueThreads.length > 0,
+    enabled: cueSections.length > 0,
     priority: CONTEXT_PRIORITY_CUE,
     target: "chat",
     chatPlacement: "reply_note",
     adultOnly: false,
-    threadSections: cueThreads,
+    sections: cueSections,
     sharedBody: "",
-    body: cueThreads.map(s => s.body).join("\n")
+    body: cueSections.map(s => s.body).join("\n")
   });
 
   await sendToHost({
@@ -2551,7 +2546,6 @@ async function pushAllContexts(state: TonicState): Promise<void> {
     chatPlacement: "system",
     adultOnly: true,
     sections: intimateSections,
-    threadSections: intimateThreads,
     sharedBody: "",
     body: intimateSections.map(s => s.body).join("\n")
   });

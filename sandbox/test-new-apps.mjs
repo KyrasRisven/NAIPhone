@@ -263,6 +263,14 @@ async function createVmHost(QuickJS, opts) {
                 callGuest("__guestInvokeCb", [cbId, JSON.stringify([fromId, data])]);
             }
         },
+        evalCode: (code) => {
+            const r = vm.evalCode(code);
+            if (r.error) { const d = vm.dump(r.error); r.error.dispose(); throw new Error(d?.stack || JSON.stringify(d)); }
+            const v = vm.dump(r.value);
+            if (r.value.alive) r.value.dispose();
+            drainJobs();
+            return v;
+        },
         close: () => {
             closed = true;
             for (const t of timers) clearTimeout(t);
@@ -648,6 +656,25 @@ async function main() {
         } catch { return false; }
     }, "ZWRD recorded realCid in tonicMovers after chrono_anchor applied", 5000);
     console.log(`[13] ZWRD recorded ${realCid} in tonicMovers after chrono_anchor applied OK`);
+
+    // Verify Tonic context injects into both Group Chats and Location Chat via Core's getActiveExternalChatContextBlocks
+    coreHost.evalCode(`
+        globalThis.__extCtxTest = null;
+        Promise.all([
+            getActiveExternalChatContextBlocks("group_test", "group_test", "system", ${JSON.stringify([realCid, "other_char"])}, "__PROTAGONIST__"),
+            getActiveExternalChatContextBlocks("__LOCATION_CHAT__", "__LOCATION_CHAT__", "system", ${JSON.stringify([realCid])}, "__PROTAGONIST__")
+        ]).then(([grp, loc]) => { globalThis.__extCtxTest = { grp, loc }; })
+          .catch((e) => { globalThis.__extCtxTest = { error: String(e) }; });
+    `);
+    await waitFor(() => {
+        const res = coreHost.evalCode("globalThis.__extCtxTest");
+        if (!res) return false;
+        if (res.error) throw new Error(res.error);
+        const hasGrp = Array.isArray(res.grp) && res.grp.some((b) => typeof b === "string" && b.includes("## Tonic & Body State"));
+        const hasLoc = Array.isArray(res.loc) && res.loc.some((b) => typeof b === "string" && b.includes("## Tonic & Body State"));
+        return hasGrp && hasLoc;
+    }, "Tonic context present in Group Chat and Location Chat", 5000);
+    console.log(`[14] Tonic '## Tonic & Body State' verified in Group Chat and Location Chat OK`);
 
     // Print route audit summary
     console.log("\n=== Bus Route Subscriptions (4 New Apps) ===");

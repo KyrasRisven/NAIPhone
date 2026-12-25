@@ -1109,7 +1109,45 @@ async function runTests() {
     console.log("PASS 17: Opt-in skipRisingStage (immediate peak on apply, toggle promotion, signals, cabinet, auras)");
   }
 
-  console.log("ALL TONIC HEADLESS TESTS PASSED (17/17)");
+  // 18. Group Chat & Location Chat injection (omit threadSections so Core uses member-scoped sections)
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+
+    // Non-intimate tonic on both char_mira and __PROTAGONIST__
+    await h.act("quick:drink", { contactId: "char_mira", itemId: "coffee" });
+    await h.act("quick:drink", { contactId: "__PROTAGONIST__", itemId: "coffee" });
+
+    // Wake char_mira from sleep to create a pending tonic_cue
+    await h.act("sleep:set", { contactId: "char_mira", mode: "light_sleep" });
+    await h.act("sleep:disturb", { contactId: "char_mira", intensity: "loud" });
+
+    // Intimate item on char_mira (adult gate open in default harness)
+    await h.sendToApp({
+      type: "naiphone:tonic:registerItem",
+      requestId: "reg_grp_int",
+      senderScriptId: "naiphone-ext-pulse",
+      sourceAppId: "pulse",
+      sourceAppName: "Pulse",
+      item: { id: "grp_warming_gel", name: "Warming Gel", emoji: "🔥", tier: "intimate", delivery: "topical", onsetMin: 5, peakMin: 45, fadeMin: 40, defaultZone: "hips", cueText: "warm tingling sensation" }
+    });
+    await h.act("cabinet:apply", { itemId: "grp_warming_gel", contactId: "char_mira", zone: "hips" });
+
+    for (const slotName of ["tonic_state", "tonic_cue", "tonic_intimate"]) {
+      const slot = h.host.contextSlots[slotName];
+      assert.ok(slot && slot.enabled, `${slotName} must be enabled`);
+      assert.equal(slot.threadSections, undefined, `${slotName} must omit threadSections so Core matches Group Chats & Location Chat via sections`);
+      assert.ok(Array.isArray(slot.sections) && slot.sections.length > 0, `${slotName} must populate sections`);
+    }
+    assert.ok(h.host.contextSlots.tonic_state.sections.some(s => s.characterId === "char_mira"), "tonic_state.sections must include char_mira");
+    assert.ok(h.host.contextSlots.tonic_state.sections.some(s => s.characterId === "__PROTAGONIST__"), "tonic_state.sections must include __PROTAGONIST__");
+    assert.ok(h.host.contextSlots.tonic_cue.sections.some(s => s.characterId === "char_mira"), "tonic_cue.sections must include char_mira");
+    assert.ok(h.host.contextSlots.tonic_intimate.sections.some(s => s.characterId === "char_mira"), "tonic_intimate.sections must include char_mira");
+    console.log("PASS 18: Group Chat & Location Chat injection (sections without threadSections)");
+  }
+
+  console.log("ALL TONIC HEADLESS TESTS PASSED (18/18)");
 }
 
 runTests().catch(err => {
