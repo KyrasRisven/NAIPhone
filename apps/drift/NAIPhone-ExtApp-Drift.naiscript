@@ -4,7 +4,7 @@ id: naiphone-ext-drift
 name: NAIPhone ExtApp — Drift
 createdAt: 1797620000000
 updatedAt: 1797620000000
-version: 1.4.0
+version: 1.5.0
 author: NAIPhone
 description: Erotic hypnosis, trance depth, planted triggers, audio loops, and conditioning simulator for NAIPhone (18+ adult-only). Defaults to Sandbox mode with opt-in Game Rolls (opposed willpower rolls, eyewitness checks, and progression).
 memoryLimit: 12
@@ -18,7 +18,7 @@ memoryLimit: 12
 // ============================================================================
 
 const APP_ID = "drift";
-const APP_VERSION = "1.4.0";
+const APP_VERSION = "1.5.0";
 const NAIPHONE_EXT_PROTOCOL = "naiphone-ext/1.0";
 const PROTAGONIST_ID = "__PROTAGONIST__";
 const STORAGE_KEY_STATE = "drift_state_v1";
@@ -82,6 +82,9 @@ type AudioLoopState = {
 
 type SubjectRecord = {
   tranceDepth: number;
+  targetTranceDepth?: number | null;
+  driftRatePerMin?: number;
+  driftRatePerTurn?: number;
   conditioning: number;
   consented: boolean;
   dailyAttempts: number;
@@ -112,6 +115,7 @@ type AppliedPassageRecord = {
   msgIds: string[];
   snapshots: Record<string, {
     tranceDepth: number;
+    targetTranceDepth?: number | null;
     conditioning: number;
     triggerHits: Array<{ triggerId: string; strength: number; reinforceCount: number; lastFiredTs: number | null }>;
   }>;
@@ -138,6 +142,7 @@ type DriftState = {
     dressHabitEnabled: boolean;
     morningDressRollover: boolean;
     reverseHypnosisEnabled: boolean;
+    gradualTranceEnabled: boolean;
     integrations: {
       pulse: boolean;
       vibes: boolean;
@@ -518,6 +523,7 @@ function defaultState(): DriftState {
       dressHabitEnabled: false,
       morningDressRollover: false,
       reverseHypnosisEnabled: false,
+      gradualTranceEnabled: false,
       integrations: {
         pulse: true,
         vibes: true,
@@ -1214,6 +1220,93 @@ async function syncPulseForSubject(state: DriftState, cid: string, sub: SubjectR
   });
 }
 
+function stepGradualTrance(
+  sub: SubjectRecord,
+  stepAmount: number,
+  nowTs: number
+): { moved: boolean; prevBand: TranceBand; nextBand: TranceBand; reachedTarget: boolean } {
+  const prevBand = tranceBand(sub.tranceDepth);
+  if (typeof sub.targetTranceDepth !== "number" || !Number.isFinite(sub.targetTranceDepth) || stepAmount <= 0) {
+    return { moved: false, prevBand, nextBand: prevBand, reachedTarget: false };
+  }
+  const target = clamp(sub.targetTranceDepth, 0, 100);
+  const diff = target - sub.tranceDepth;
+  if (Math.abs(diff) < 0.5) {
+    sub.tranceDepth = target;
+    sub.targetTranceDepth = null;
+    if (target === 0) sub.tranceStartedTs = null;
+    return { moved: Math.abs(diff) > 0, prevBand, nextBand: tranceBand(sub.tranceDepth), reachedTarget: true };
+  }
+  const delta = diff > 0 ? Math.min(stepAmount, diff) : Math.max(-stepAmount, diff);
+  sub.tranceDepth = clamp(sub.tranceDepth + delta, 0, 100);
+  if (diff > 0) {
+    if (sub.tranceStartedTs === null) sub.tranceStartedTs = nowTs;
+    sub.lastReinforcedTs = nowTs;
+  }
+  const reachedTarget = Math.abs(target - sub.tranceDepth) < 0.5;
+  if (reachedTarget) {
+    sub.tranceDepth = target;
+    sub.targetTranceDepth = null;
+    if (target === 0) sub.tranceStartedTs = null;
+  }
+  return { moved: true, prevBand, nextBand: tranceBand(sub.tranceDepth), reachedTarget };
+}
+
+async function setTranceTarget(state: DriftState, cid: string, rawTarget: number): Promise<{ ok: boolean; msg: string }> {
+  if (!isContactEligible(cid)) return { ok: false, msg: "Requires adult mode and 18+ ages." };
+  const target = clamp(Math.round(Number(rawTarget) || 0), 0, 100);
+  const sub = ensureSubject(state, _persona.personaId, cid);
+  const nowTs = getNowTs(state);
+
+  if (target > sub.tranceDepth) {
+    const limBlock = isCommandBlockedByLimits(state, cid, "induce");
+    if (limBlock) return { ok: false, msg: limBlock };
+    const roll = evaluateCastRoll(state, cid, sub);
+    if (!roll.allowed) return { ok: false, msg: roll.blockedReason || "Cast blocked." };
+    if (roll.outcome === "fail" || roll.outcome === "critical_fail") {
+      sub.dailyAttempts++;
+      if (roll.outcome === "critical_fail" && !sub.consented) {
+        sub.tranceDepth = 0;
+        sub.targetTranceDepth = null;
+        sub.tranceStartedTs = null;
+      }
+      await saveState(state);
+      await syncPulseForSubject(state, cid, sub);
+      await pushAllContexts(state);
+      return { ok: false, msg: `${getDisplayName(cid)} resisted (${roll.hypRoll} vs ${roll.subRoll}).` };
+    }
+    sub.lastReinforcedTs = nowTs;
+    if (sub.tranceStartedTs === null) sub.tranceStartedTs = nowTs;
+    sub.conditioning = clamp(sub.conditioning + 3, 0, 100);
+    if (state.settings.gradualTranceEnabled) {
+      sub.tranceDepth = Math.min(target, clamp(sub.tranceDepth + 5, 0, 100));
+      sub.targetTranceDepth = sub.tranceDepth >= target ? null : target;
+    } else {
+      sub.tranceDepth = target;
+      sub.targetTranceDepth = null;
+    }
+  } else {
+    if (state.settings.gradualTranceEnabled && sub.tranceDepth > target) {
+      sub.targetTranceDepth = target;
+    } else {
+      sub.tranceDepth = target;
+      sub.targetTranceDepth = null;
+      if (target === 0) sub.tranceStartedTs = null;
+    }
+  }
+
+  if (_timeHold.held && !canActInTime(cid) && state.settings.allowDuringTimeStop) {
+    if (!Array.isArray(sub.frozenBank)) sub.frozenBank = [];
+    sub.frozenBank.push({ kind: "target", label: `target:${target}`, atTs: nowTs });
+  }
+  await saveState(state);
+  await syncPulseForSubject(state, cid, sub);
+  await pushAllContexts(state);
+  await pushVisualTags(state);
+  await pushChatButton(state);
+  return { ok: true, msg: sub.targetTranceDepth !== null ? `${getDisplayName(cid)} is drifting toward ${target}.` : `Set ${getDisplayName(cid)}'s trance to ${target}.` };
+}
+
 async function castCommand(state: DriftState, cid: string, cmdId: Exclude<CommandId, "plant_trigger">): Promise<{ ok: boolean; msg: string }> {
   if (!isContactEligible(cid)) return { ok: false, msg: "Requires adult mode and 18+ ages." };
   const limBlock = isCommandBlockedByLimits(state, cid, cmdId);
@@ -1228,6 +1321,7 @@ async function castCommand(state: DriftState, cid: string, cmdId: Exclude<Comman
     sub.dailyAttempts++;
     if (roll.outcome === "critical_fail" && !sub.consented) {
       sub.tranceDepth = 0;
+      sub.targetTranceDepth = null;
       sub.tranceStartedTs = null;
     }
     await saveState(state);
@@ -1250,7 +1344,16 @@ async function castCommand(state: DriftState, cid: string, cmdId: Exclude<Comman
   if (sub.tranceStartedTs === null) sub.tranceStartedTs = nowTs;
 
   if (cmdId === "induce") {
-    sub.tranceDepth = clamp(sub.tranceDepth + (crit ? 45 : 30), 0, 100);
+    const gain = crit ? 45 : 30;
+    if (state.settings.gradualTranceEnabled) {
+      const baseTarget = typeof sub.targetTranceDepth === "number" ? sub.targetTranceDepth : sub.tranceDepth;
+      const nextTarget = clamp(baseTarget + gain, 0, 100);
+      sub.tranceDepth = Math.min(nextTarget, clamp(sub.tranceDepth + 5, 0, 100));
+      sub.targetTranceDepth = sub.tranceDepth >= nextTarget ? null : nextTarget;
+    } else {
+      sub.tranceDepth = clamp(sub.tranceDepth + gain, 0, 100);
+      sub.targetTranceDepth = null;
+    }
     sub.conditioning = clamp(sub.conditioning + (crit ? 6 : 4), 0, 100);
   } else {
     const labels: Record<string, string> = {
@@ -1311,7 +1414,15 @@ async function fireTrigger(state: DriftState, cid: string, trig: PlantedTrigger,
   trig.reinforceCount++;
   trig.strength = clamp(trig.strength + 5, 0, 100);
   sub.conditioning = clamp(sub.conditioning + 3, 0, 100);
-  sub.tranceDepth = clamp(sub.tranceDepth + (trig.kind === "drop" || trig.kind === "freeze" ? 15 : 8), 0, 100);
+  if (state.settings.gradualTranceEnabled) {
+    const pull = trig.kind === "drop" || trig.kind === "freeze" ? 25 : 12;
+    const baseTarget = typeof sub.targetTranceDepth === "number" ? sub.targetTranceDepth : sub.tranceDepth;
+    const nextTarget = Math.max(baseTarget, clamp(sub.tranceDepth + pull, 0, 100));
+    sub.tranceDepth = Math.min(nextTarget, clamp(sub.tranceDepth + 5, 0, 100));
+    sub.targetTranceDepth = sub.tranceDepth >= nextTarget ? null : nextTarget;
+  } else {
+    sub.tranceDepth = clamp(sub.tranceDepth + (trig.kind === "drop" || trig.kind === "freeze" ? 15 : 8), 0, 100);
+  }
   sub.lastReinforcedTs = nowTs;
   if (sub.tranceStartedTs === null) sub.tranceStartedTs = nowTs;
 
@@ -1357,6 +1468,7 @@ async function wakeAllSubjects(state: DriftState): Promise<void> {
     s.controlEpoch++;
     s.lastManualWakeEpoch = s.controlEpoch;
     s.tranceDepth = 0;
+    s.targetTranceDepth = null;
     s.tranceStartedTs = null;
     s.commands = [];
     s.audioLoop = null;
@@ -1401,6 +1513,20 @@ async function pushAllContexts(state: DriftState): Promise<void> {
       if (band !== "awake") {
         const cond = conditioningProse(sub.conditioning);
         lines.push(`- ${name} ${TRANCE_BAND_PROSE[band]}.${cond ? ` ${cond}` : ""}`);
+      }
+      if (typeof sub.targetTranceDepth === "number" && sub.targetTranceDepth !== sub.tranceDepth) {
+        if (sub.targetTranceDepth > sub.tranceDepth) {
+          const destBand = tranceBand(sub.targetTranceDepth);
+          if (destBand === "deep_drift") {
+            lines.push(`- ${name} is steadily sinking deeper toward a deep, velvet trance — eyelids growing heavier and thoughts slipping slower with each passing moment.`);
+          } else if (destBand === "suggestible") {
+            lines.push(`- ${name} is gradually drifting downward into a hazy, suggestible trance, focus softening moment by moment.`);
+          } else {
+            lines.push(`- ${name} is slowly relaxing into a light, unfocused drift as tension eases away.`);
+          }
+        } else {
+          lines.push(`- ${name} is gradually surfacing back out of trance, blinking slowly as clarity returns bit by bit.`);
+        }
       }
       for (let i = 0; i < sub.commands.length; i++) {
         const cmd = sub.commands[i];
@@ -1499,7 +1625,7 @@ async function pushChatButton(state: DriftState): Promise<void> {
   if (isGateOpen()) {
     for (const cid of Object.keys(p.subjects)) {
       const s = p.subjects[cid];
-      if (s && (s.tranceDepth >= 20 || s.commands.length > 0 || s.audioLoop !== null)) {
+      if (s && (s.tranceDepth >= 20 || typeof s.targetTranceDepth === "number" || s.commands.length > 0 || s.audioLoop !== null)) {
         active = true;
         break;
       }
@@ -1563,9 +1689,17 @@ async function handleClockTick(data: any): Promise<void> {
       if (nowTs >= s.audioLoop.endsAtTs) s.audioLoop = null;
     }
 
+    // Advance gradual trance progression over time
+    if (state.settings.gradualTranceEnabled && delta > 0 && typeof s.targetTranceDepth === "number") {
+      const baseRate = Number(s.driftRatePerMin) > 0 ? Number(s.driftRatePerMin) : 3;
+      const effRate = baseRate * (1 + s.conditioning / 200);
+      stepGradualTrance(s, delta * effRate, nowTs);
+    }
+
     // Large skip decays unreinforced trance
     if (delta >= LARGE_SKIP_MIN) {
       s.tranceDepth = 0;
+      s.targetTranceDepth = null;
       s.tranceStartedTs = null;
       s.pendingHit = null;
     }
@@ -1621,35 +1755,57 @@ async function handleNarrativePassage(data: any): Promise<void> {
   const scanIds = charIds.length > 0 ? charIds : Object.keys(p.subjects);
   const snapshots: AppliedPassageRecord["snapshots"] = {};
   let hitAny = false;
+  let progressedAny = false;
 
   for (let i = 0; i < scanIds.length; i++) {
     const cid = scanIds[i];
-    if (!isContactEligible(cid)) continue;
+    if (!isContactEligible(cid) || !canActInTime(cid)) continue;
     const sub = p.subjects[cid];
-    if (!sub || sub.triggers.length === 0) continue;
+    if (!sub) continue;
 
     // Multi-trigger tie-break: pick ONLY the highest-strength off-cooldown matching trigger.
     let best: PlantedTrigger | null = null;
-    for (let j = 0; j < sub.triggers.length; j++) {
-      const tr = sub.triggers[j];
-      const offCd = tr.lastFiredTs === null || (nowTs - tr.lastFiredTs) >= tr.cooldownMin;
-      if (!offCd) continue;
-      if (containsWholePhrase(text, tr.phrase)) {
-        if (!best || tr.strength > best.strength) best = tr;
+    if (sub.triggers.length > 0) {
+      for (let j = 0; j < sub.triggers.length; j++) {
+        const tr = sub.triggers[j];
+        const offCd = tr.lastFiredTs === null || (nowTs - tr.lastFiredTs) >= tr.cooldownMin;
+        if (!offCd) continue;
+        if (containsWholePhrase(text, tr.phrase)) {
+          if (!best || tr.strength > best.strength) best = tr;
+        }
       }
     }
     if (best) {
       snapshots[cid] = {
         tranceDepth: sub.tranceDepth,
+        targetTranceDepth: typeof sub.targetTranceDepth === "number" ? sub.targetTranceDepth : null,
         conditioning: sub.conditioning,
         triggerHits: sub.triggers.map(t => ({ triggerId: t.triggerId, strength: t.strength, reinforceCount: t.reinforceCount, lastFiredTs: t.lastFiredTs }))
       };
       await fireTrigger(state, cid, best, tid || threadIdFor(_persona.personaId, cid), false);
       hitAny = true;
     }
+
+    // Step gradual trance progression on every eligible story/chat turn
+    if (state.settings.gradualTranceEnabled && typeof sub.targetTranceDepth === "number" && sub.targetTranceDepth !== sub.tranceDepth) {
+      if (!snapshots[cid]) {
+        snapshots[cid] = {
+          tranceDepth: sub.tranceDepth,
+          targetTranceDepth: sub.targetTranceDepth,
+          conditioning: sub.conditioning,
+          triggerHits: sub.triggers.map(t => ({ triggerId: t.triggerId, strength: t.strength, reinforceCount: t.reinforceCount, lastFiredTs: t.lastFiredTs }))
+        };
+      }
+      const turnRate = (Number(sub.driftRatePerTurn) > 0 ? Number(sub.driftRatePerTurn) : 12) * (1 + sub.conditioning / 200);
+      const stepRes = stepGradualTrance(sub, turnRate, nowTs);
+      if (stepRes.moved) {
+        await syncPulseForSubject(state, cid, sub);
+        progressedAny = true;
+      }
+    }
   }
 
-  if (hitAny) {
+  if (hitAny || progressedAny) {
     const hash = hashString(`${data?.source || ""}:${(data?.msgIds || []).join(",")}:${text.slice(0, 120)}`);
     state.appliedPassages.push({
       hash,
@@ -1662,6 +1818,12 @@ async function handleNarrativePassage(data: any): Promise<void> {
     hashes.push(hash);
     await savePassageHashes(hashes);
     await saveState(state);
+    if (progressedAny) {
+      await pushAllContexts(state);
+      await pushVisualTags(state);
+      await pushChatButton(state);
+      if (_isOpen) await renderScreen();
+    }
   }
 }
 
@@ -1678,6 +1840,7 @@ async function reconcilePassages(state: DriftState): Promise<void> {
       if (sub.lastManualWakeEpoch >= sub.controlEpoch && sub.lastManualWakeEpoch > 0) continue;
       const snap = ap.snapshots[cid];
       sub.tranceDepth = snap.tranceDepth;
+      sub.targetTranceDepth = typeof snap.targetTranceDepth === "number" ? snap.targetTranceDepth : null;
       sub.conditioning = snap.conditioning;
       for (const th of snap.triggerHits) {
         const tr = sub.triggers.find(x => x.triggerId === th.triggerId);
@@ -1884,7 +2047,8 @@ function buildHomeScreen(state: DriftState): ExtUiNode {
       if (sub.triggers.length > 0) tags.push(pill(`${sub.triggers.length}/${MAX_TRIGGERS} trig`, "#0369a1"));
       if (sub.audioLoop) tags.push(pill(`🎧 ${sub.audioLoop.title}`, "#0f766e"));
       const tagLabels: string[] = [];
-      if (band !== "awake") tagLabels.push(`${band.replace("_", " ")} (${Math.round(sub.tranceDepth)})`);
+      if (band !== "awake") tagLabels.push(`${band.replace("_", " ")} (${Math.round(sub.tranceDepth)}${typeof sub.targetTranceDepth === "number" ? `→${Math.round(sub.targetTranceDepth)}` : ""})`);
+      else if (typeof sub.targetTranceDepth === "number") tagLabels.push(`drifting →${Math.round(sub.targetTranceDepth)}`);
       if (sub.conditioning > 0) tagLabels.push(`cond ${Math.round(sub.conditioning)}%`);
       if (sub.triggers.length > 0) tagLabels.push(`${sub.triggers.length}/${MAX_TRIGGERS} trig`);
       if (sub.audioLoop) tagLabels.push(`🎧 ${sub.audioLoop.title}`);
@@ -1917,7 +2081,13 @@ function buildSubjectScreen(state: DriftState, cid: string): ExtUiNode {
     header,
     ui.col([
       ui.box([
-        ui.text(`Trance: ${band.replace("_", " ")} (${Math.round(sub.tranceDepth)}/100) • Conditioning: ${Math.round(sub.conditioning)}%`, { fontSize: "11px", fontWeight: "700", color: "#e9d5ff", margin: "0" }),
+        ui.text(`Trance: ${band.replace("_", " ")} (${Math.round(sub.tranceDepth)}/100${typeof sub.targetTranceDepth === "number" ? ` → ${Math.round(sub.targetTranceDepth)}` : ""}) • Conditioning: ${Math.round(sub.conditioning)}%`, { fontSize: "11px", fontWeight: "700", color: "#e9d5ff", margin: "0" }),
+        ...(state.settings.gradualTranceEnabled ? [ui.row([
+          ui.btn("Surface (0)", "trance:target", { payload: { contactId: cid, target: 0 }, style: { flex: "1", background: "#334155", color: "#fff", border: "none", borderRadius: "5px", padding: "4px 2px", fontSize: "9px" } }),
+          ui.btn("Relax (30)", "trance:target", { payload: { contactId: cid, target: 30 }, style: { flex: "1", background: "#4f46e5", color: "#fff", border: "none", borderRadius: "5px", padding: "4px 2px", fontSize: "9px" } }),
+          ui.btn("Suggest (60)", "trance:target", { payload: { contactId: cid, target: 60 }, style: { flex: "1", background: "#7e22ce", color: "#fff", border: "none", borderRadius: "5px", padding: "4px 2px", fontSize: "9px" } }),
+          ui.btn("Deep (85)", "trance:target", { payload: { contactId: cid, target: 85 }, style: { flex: "1", background: "#581c87", color: "#fff", border: "none", borderRadius: "5px", padding: "4px 2px", fontSize: "9px" } })
+        ], { gap: "4px", marginTop: "6px" })] : []),
         ...(hexNote ? [ui.text(`Hex active (read-only): ${hexNote}`, { fontSize: "9px", color: "#fde68a", margin: "3px 0 0" })] : []),
         ui.check("sub_consent", "Consented (halves roll resistance)", sub.consented, "subject:consent", { payload: { contactId: cid }, style: { marginTop: "4px" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
@@ -2035,6 +2205,7 @@ function buildSettingsScreen(state: DriftState): ExtUiNode {
         ui.check("opt_dh", "Dress Habits (Dressr strip cues)", s.dressHabitEnabled, "settings:toggle", { payload: { key: "dressHabitEnabled" } }),
         ui.check("opt_mdr", "Morning dress habit rollover (requires Dress Habits enabled)", s.morningDressRollover, "settings:toggle", { payload: { key: "morningDressRollover" } }),
         ui.check("opt_rev", "Two-way reverse hypnosis", s.reverseHypnosisEnabled, "settings:toggle", { payload: { key: "reverseHypnosisEnabled" } }),
+        ui.check("opt_grad", "Gradual trance over time (falls in across turns & clock)", s.gradualTranceEnabled, "settings:toggle", { payload: { key: "gradualTranceEnabled" } }),
         ui.btn(`Clock: ${state.clockMode === "phone" ? "Phone Clock" : "Real Time"}`, "settings:clock", { style: { width: "100%", marginTop: "6px", background: "#475569", color: "#fff", border: "none", borderRadius: "6px", padding: "5px", fontSize: "10px" } })
       ], { background: "rgba(30,41,59,0.92)", borderRadius: "8px", padding: "8px" }),
 
@@ -2107,6 +2278,10 @@ async function openQuickModal(params: any): Promise<void> {
         ui.btn("Calm", "cmd:cast", { payload: { contactId: targetCid, cmdId: "calm" }, style: { flex: "1", padding: "6px", fontSize: "11px" } }),
         ui.btn("Excite", "cmd:cast", { payload: { contactId: targetCid, cmdId: "excite" }, style: { flex: "1", padding: "6px", fontSize: "11px" } })
       ], { gap: "6px", marginBottom: "6px" }),
+      ...(state.settings.gradualTranceEnabled ? [ui.row([
+        ui.btn("Drift Deep (→85)", "trance:target", { payload: { contactId: targetCid, target: 85 }, style: { flex: "1", padding: "5px", fontSize: "10px", background: "#581c87", color: "#fff", border: "none", borderRadius: "6px" } }),
+        ui.btn("Surface (→0)", "trance:target", { payload: { contactId: targetCid, target: 0 }, style: { flex: "1", padding: "5px", fontSize: "10px", background: "#334155", color: "#fff", border: "none", borderRadius: "6px" } })
+      ], { gap: "6px", marginBottom: "6px" })] : []),
       ui.row([
         ...(topTrig ? [ui.btn(`Fire "${topTrig.phrase}"`, "trig:fire", { payload: { contactId: targetCid, triggerId: topTrig.triggerId }, style: { flex: "1", padding: "6px", fontSize: "10px" } })] : []),
         ui.btn("Spiral Loop", "audio:send", { payload: { contactId: targetCid, loopId: "spiral_drift" }, style: { flex: "1", padding: "6px", fontSize: "10px" } }),
@@ -2166,7 +2341,7 @@ async function handleAppEvent(data: any): Promise<void> {
   }
   if (actionId === "settings:toggle") {
     const k = String(payload.key || "");
-    if (["eyewitnessCheck", "allowDuringTimeStop", "visualTags", "showChatButton", "dressHabitEnabled", "morningDressRollover", "reverseHypnosisEnabled"].includes(k)) {
+    if (["eyewitnessCheck", "allowDuringTimeStop", "visualTags", "showChatButton", "dressHabitEnabled", "morningDressRollover", "reverseHypnosisEnabled", "gradualTranceEnabled"].includes(k)) {
       (state.settings as any)[k] = data?.value === true;
       await saveState(state);
       await pushAllContexts(state);
@@ -2174,6 +2349,13 @@ async function handleAppEvent(data: any): Promise<void> {
       await pushChatButton(state);
       await renderScreen();
     }
+    return;
+  }
+  if (actionId === "trance:target") {
+    const cid = String(payload.contactId || _selectedCid);
+    const res = await setTranceTarget(state, cid, Number(payload.target));
+    toast(res.msg, res.ok ? "success" : "warning");
+    await renderScreen();
     return;
   }
   if (actionId === "player:induce") {

@@ -556,7 +556,58 @@ async function runTests() {
     console.log("PASS 11: Drift 1.4.0 per-trance-band prose & context injection formatting standards");
   }
 
-  console.log("ALL DRIFT HEADLESS TESTS PASSED (11/11)");
+  // 12. Drift 1.5.0: opt-in gradual trance over time (target, descending/surfacing prose, passage steps, Split Undo, clock ticks & ZWRD hold)
+  {
+    const h = createHarness();
+    await h.boot();
+    await h.open();
+    assert.equal(h.getState()?.settings?.gradualTranceEnabled || false, false, "gradualTranceEnabled must default OFF");
+
+    // Enable gradual mode and set target to 85 (deep_drift)
+    await h.sendToApp({ type: "app:event", appId: "drift", actionId: "settings:toggle", payload: { key: "gradualTranceEnabled" }, value: true });
+    await h.act("trance:target", { contactId: "char_mira", target: 85 });
+    let sub = h.getState().personas.__PROTAGONIST__.subjects.char_mira;
+    assert.ok(sub.tranceDepth > 0 && sub.tranceDepth < 85 && sub.targetTranceDepth === 85, `Expected gradual initial pull toward 85, got depth=${sub.tranceDepth} target=${sub.targetTranceDepth}`);
+    assert.ok(h.host.contextSlots.drift_live.body.includes("steadily sinking deeper"), "Must inject descending prose while drifting toward deep_drift");
+
+    // Story/chat passage steps depth deeper; Split Undo restores pre-step depth & target
+    const dBeforeTurn = sub.tranceDepth;
+    await h.sendToApp({ type: "naiphone:narrative:passage", source: "story", msgIds: ["g1"], text: "She blinks slowly as the conversation goes on.", characterIds: ["char_mira"] });
+    sub = h.getState().personas.__PROTAGONIST__.subjects.char_mira;
+    assert.ok(sub.tranceDepth > dBeforeTurn && sub.tranceDepth < 85, `Passage must step trance deeper (${dBeforeTurn} -> ${sub.tranceDepth})`);
+
+    h.historyStorage.set("drift_passages_v1", JSON.stringify([]));
+    await h.hooks.get("onHistoryNavigated")();
+    await h.flush(6);
+    sub = h.getState().personas.__PROTAGONIST__.subjects.char_mira;
+    assert.equal(sub.tranceDepth, dBeforeTurn, "Split Undo must restore pre-passage tranceDepth");
+    assert.equal(sub.targetTranceDepth, 85, "Split Undo must restore targetTranceDepth");
+
+    // ZWRD hold pauses gradual progression for frozen character
+    await h.sendToApp({ type: "naiphone:time:holdChanged", held: true, hold: { movableIds: ["__PROTAGONIST__"] } });
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1020, deltaMinutes: 20, clock: { enabled: true, hour: 17, minute: 0, formatted: "17:00" } });
+    assert.equal(h.getState().personas.__PROTAGONIST__.subjects.char_mira.tranceDepth, dBeforeTurn, "ZWRD hold must pause gradual drift");
+    await h.sendToApp({ type: "naiphone:time:holdChanged", held: false, hold: { movableIds: [] } });
+
+    // Phone clock ticks bring Mira all the way to target 85 and clear targetTranceDepth
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1060, deltaMinutes: 40, clock: { enabled: true, hour: 17, minute: 40, formatted: "17:40" } });
+    sub = h.getState().personas.__PROTAGONIST__.subjects.char_mira;
+    assert.equal(sub.tranceDepth, 85, "Clock ticks must reach target depth 85");
+    assert.equal(sub.targetTranceDepth, null, "targetTranceDepth must clear once reached");
+    assert.ok(h.host.contextSlots.drift_live.body.includes("deeply sunk in a soft, velvet trance"), "Reached deep_drift must show deep_drift prose");
+
+    // Surface smoothly back to 0
+    await h.act("trance:target", { contactId: "char_mira", target: 0 });
+    assert.equal(h.getState().personas.__PROTAGONIST__.subjects.char_mira.targetTranceDepth, 0);
+    assert.ok(h.host.contextSlots.drift_live.body.includes("gradually surfacing"), "Must inject surfacing prose while target < depth");
+    await h.sendToApp({ type: "naiphone:clock:tick", currTimestamp: 1120, deltaMinutes: 60, clock: { enabled: true, hour: 18, minute: 40, formatted: "18:40" } });
+    sub = h.getState().personas.__PROTAGONIST__.subjects.char_mira;
+    assert.equal(sub.tranceDepth, 0);
+    assert.equal(sub.targetTranceDepth, null);
+    console.log("PASS 12: Drift 1.5.0 gradual trance over time (turns, clock, prose, Split Undo & ZWRD hold)");
+  }
+
+  console.log("ALL DRIFT HEADLESS TESTS PASSED (12/12)");
 }
 
 runTests().catch(err => {
